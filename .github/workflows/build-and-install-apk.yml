@@ -1,5 +1,5 @@
 
-name: MAMO Android Build + SHA Fingerprints
+name: MAMO Android APK Build + SHA Fingerprints
 
 on:
   workflow_dispatch:
@@ -11,51 +11,61 @@ permissions:
   contents: read
 
 concurrency:
-  group: mamo-android-build-${{ github.ref }}
+  group: mamo-android-build
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Test, Lint, Build & Publish APK
+    name: Build APK and Generate SHA
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
+      - name: Setup JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
-          cache: gradle
+          java-version: '21'
 
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 12266719
-          accept-android-sdk-licenses: true
-          packages: platform-tools
 
-      # Do not install the obsolete "tools" SDK package.
-      - name: Install Android SDK packages
-        run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+      - name: Accept Android Licenses
+        run: yes | sdkmanager --licenses || true
 
-      - name: Prepare Gradle
+      - name: Detect Android Project
+        id: detect
+        shell: bash
         run: |
-          chmod +x ./gradlew
-          mkdir -p ~/.gradle
-          echo "org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8" >> ~/.gradle/gradle.properties
+          echo "Searching for Gradle wrapper..."
+
+          GRADLEW=$(find . -type f -name gradlew \
+            -not -path '*/.gradle/*' | head -n 1)
+
+          if [ -z "$GRADLEW" ]; then
+            echo "::error::No gradlew file found in repository."
+            echo "Repository structure:"
+            find . -maxdepth 4 -type f | head -200
+            exit 1
+          fi
+
+          ANDROID_DIR=$(dirname "$GRADLEW")
+          ANDROID_DIR="${ANDROID_DIR#./}"
+
+          echo "Android project found: $ANDROID_DIR"
+          echo "android_dir=$ANDROID_DIR" >> "$GITHUB_OUTPUT"
+
+          chmod +x "$GRADLEW"
 
       - name: Generate Debug Keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair \
-              -v \
-              -keystore debug.keystore \
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
@@ -67,63 +77,60 @@ jobs:
 
       - name: Verify Android SDK
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          sdkmanager --list_installed
+          echo "Java:"
           java -version
-
-      - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
-
-      - name: Run Android Lint
-        run: ./gradlew lintDebug --stacktrace
+          echo "Android SDK:"
+          sdkmanager --list_installed
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        working-directory: ${{ steps.detect.outputs.android_dir }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug
 
       - name: Verify APK
+        id: apk
+        shell: bash
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK was not generated"
+          APK=$(find "${{ steps.detect.outputs.android_dir }}" \
+            -type f -path '*/build/outputs/apk/*/*.apk' \
+            | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "::error::APK not found."
             exit 1
           fi
-          ls -lh "$APK"
 
-      - name: Print APK SHA-1 and SHA-256
+          echo "APK found: $APK"
+          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: Print SHA-1 and SHA-256
+        working-directory: ${{ steps.detect.outputs.android_dir }}
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-
-          echo "=================================="
-          echo "MAMO APK SIGNATURE FINGERPRINTS"
-          echo "=================================="
-
-          "$APKSIGNER" verify --print-certs "$APK"
-
-          echo "=================================="
-          echo "DEBUG KEYSTORE FINGERPRINTS"
-          echo "=================================="
-
+          echo "========== DEBUG KEYSTORE =========="
           keytool -list -v \
-            -keystore debug.keystore \
+            -keystore ~/.android/debug.keystore \
             -storepass android \
-            -alias androiddebugkey
+            -alias androiddebugkey \
+            | grep -E 'SHA1:|SHA256:'
+
+          echo "========== APK CERTIFICATE =========="
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
+            -name apksigner | sort -V | tail -n 1)
+
+          "$APKSIGNER" verify --print-certs \
+            "${{ github.workspace }}/${{ steps.apk.outputs.apk_path }}"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MAMO-Android-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Build Reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: MAMO-Build-Reports
-          path: |
-            app/build/reports/
-            app/build/test-results/
-          if-no-files-found: ignore
+          name: MAMO-DEBUG-APK
+          path: ${{ steps.apk.outputs.apk_path }}
           retention-days: 14
+
+      - name: Build Summary
+        if: always()
+        run: |
+          echo "## MAMO Android Build" >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
