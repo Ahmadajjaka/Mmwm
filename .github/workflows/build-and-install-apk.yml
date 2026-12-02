@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: mamo-android-build
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build APK and Generate SHA
@@ -28,44 +24,45 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: 21
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Accept Android Licenses
         run: yes | sdkmanager --licenses || true
 
       - name: Detect Android Project
-        id: detect
+        id: android
         shell: bash
         run: |
           echo "Searching for Gradle wrapper..."
-
           GRADLEW=$(find . -type f -name gradlew \
-            -not -path '*/.gradle/*' | head -n 1)
+            -not -path "*/node_modules/*" \
+            -not -path "*/.gradle/*" | head -n 1)
 
           if [ -z "$GRADLEW" ]; then
-            echo "::error::No gradlew file found in repository."
-            echo "Repository structure:"
-            find . -maxdepth 4 -type f | head -200
+            echo "ERROR: gradlew was not found."
+            echo "Repository files:"
+            find . -maxdepth 3 -type f | head -200
             exit 1
           fi
 
           ANDROID_DIR=$(dirname "$GRADLEW")
-          ANDROID_DIR="${ANDROID_DIR#./}"
-
-          echo "Android project found: $ANDROID_DIR"
           echo "android_dir=$ANDROID_DIR" >> "$GITHUB_OUTPUT"
-
+          echo "Found Android project: $ANDROID_DIR"
           chmod +x "$GRADLEW"
 
       - name: Generate Debug Keystore
+        working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
-          mkdir -p ~/.android
-          if [ ! -f ~/.android/debug.keystore ]; then
+          mkdir -p "$HOME/.android"
+
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
             keytool -genkeypair -v \
-              -keystore ~/.android/debug.keystore \
+              -keystore "$HOME/.android/debug.keystore" \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
@@ -77,55 +74,58 @@ jobs:
 
       - name: Verify Android SDK
         run: |
-          echo "Java:"
-          java -version
-          echo "Android SDK:"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          adb version
           sdkmanager --list_installed
 
       - name: Build Debug APK
-        working-directory: ${{ steps.detect.outputs.android_dir }}
+        working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
-          chmod +x gradlew
           ./gradlew --no-daemon --stacktrace assembleDebug
 
       - name: Verify APK
         id: apk
-        shell: bash
+        working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
-          APK=$(find "${{ steps.detect.outputs.android_dir }}" \
-            -type f -path '*/build/outputs/apk/*/*.apk' \
-            | head -n 1)
+          APK=$(find . -type f -path "*/build/outputs/apk/*/*.apk" | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "::error::APK not found."
+            echo "ERROR: APK was not generated."
             exit 1
           fi
 
-          echo "APK found: $APK"
-          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          echo "apk_path=$PWD/$APK" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+          echo "APK generated successfully."
 
       - name: Print SHA-1 and SHA-256
-        working-directory: ${{ steps.detect.outputs.android_dir }}
+        working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
           echo "========== DEBUG KEYSTORE =========="
+
           keytool -list -v \
-            -keystore ~/.android/debug.keystore \
+            -keystore "$HOME/.android/debug.keystore" \
             -storepass android \
-            -alias androiddebugkey \
-            | grep -E 'SHA1:|SHA256:'
+            -alias androiddebugkey
 
-          echo "========== APK CERTIFICATE =========="
+          echo "========== APK SIGNATURE =========="
+
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
-            -name apksigner | sort -V | tail -n 1)
+            -name apksigner -type f | sort -V | tail -n 1)
 
-          "$APKSIGNER" verify --print-certs \
-            "${{ github.workspace }}/${{ steps.apk.outputs.apk_path }}"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs \
+              "${{ steps.apk.outputs.apk_path }}"
+          else
+            echo "apksigner not found."
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: MAMO-DEBUG-APK
           path: ${{ steps.apk.outputs.apk_path }}
+          if-no-files-found: error
           retention-days: 14
 
       - name: Build Summary
@@ -134,3 +134,4 @@ jobs:
           echo "## MAMO Android Build" >> "$GITHUB_STEP_SUMMARY"
           echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "APK and SHA extraction are attempted during successful builds." >> "$GITHUB_STEP_SUMMARY"
