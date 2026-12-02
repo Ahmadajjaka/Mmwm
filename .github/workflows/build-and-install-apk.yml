@@ -38,25 +38,94 @@ jobs:
         id: android
         shell: bash
         run: |
-          echo "Searching for Gradle wrapper..."
-          GRADLEW=$(find . -type f -name gradlew \
+          SETTINGS=$(find . -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
             -not -path "*/node_modules/*" \
             -not -path "*/.gradle/*" | head -n 1)
 
-          if [ -z "$GRADLEW" ]; then
-            echo "ERROR: gradlew was not found."
-            echo "Repository files:"
+          if [ -n "$SETTINGS" ]; then
+            ANDROID_DIR=$(dirname "$SETTINGS")
+          elif [ -f "./gradlew" ]; then
+            ANDROID_DIR="."
+          else
+            echo "ERROR: Android project settings were not found."
             find . -maxdepth 3 -type f | head -200
             exit 1
           fi
 
-          ANDROID_DIR=$(dirname "$GRADLEW")
           echo "android_dir=$ANDROID_DIR" >> "$GITHUB_OUTPUT"
-          echo "Found Android project: $ANDROID_DIR"
-          chmod +x "$GRADLEW"
+          echo "Android project: $ANDROID_DIR"
+
+      - name: Generate Missing Gradle Wrapper
+        working-directory: ${{ steps.android.outputs.android_dir }}
+        shell: bash
+        run: |
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "Gradle Wrapper already exists."
+            chmod +x ./gradlew
+            exit 0
+          fi
+
+          echo "Gradle Wrapper is missing. Generating it..."
+
+          PROP="./gradle/wrapper/gradle-wrapper.properties"
+
+          if [ ! -f "$PROP" ]; then
+            echo "ERROR: gradle-wrapper.properties is missing."
+            exit 1
+          fi
+
+          DIST_URL=$(sed -n 's/^distributionUrl=//p' "$PROP" | sed 's/\\:/:/g' | tr -d '\r')
+          GRADLE_VERSION=$(basename "$DIST_URL" | sed -E 's/^gradle-([0-9.]+)-(bin|all)\.zip$/\1/')
+
+          if [ -z "$GRADLE_VERSION" ] || [ "$GRADLE_VERSION" = "$DIST_URL" ]; then
+            echo "ERROR: Could not detect Gradle version."
+            exit 1
+          fi
+
+          echo "Gradle version: $GRADLE_VERSION"
+
+          mkdir -p "$RUNNER_TEMP/gradle-download"
+          mkdir -p "$RUNNER_TEMP/gradle-project"
+
+          curl -fL "$DIST_URL" \
+            -o "$RUNNER_TEMP/gradle-download/gradle.zip"
+
+          unzip -q "$RUNNER_TEMP/gradle-download/gradle.zip" \
+            -d "$RUNNER_TEMP/gradle-download"
+
+          GRADLE_BIN=$(find "$RUNNER_TEMP/gradle-download" \
+            -type f -path "*/bin/gradle" | head -n 1)
+
+          if [ -z "$GRADLE_BIN" ]; then
+            echo "ERROR: Gradle executable not found."
+            exit 1
+          fi
+
+          cd "$RUNNER_TEMP/gradle-project"
+
+          "$GRADLE_BIN" --no-daemon wrapper \
+            --gradle-version "$GRADLE_VERSION" \
+            --distribution-type bin
+
+          cd "$GITHUB_WORKSPACE/${{ steps.android.outputs.android_dir }}"
+
+          mkdir -p gradle/wrapper
+
+          cp "$RUNNER_TEMP/gradle-project/gradlew" ./gradlew
+          cp "$RUNNER_TEMP/gradle-project/gradlew.bat" ./gradlew.bat
+          cp "$RUNNER_TEMP/gradle-project/gradle/wrapper/gradle-wrapper.jar" \
+            ./gradle/wrapper/gradle-wrapper.jar
+
+          cp "$RUNNER_TEMP/gradle-project/gradle/wrapper/gradle-wrapper.properties" \
+            ./gradle/wrapper/gradle-wrapper.properties
+
+          chmod +x ./gradlew
+
+          echo "Gradle Wrapper generated successfully."
+          ls -lh ./gradlew ./gradle/wrapper/gradle-wrapper.jar
 
       - name: Generate Debug Keystore
-        working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
           mkdir -p "$HOME/.android"
 
@@ -96,10 +165,8 @@ jobs:
 
           echo "apk_path=$PWD/$APK" >> "$GITHUB_OUTPUT"
           ls -lh "$APK"
-          echo "APK generated successfully."
 
       - name: Print SHA-1 and SHA-256
-        working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
           echo "========== DEBUG KEYSTORE =========="
 
@@ -117,7 +184,8 @@ jobs:
             "$APKSIGNER" verify --print-certs \
               "${{ steps.apk.outputs.apk_path }}"
           else
-            echo "apksigner not found."
+            echo "ERROR: apksigner not found."
+            exit 1
           fi
 
       - name: Upload APK Artifact
@@ -134,4 +202,3 @@ jobs:
           echo "## MAMO Android Build" >> "$GITHUB_STEP_SUMMARY"
           echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "APK and SHA extraction are attempted during successful builds." >> "$GITHUB_STEP_SUMMARY"
