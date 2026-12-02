@@ -37,7 +37,7 @@ jobs:
         id: android
         shell: bash
         run: |
-          SETTINGS=$(find . -type f \
+          SETTINGS=$(find "$GITHUB_WORKSPACE" -type f \
             \( -name settings.gradle -o -name settings.gradle.kts \) \
             -not -path "*/node_modules/*" \
             -not -path "*/.gradle/*" | head -n 1)
@@ -80,6 +80,7 @@ jobs:
           if [ -z "$GRADLE_VERSION" ] || \
              [ "$GRADLE_VERSION" = "$DIST_URL" ]; then
             echo "ERROR: Could not detect Gradle version."
+            echo "Distribution URL: $DIST_URL"
             exit 1
           fi
 
@@ -120,7 +121,8 @@ jobs:
             --gradle-version "$GRADLE_VERSION" \
             --distribution-type bin
 
-          cd "$GITHUB_WORKSPACE/${{ steps.android.outputs.android_dir }}"
+          # IMPORTANT: Return to the actual Android project directory.
+          cd "${{ steps.android.outputs.android_dir }}"
 
           mkdir -p gradle/wrapper
 
@@ -131,9 +133,12 @@ jobs:
 
           chmod +x ./gradlew
 
+          test -f ./gradle/wrapper/gradle-wrapper.properties
+
           echo "Gradle Wrapper generated successfully."
 
       - name: Generate Debug Keystore
+        working-directory: ${{ steps.android.outputs.android_dir }}
         shell: bash
         run: |
           mkdir -p "$HOME/.android"
@@ -152,16 +157,17 @@ jobs:
 
           test -f "$HOME/.android/debug.keystore"
 
-          # Gradle project expects debug.keystore in project root.
           cp "$HOME/.android/debug.keystore" \
-            "$GITHUB_WORKSPACE/debug.keystore"
+            "$PWD/debug.keystore"
 
-          echo "Keystore copied to project root."
-          ls -lh "$GITHUB_WORKSPACE/debug.keystore"
+          echo "Keystore copied to Android project:"
+          ls -lh "$PWD/debug.keystore"
 
       - name: Verify Android SDK
+        shell: bash
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
+          java -version
           adb version
           sdkmanager --list_installed
 
@@ -169,11 +175,12 @@ jobs:
         working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
           echo "Checking debug.keystore..."
-          ls -lh "$GITHUB_WORKSPACE/debug.keystore"
-          test -f "$GITHUB_WORKSPACE/debug.keystore"
+          ls -lh ./debug.keystore
+          test -f ./debug.keystore
 
       - name: Build Debug APK
         working-directory: ${{ steps.android.outputs.android_dir }}
+        shell: bash
         run: |
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace assembleDebug
@@ -198,11 +205,12 @@ jobs:
           echo "APK generated successfully."
 
       - name: Print SHA-1 and SHA-256
+        shell: bash
         run: |
           echo "========== DEBUG KEYSTORE =========="
 
           keytool -list -v \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "${{ steps.android.outputs.android_dir }}/debug.keystore" \
             -storepass android \
             -alias androiddebugkey
 
@@ -229,7 +237,9 @@ jobs:
 
       - name: Build Summary
         if: always()
+        shell: bash
         run: |
           echo "## MAMO Android Build" >> "$GITHUB_STEP_SUMMARY"
           echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Android project: ${{ steps.android.outputs.android_dir }}" >> "$GITHUB_STEP_SUMMARY"
