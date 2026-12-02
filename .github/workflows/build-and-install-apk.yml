@@ -1,4 +1,3 @@
-
 name: MAMO Android APK Build + SHA Fingerprints
 
 on:
@@ -45,11 +44,11 @@ jobs:
 
           if [ -z "$SETTINGS" ]; then
             echo "ERROR: Android settings file not found."
-            find . -maxdepth 4 -type f | head -200
             exit 1
           fi
 
           ANDROID_DIR=$(dirname "$SETTINGS")
+          ANDROID_DIR=$(realpath "$ANDROID_DIR")
 
           echo "android_dir=$ANDROID_DIR" >> "$GITHUB_OUTPUT"
           echo "Android project: $ANDROID_DIR"
@@ -62,8 +61,8 @@ jobs:
 
           if [ -f "./gradlew" ] && \
              [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "Existing Gradle Wrapper found."
             chmod +x ./gradlew
+            echo "Existing Gradle Wrapper found."
             exit 0
           fi
 
@@ -83,8 +82,6 @@ jobs:
             echo "ERROR: Could not detect Gradle version."
             exit 1
           fi
-
-          echo "Using Gradle $GRADLE_VERSION"
 
           mkdir -p "$RUNNER_TEMP/gradle-download"
           mkdir -p "$RUNNER_TEMP/gradle-project"
@@ -107,7 +104,6 @@ jobs:
 
           cd "$TEMP_PROJECT"
 
-          # Create a real temporary Gradle project
           cat > settings.gradle <<'EOF'
           rootProject.name = 'wrapper-generator'
           EOF
@@ -130,17 +126,15 @@ jobs:
 
           cp "$TEMP_PROJECT/gradlew" ./gradlew
           cp "$TEMP_PROJECT/gradlew.bat" ./gradlew.bat
-
           cp "$TEMP_PROJECT/gradle/wrapper/gradle-wrapper.jar" \
             ./gradle/wrapper/gradle-wrapper.jar
 
-          # Preserve the original project distribution settings
           chmod +x ./gradlew
 
           echo "Gradle Wrapper generated successfully."
-          ls -lh ./gradlew ./gradle/wrapper/gradle-wrapper.jar
 
       - name: Generate Debug Keystore
+        shell: bash
         run: |
           mkdir -p "$HOME/.android"
 
@@ -156,15 +150,32 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+          test -f "$HOME/.android/debug.keystore"
+
+          # Gradle project expects debug.keystore in project root.
+          cp "$HOME/.android/debug.keystore" \
+            "$GITHUB_WORKSPACE/debug.keystore"
+
+          echo "Keystore copied to project root."
+          ls -lh "$GITHUB_WORKSPACE/debug.keystore"
+
       - name: Verify Android SDK
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           adb version
           sdkmanager --list_installed
 
+      - name: Verify Signing File
+        working-directory: ${{ steps.android.outputs.android_dir }}
+        run: |
+          echo "Checking debug.keystore..."
+          ls -lh "$GITHUB_WORKSPACE/debug.keystore"
+          test -f "$GITHUB_WORKSPACE/debug.keystore"
+
       - name: Build Debug APK
         working-directory: ${{ steps.android.outputs.android_dir }}
         run: |
+          chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace assembleDebug
 
       - name: Verify APK
@@ -180,9 +191,10 @@ jobs:
             exit 1
           fi
 
-          echo "apk_path=$PWD/$APK" >> "$GITHUB_OUTPUT"
+          APK_ABS=$(realpath "$APK")
+          echo "apk_path=$APK_ABS" >> "$GITHUB_OUTPUT"
 
-          ls -lh "$APK"
+          ls -lh "$APK_ABS"
           echo "APK generated successfully."
 
       - name: Print SHA-1 and SHA-256
