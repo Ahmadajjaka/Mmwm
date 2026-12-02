@@ -43,15 +43,13 @@ jobs:
             -not -path "*/node_modules/*" \
             -not -path "*/.gradle/*" | head -n 1)
 
-          if [ -n "$SETTINGS" ]; then
-            ANDROID_DIR=$(dirname "$SETTINGS")
-          elif [ -f "./gradlew" ]; then
-            ANDROID_DIR="."
-          else
-            echo "ERROR: Android project settings were not found."
-            find . -maxdepth 3 -type f | head -200
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: Android settings file not found."
+            find . -maxdepth 4 -type f | head -200
             exit 1
           fi
+
+          ANDROID_DIR=$(dirname "$SETTINGS")
 
           echo "android_dir=$ANDROID_DIR" >> "$GITHUB_OUTPUT"
           echo "Android project: $ANDROID_DIR"
@@ -60,30 +58,33 @@ jobs:
         working-directory: ${{ steps.android.outputs.android_dir }}
         shell: bash
         run: |
-          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "Gradle Wrapper already exists."
+          PROP="./gradle/wrapper/gradle-wrapper.properties"
+
+          if [ -f "./gradlew" ] && \
+             [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "Existing Gradle Wrapper found."
             chmod +x ./gradlew
             exit 0
           fi
 
-          echo "Gradle Wrapper is missing. Generating it..."
-
-          PROP="./gradle/wrapper/gradle-wrapper.properties"
-
           if [ ! -f "$PROP" ]; then
-            echo "ERROR: gradle-wrapper.properties is missing."
+            echo "ERROR: gradle-wrapper.properties not found."
             exit 1
           fi
 
-          DIST_URL=$(sed -n 's/^distributionUrl=//p' "$PROP" | sed 's/\\:/:/g' | tr -d '\r')
-          GRADLE_VERSION=$(basename "$DIST_URL" | sed -E 's/^gradle-([0-9.]+)-(bin|all)\.zip$/\1/')
+          DIST_URL=$(sed -n 's/^distributionUrl=//p' "$PROP" \
+            | sed 's/\\:/:/g' | tr -d '\r')
 
-          if [ -z "$GRADLE_VERSION" ] || [ "$GRADLE_VERSION" = "$DIST_URL" ]; then
+          GRADLE_VERSION=$(basename "$DIST_URL" \
+            | sed -E 's/^gradle-([0-9.]+)-(bin|all)\.zip$/\1/')
+
+          if [ -z "$GRADLE_VERSION" ] || \
+             [ "$GRADLE_VERSION" = "$DIST_URL" ]; then
             echo "ERROR: Could not detect Gradle version."
             exit 1
           fi
 
-          echo "Gradle version: $GRADLE_VERSION"
+          echo "Using Gradle $GRADLE_VERSION"
 
           mkdir -p "$RUNNER_TEMP/gradle-download"
           mkdir -p "$RUNNER_TEMP/gradle-project"
@@ -102,7 +103,22 @@ jobs:
             exit 1
           fi
 
-          cd "$RUNNER_TEMP/gradle-project"
+          TEMP_PROJECT="$RUNNER_TEMP/gradle-project"
+
+          cd "$TEMP_PROJECT"
+
+          # Create a real temporary Gradle project
+          cat > settings.gradle <<'EOF'
+          rootProject.name = 'wrapper-generator'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          tasks.register('prepareWrapper') {
+              doLast {
+                  println 'Preparing Gradle Wrapper'
+              }
+          }
+          EOF
 
           "$GRADLE_BIN" --no-daemon wrapper \
             --gradle-version "$GRADLE_VERSION" \
@@ -112,14 +128,13 @@ jobs:
 
           mkdir -p gradle/wrapper
 
-          cp "$RUNNER_TEMP/gradle-project/gradlew" ./gradlew
-          cp "$RUNNER_TEMP/gradle-project/gradlew.bat" ./gradlew.bat
-          cp "$RUNNER_TEMP/gradle-project/gradle/wrapper/gradle-wrapper.jar" \
+          cp "$TEMP_PROJECT/gradlew" ./gradlew
+          cp "$TEMP_PROJECT/gradlew.bat" ./gradlew.bat
+
+          cp "$TEMP_PROJECT/gradle/wrapper/gradle-wrapper.jar" \
             ./gradle/wrapper/gradle-wrapper.jar
 
-          cp "$RUNNER_TEMP/gradle-project/gradle/wrapper/gradle-wrapper.properties" \
-            ./gradle/wrapper/gradle-wrapper.properties
-
+          # Preserve the original project distribution settings
           chmod +x ./gradlew
 
           echo "Gradle Wrapper generated successfully."
@@ -155,8 +170,10 @@ jobs:
       - name: Verify APK
         id: apk
         working-directory: ${{ steps.android.outputs.android_dir }}
+        shell: bash
         run: |
-          APK=$(find . -type f -path "*/build/outputs/apk/*/*.apk" | head -n 1)
+          APK=$(find . -type f \
+            -path "*/build/outputs/apk/*/*.apk" | head -n 1)
 
           if [ -z "$APK" ]; then
             echo "ERROR: APK was not generated."
@@ -164,7 +181,9 @@ jobs:
           fi
 
           echo "apk_path=$PWD/$APK" >> "$GITHUB_OUTPUT"
+
           ls -lh "$APK"
+          echo "APK generated successfully."
 
       - name: Print SHA-1 and SHA-256
         run: |
@@ -180,13 +199,13 @@ jobs:
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
             -name apksigner -type f | sort -V | tail -n 1)
 
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs \
-              "${{ steps.apk.outputs.apk_path }}"
-          else
+          if [ -z "$APKSIGNER" ]; then
             echo "ERROR: apksigner not found."
             exit 1
           fi
+
+          "$APKSIGNER" verify --print-certs \
+            "${{ steps.apk.outputs.apk_path }}"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
