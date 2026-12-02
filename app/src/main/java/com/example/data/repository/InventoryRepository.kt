@@ -1,0 +1,1155 @@
+package com.example.data.repository
+
+import androidx.room.withTransaction
+import com.example.core.export.SpreadsheetEngine
+import com.example.data.local.MamoDatabase
+import com.example.data.local.dao.ExchangeRateDao
+import com.example.data.local.dao.FinanceDao
+import com.example.data.local.dao.InventoryDao
+import com.example.data.local.dao.SystemDao
+import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.BackupLogEntity
+import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.ExchangeRateEntity
+import com.example.data.local.entity.ExpenseEntity
+import com.example.data.local.entity.NotificationEntity
+import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.ProductPriceEntity
+import com.example.data.local.entity.StockMovementEntity
+import com.example.data.local.entity.SupplierEntity
+import com.example.domain.engine.CurrencyConverter
+import com.example.domain.engine.NumberFormatter
+import com.example.domain.model.AnalyzedImportRow
+import com.example.domain.model.BulkImportExecutionReport
+import com.example.domain.model.BulkImportField
+import com.example.domain.model.BulkImportMode
+import com.example.domain.model.CurrencyCode
+import com.example.domain.model.DuplicateHandlingAction
+import com.example.domain.model.DuplicateMatchReason
+import com.example.domain.model.HardwareCategorySpec
+import com.example.domain.model.ImportRowStatus
+import com.example.domain.model.RawSpreadsheetTable
+import com.example.domain.model.SupportedProductUnits
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.abs
+
+data class RepricePreviewItem(
+    val productId: String,
+    val name: String,
+    val oldRetailPrice: Double,
+    val newRetailPrice: Double,
+    val oldWholesalePrice: Double,
+    val newWholesalePrice: Double,
+    val retailCurrency: String
+)
+
+@Singleton
+class InventoryRepository @Inject constructor(
+    private val db: MamoDatabase,
+    private val inventoryDao: InventoryDao,
+    private val exchangeRateDao: ExchangeRateDao,
+    private val financeDao: FinanceDao,
+    private val systemDao: SystemDao
+) {
+    val categories: Flow<List<CategoryEntity>> = inventoryDao.observeCategories()
+    val products: Flow<List<ProductEntity>> = inventoryDao.observeProducts()
+    val latestRate: Flow<ExchangeRateEntity?> = exchangeRateDao.observeLatestRate()
+    val rateHistory: Flow<List<ExchangeRateEntity>> = exchangeRateDao.observeRateHistory()
+    val allPriceHistory: Flow<List<ProductPriceEntity>> = inventoryDao.observeAllPriceHistory()
+    val allMovements: Flow<List<StockMovementEntity>> = inventoryDao.observeAllMovements()
+
+    fun observeProductMovements(productId: String): Flow<List<StockMovementEntity>> =
+        inventoryDao.observeMovementsForProduct(productId)
+
+    suspend fun getCurrentRateOrDefault(): Double {
+        val today = NumberFormatter.todayDateKey()
+        return exchangeRateDao.getRateForDate(today)?.usdToSypRate
+            ?: exchangeRateDao.getLatestRate()?.usdToSypRate
+            ?: 13500.0
+    }
+
+    suspend fun isTodayRateSet(): Boolean {
+        val today = NumberFormatter.todayDateKey()
+        return exchangeRateDao.getRateForDate(today) != null
+    }
+
+    suspend fun saveDailyExchangeRate(
+        usdToSypRate: Double,
+        note: String?,
+        userId: String,
+        userName: String,
+        dateKey: String = NumberFormatter.todayDateKey()
+    ): Result<ExchangeRateEntity> = runCatching {
+        require(usdToSypRate > 0.0) { "سعر الصرف يجب أن يكون أكبر من صفر" }
+        val now = System.currentTimeMillis()
+        val todayKey = NumberFormatter.todayDateKey(now)
+        val cleanNote = note?.trim()?.takeIf { it.isNotBlank() }
+
+        db.withTransaction {
+            val existingForDate = exchangeRateDao.getRateForDate(dateKey)
+            val entry = if (existingForDate != null) {
+                existingForDate.copy(
+                    usdToSypRate = usdToSypRate,
+                    note = cleanNote ?: existingForDate.note,
+                    updatedAt = now
+                )
+            } else {
+                ExchangeRateEntity(
+                    dateKey = dateKey,
+                    usdToSypRate = usdToSypRate,
+                    note = cleanNote,
+                    createdAt = now,
+                    updatedAt = now,
+                    createdBy = userId
+                )
+            }
+            exchangeRateDao.insertRate(entry)
+
+            // Snapshot today's active product prices only on todayKey so past days stay completely isolated
+            if (dateKey == todayKey) {
+                val activeProducts = inventoryDao.getProductsOnce()
+                activeProducts.forEach { product ->
+                    val latestHist = inventoryDao.getLatestPriceHistoryForProduct(product.id)
+                    val sameDaySameRate = latestHist != null &&
+                        NumberFormatter.todayDateKey(latestHist.createdAt) == todayKey &&
+                        abs(latestHist.exchangeRateAtChange - usdToSypRate) < 0.01 &&
+                        abs(latestHist.retailPrice - product.retailPrice) < 0.0001
+                    if (!sameDaySameRate) {
+                        inventoryDao.insertPriceHistory(
+                            ProductPriceEntity(
+                                productId = product.id,
+                                purchasePrice = product.purchasePrice,
+                                purchaseCurrency = product.purchaseCurrency,
+                                wholesalePrice = product.wholesalePrice,
+                                wholesaleCurrency = product.wholesaleCurrency,
+                                retailPrice = product.retailPrice,
+                                retailCurrency = product.retailCurrency,
+                                exchangeRateAtChange = usdToSypRate,
+                                reason = "اعتماد سعر صرف اليوم ($dateKey)",
+                                createdAt = now,
+                                updatedAt = now,
+                                createdBy = userId
+                            )
+                        )
+                    }
+                }
+            }
+
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = userId,
+                    userName = userName,
+                    actionType = "UPDATE_EXCHANGE_RATE",
+                    entityType = "exchange_rates",
+                    entityId = entry.id,
+                    details = "اعتماد سعر صرف يوم $dateKey: $usdToSypRate ل.س",
+                    createdBy = userId
+                )
+            )
+            entry
+        }
+    }
+
+    suspend fun addCategory(
+        name: String,
+        colorHex: String,
+        userId: String
+    ): Result<CategoryEntity> = runCatching {
+        require(name.isNotBlank()) { "يرجى إدخال اسم التصنيف" }
+        val existing = inventoryDao.getCategoriesOnce()
+        val cat = CategoryEntity(
+            name = name.trim(),
+            colorHex = colorHex,
+            sortOrder = existing.size + 1,
+            createdBy = userId
+        )
+        inventoryDao.insertCategory(cat)
+        cat
+    }
+
+    suspend fun saveProduct(
+        product: ProductEntity,
+        userId: String,
+        userName: String,
+        isNew: Boolean
+    ): Result<ProductEntity> = runCatching {
+        require(product.name.isNotBlank()) { "يرجى إدخال اسم الصنف" }
+        val rate = getCurrentRateOrDefault()
+        val now = System.currentTimeMillis()
+        val cleanSku = product.sku.ifBlank { "MAMO-${now.toString().takeLast(6)}" }
+        val target = product.copy(
+            sku = cleanSku,
+            updatedAt = now,
+            createdBy = if (isNew) userId else product.createdBy
+        )
+
+        db.withTransaction {
+            val previous = if (isNew) null else inventoryDao.getProductById(target.id)
+            if (isNew) {
+                inventoryDao.insertProduct(target)
+                if (target.quantity > 0.0) {
+                    val costUsd = CurrencyConverter.toUsd(
+                        target.purchasePrice,
+                        CurrencyCode.fromCode(target.purchaseCurrency),
+                        rate
+                    )
+                    inventoryDao.insertMovement(
+                        StockMovementEntity(
+                            productId = target.id,
+                            productName = target.name,
+                            movementType = "INITIAL",
+                            quantityDelta = target.quantity,
+                            quantityBefore = 0.0,
+                            quantityAfter = target.quantity,
+                            unitCostUsd = costUsd,
+                            note = "رصيد افتتاحي عند الإضافة",
+                            userId = userId,
+                            userName = userName,
+                            createdBy = userId
+                        )
+                    )
+                }
+            } else {
+                inventoryDao.updateProduct(target)
+                if (previous != null && abs(previous.quantity - target.quantity) > 0.0001) {
+                    val costUsd = CurrencyConverter.toUsd(
+                        target.purchasePrice,
+                        CurrencyCode.fromCode(target.purchaseCurrency),
+                        rate
+                    )
+                    inventoryDao.insertMovement(
+                        StockMovementEntity(
+                            productId = target.id,
+                            productName = target.name,
+                            movementType = "STOCKTAKE_ADJUST",
+                            quantityDelta = target.quantity - previous.quantity,
+                            quantityBefore = previous.quantity,
+                            quantityAfter = target.quantity,
+                            unitCostUsd = costUsd,
+                            note = "تعديل كمية من بطاقة الصنف",
+                            userId = userId,
+                            userName = userName,
+                            createdBy = userId
+                        )
+                    )
+                }
+            }
+
+            if (isNew || previous?.retailPrice != target.retailPrice || previous.purchasePrice != target.purchasePrice) {
+                inventoryDao.insertPriceHistory(
+                    ProductPriceEntity(
+                        productId = target.id,
+                        purchasePrice = target.purchasePrice,
+                        purchaseCurrency = target.purchaseCurrency,
+                        wholesalePrice = target.wholesalePrice,
+                        wholesaleCurrency = target.wholesaleCurrency,
+                        retailPrice = target.retailPrice,
+                        retailCurrency = target.retailCurrency,
+                        exchangeRateAtChange = rate,
+                        reason = if (isNew) "تسعير أولي" else "تعديل سعر",
+                        createdBy = userId
+                    )
+                )
+            }
+
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = userId,
+                    userName = userName,
+                    actionType = if (isNew) "CREATE_PRODUCT" else "UPDATE_PRODUCT",
+                    entityType = "products",
+                    entityId = target.id,
+                    details = "${if (isNew) "إضافة" else "تعديل"} الصنف: ${target.name}",
+                    createdBy = userId
+                )
+            )
+        }
+        target
+    }
+
+    suspend fun insertBulkProducts(
+        products: List<ProductEntity>,
+        userId: String,
+        userName: String
+    ): Result<Int> = runCatching {
+        require(products.isNotEmpty()) { "لا توجد أصناف صالحة للإضافة" }
+        val rate = getCurrentRateOrDefault()
+        db.withTransaction {
+            products.chunked(500).forEach { chunk ->
+                inventoryDao.insertProducts(chunk)
+            }
+            val movements = products.mapNotNull { p ->
+                if (p.quantity > 0.0) {
+                    val costUsd = CurrencyConverter.toUsd(p.purchasePrice, CurrencyCode.fromCode(p.purchaseCurrency), rate)
+                    StockMovementEntity(
+                        productId = p.id,
+                        productName = p.name,
+                        movementType = "INITIAL",
+                        quantityDelta = p.quantity,
+                        quantityBefore = 0.0,
+                        quantityAfter = p.quantity,
+                        unitCostUsd = costUsd,
+                        note = "إضافة جماعية / استيراد",
+                        userId = userId,
+                        userName = userName,
+                        createdBy = userId
+                    )
+                } else null
+            }
+            movements.chunked(500).forEach { chunk ->
+                inventoryDao.insertMovements(chunk)
+            }
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = userId,
+                    userName = userName,
+                    actionType = "BULK_IMPORT_PRODUCTS",
+                    entityType = "products",
+                    entityId = null,
+                    details = "إضافة/استيراد ${products.size} صنف إلى المخزون",
+                    createdBy = userId
+                )
+            )
+        }
+        products.size
+    }
+
+    /**
+     * Analyzes spreadsheet rows against current SQLite inventory & intra-file duplicates without blocking UI.
+     */
+    suspend fun analyzeBulkImportTable(
+        table: RawSpreadsheetTable,
+        columnMapping: Map<BulkImportField, Int?>,
+        defaultCurrency: CurrencyCode = CurrencyCode.USD
+    ): List<AnalyzedImportRow> = withContext(Dispatchers.Default) {
+        val existingCategories = inventoryDao.getCategoriesOnce()
+        val existingProducts = inventoryDao.getProductsOnce()
+
+        val catNameByNormalized = existingCategories.associateBy {
+            SpreadsheetEngine.normalizeArabicNameKey(it.name)
+        }
+
+        val dbBySku = HashMap<String, ProductEntity>(existingProducts.size * 2)
+        val dbByBarcode = HashMap<String, ProductEntity>(existingProducts.size * 2)
+        val dbByNormName = HashMap<String, ProductEntity>(existingProducts.size * 2)
+        for (p in existingProducts) {
+            val skuKey = p.sku.trim().uppercase(Locale.ROOT)
+            if (skuKey.isNotEmpty()) dbBySku[skuKey] = p
+            val bcKey = p.barcode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            if (bcKey.isNotEmpty()) dbByBarcode[bcKey] = p
+            val nameKey = SpreadsheetEngine.normalizeArabicNameKey(p.name)
+            if (nameKey.isNotEmpty()) dbByNormName[nameKey] = p
+        }
+
+        val seenSkusInFile = HashMap<String, String>(table.rows.size)
+        val seenBarcodesInFile = HashMap<String, String>(table.rows.size)
+        val seenNamesInFile = HashMap<String, String>(table.rows.size)
+
+        fun cell(row: List<String>, field: BulkImportField): String {
+            val idx = columnMapping[field] ?: return ""
+            return row.getOrNull(idx)?.trim().orEmpty()
+        }
+
+        table.rows.mapIndexed { idx, rowCells ->
+            val excelRowNumber = idx + 2
+            val errors = ArrayList<String>(4)
+
+            val rawName = cell(rowCells, BulkImportField.NAME)
+            if (rawName.isBlank()) {
+                errors.add("اسم الصنف مطلوب")
+            }
+
+            val rawSku = cell(rowCells, BulkImportField.SKU)
+            val rawBarcode = cell(rowCells, BulkImportField.BARCODE).takeIf { it.isNotBlank() }
+            val rawCat = cell(rowCells, BulkImportField.CATEGORY)
+            val rawUnit = cell(rowCells, BulkImportField.UNIT)
+            val rawQty = cell(rowCells, BulkImportField.QUANTITY)
+            val rawPurchase = cell(rowCells, BulkImportField.PURCHASE_PRICE)
+            val rawRetail = cell(rowCells, BulkImportField.RETAIL_PRICE)
+            val rawWholesale = cell(rowCells, BulkImportField.WHOLESALE_PRICE)
+            val rawMinStock = cell(rowCells, BulkImportField.MIN_STOCK)
+            val rawSupplier = cell(rowCells, BulkImportField.SUPPLIER).takeIf { it.isNotBlank() }
+            val rawNotes = cell(rowCells, BulkImportField.NOTES).takeIf { it.isNotBlank() }
+            val rawCurr = cell(rowCells, BulkImportField.CURRENCY)
+
+            // Resolve category against ELE/SAN/BLD/GEN or existing category names
+            val catSpec = SpreadsheetEngine.resolveHardwareCategorySpec(rawCat)
+            val existingCustomCat = if (rawCat.isNotBlank()) {
+                catNameByNormalized[SpreadsheetEngine.normalizeArabicNameKey(rawCat)]
+            } else null
+
+            val resolvedCatCode: String
+            val resolvedCatDisplay: String
+            if (catSpec != null) {
+                resolvedCatCode = catSpec.code
+                resolvedCatDisplay = "${catSpec.code} - ${catSpec.shortArabicName}"
+            } else if (existingCustomCat != null) {
+                resolvedCatCode = existingCustomCat.id
+                resolvedCatDisplay = existingCustomCat.name
+            } else {
+                resolvedCatCode = HardwareCategorySpec.GEN.code
+                resolvedCatDisplay = rawCat
+                errors.add("تصنيف غير معروف «$rawCat» (المدعوم: ELE كهربائية، SAN صحية، BLD بناء، GEN عامة)")
+            }
+
+            // Resolve unit (8 supported units)
+            val normalizedUnit = SpreadsheetEngine.normalizeProductUnit(rawUnit)
+            val finalUnit = if (normalizedUnit != null) {
+                normalizedUnit
+            } else {
+                errors.add("وحدة غير مدعومة «$rawUnit» (المدعومة: ${SupportedProductUnits.ALL.joinToString("، ")})")
+                rawUnit
+            }
+
+            // Numeric fields validation
+            val parsedQty = if (rawQty.isBlank()) 0.0 else SpreadsheetEngine.parseNumberOrNull(rawQty)
+            if (parsedQty == null || parsedQty < 0.0) {
+                errors.add("الكمية غير صالحة «$rawQty»")
+            }
+
+            val parsedPurchase = if (rawPurchase.isBlank()) 0.0 else SpreadsheetEngine.parseNumberOrNull(rawPurchase)
+            if (parsedPurchase == null || parsedPurchase < 0.0) {
+                errors.add("سعر الشراء غير صالح «$rawPurchase»")
+            }
+
+            val parsedWholesale = if (rawWholesale.isBlank()) null else SpreadsheetEngine.parseNumberOrNull(rawWholesale)
+            if (rawWholesale.isNotBlank() && (parsedWholesale == null || parsedWholesale < 0.0)) {
+                errors.add("سعر البيع جملة غير صالح «$rawWholesale»")
+            }
+
+            val parsedRetail = if (rawRetail.isBlank()) null else SpreadsheetEngine.parseNumberOrNull(rawRetail)
+            if (rawRetail.isNotBlank() && (parsedRetail == null || parsedRetail < 0.0)) {
+                errors.add("سعر البيع مفرق غير صالح «$rawRetail»")
+            }
+
+            val parsedMinStock = if (rawMinStock.isBlank()) 5.0 else SpreadsheetEngine.parseNumberOrNull(rawMinStock)
+            if (parsedMinStock == null || parsedMinStock < 0.0) {
+                errors.add("الحد الأدنى للمخزون غير صالح «$rawMinStock»")
+            }
+
+            val rowCurrency = if (rawCurr.isBlank()) null else {
+                SpreadsheetEngine.parseCurrencyOrNull(rawCurr).also {
+                    if (it == null) errors.add("العملة غير مدعومة «$rawCurr» (المسموح: USD أو SYP)")
+                }
+            }
+
+            val safePurchase = (parsedPurchase ?: 0.0).coerceAtLeast(0.0)
+            val safeWholesale = (parsedWholesale ?: safePurchase).coerceAtLeast(0.0)
+            val safeRetail = (parsedRetail ?: parsedWholesale ?: safePurchase).coerceAtLeast(0.0)
+            val safeQty = (parsedQty ?: 0.0).coerceAtLeast(0.0)
+            val safeMin = (parsedMinStock ?: 5.0).coerceAtLeast(0.0)
+
+            // Duplicate check (DB first, then intra-file; SKU -> Barcode -> Normalized Arabic Name)
+            var dupReason = DuplicateMatchReason.NONE
+            var matchedProd: ProductEntity? = null
+            var intraFileMatchName: String? = null
+
+            val skuKey = rawSku.trim().uppercase(Locale.ROOT)
+            val bcKey = rawBarcode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            val normName = SpreadsheetEngine.normalizeArabicNameKey(rawName)
+
+            if (skuKey.isNotEmpty()) {
+                val dbHit = dbBySku[skuKey]
+                if (dbHit != null) {
+                    dupReason = DuplicateMatchReason.SKU
+                    matchedProd = dbHit
+                } else if (seenSkusInFile.containsKey(skuKey)) {
+                    dupReason = DuplicateMatchReason.INTRA_FILE
+                    intraFileMatchName = seenSkusInFile[skuKey]
+                }
+            }
+            if (dupReason == DuplicateMatchReason.NONE && bcKey.isNotEmpty()) {
+                val dbHit = dbByBarcode[bcKey]
+                if (dbHit != null) {
+                    dupReason = DuplicateMatchReason.BARCODE
+                    matchedProd = dbHit
+                } else if (seenBarcodesInFile.containsKey(bcKey)) {
+                    dupReason = DuplicateMatchReason.INTRA_FILE
+                    intraFileMatchName = seenBarcodesInFile[bcKey]
+                }
+            }
+            if (dupReason == DuplicateMatchReason.NONE && normName.isNotEmpty()) {
+                val dbHit = dbByNormName[normName]
+                if (dbHit != null) {
+                    dupReason = DuplicateMatchReason.SIMILAR_ARABIC_NAME
+                    matchedProd = dbHit
+                } else if (seenNamesInFile.containsKey(normName)) {
+                    dupReason = DuplicateMatchReason.INTRA_FILE
+                    intraFileMatchName = seenNamesInFile[normName]
+                }
+            }
+
+            if (errors.isEmpty() && dupReason == DuplicateMatchReason.NONE) {
+                if (skuKey.isNotEmpty()) seenSkusInFile[skuKey] = rawName
+                if (bcKey.isNotEmpty()) seenBarcodesInFile[bcKey] = rawName
+                if (normName.isNotEmpty()) seenNamesInFile[normName] = rawName
+            }
+
+            val status = when {
+                errors.isNotEmpty() -> ImportRowStatus.ERROR
+                dupReason != DuplicateMatchReason.NONE -> ImportRowStatus.DUPLICATE
+                else -> ImportRowStatus.VALID
+            }
+
+            AnalyzedImportRow(
+                rowNumber = excelRowNumber,
+                rawCells = rowCells,
+                sku = rawSku,
+                name = rawName.trim(),
+                categoryInput = rawCat,
+                categoryCode = resolvedCatCode,
+                categoryNameDisplay = resolvedCatDisplay,
+                unit = finalUnit,
+                quantity = safeQty,
+                purchasePrice = safePurchase,
+                retailPrice = safeRetail,
+                wholesalePrice = safeWholesale,
+                minAlertQuantity = safeMin,
+                barcode = rawBarcode,
+                supplierName = rawSupplier,
+                notes = rawNotes,
+                rowCurrency = rowCurrency ?: defaultCurrency,
+                status = status,
+                duplicateReason = dupReason,
+                matchedProductId = matchedProd?.id,
+                matchedProductName = matchedProd?.name ?: intraFileMatchName,
+                errorReasons = errors
+            )
+        }
+    }
+
+    /**
+     * Executes high-scale bulk import atomically inside a SQLite transaction after taking an automatic safety backup.
+     * Supports 1,000 - 5,000+ items via chunked batches and preloaded O(1) lookup maps.
+     */
+    suspend fun executeBulkImport(
+        analyzedRows: List<AnalyzedImportRow>,
+        importMode: BulkImportMode,
+        defaultDuplicateAction: DuplicateHandlingAction,
+        approveQuantityUpdateOnPriceUpdate: Boolean,
+        defaultCurrency: CurrencyCode,
+        userId: String,
+        userName: String,
+        preImportSafetyBackup: suspend () -> Result<BackupLogEntity>,
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+        onAfterCommitCloudSync: () -> Unit = {}
+    ): Result<BulkImportExecutionReport> = withContext(Dispatchers.IO) {
+        runCatching {
+            val actionableRows = analyzedRows.filter { it.status != ImportRowStatus.ERROR }
+            val errorRows = analyzedRows.filter { it.status == ImportRowStatus.ERROR }
+            require(analyzedRows.isNotEmpty()) { "الملف لا يحتوي على صفوف للاستيراد" }
+
+            // Mandatory Step 1: Automatic Safety Backup before any SQLite mutation
+            val backupLog = preImportSafetyBackup().getOrThrow()
+
+            val exchangeRate = getCurrentRateOrDefault()
+            val now = System.currentTimeMillis()
+            val totalRows = analyzedRows.size
+
+            var addedCount = 0
+            var updatedCount = 0
+            var skippedCount = 0
+            var archivedOldCount = 0
+            var autoCreatedSuppliersCount = 0
+
+            db.withTransaction {
+                // Ensure the 4 standard hardware categories exist without duplicating already seeded ones
+                val existingCats = inventoryDao.getCategoriesOnce().toMutableList()
+                val catIdBySpecCode = HashMap<String, String>(8)
+                val catByNormalizedName = HashMap<String, CategoryEntity>(16)
+
+                for (c in existingCats) {
+                    val norm = SpreadsheetEngine.normalizeArabicNameKey(c.name)
+                    catByNormalizedName[norm] = c
+                    SpreadsheetEngine.resolveHardwareCategorySpec(c.name)?.let { spec ->
+                        if (!catIdBySpecCode.containsKey(spec.code)) {
+                            catIdBySpecCode[spec.code] = c.id
+                        }
+                    }
+                }
+                val missingSpecs = HardwareCategorySpec.entries.filter { !catIdBySpecCode.containsKey(it.code) }
+                if (missingSpecs.isNotEmpty()) {
+                    val newCats = missingSpecs.mapIndexed { i, spec ->
+                        CategoryEntity(
+                            name = spec.defaultArabicName,
+                            iconKey = spec.iconKey,
+                            colorHex = spec.colorHex,
+                            sortOrder = existingCats.size + i + 1,
+                            createdAt = now,
+                            updatedAt = now,
+                            createdBy = userId
+                        )
+                    }
+                    inventoryDao.insertCategories(newCats)
+                    missingSpecs.zip(newCats).forEach { (spec, cat) ->
+                        catIdBySpecCode[spec.code] = cat.id
+                        catByNormalizedName[SpreadsheetEngine.normalizeArabicNameKey(cat.name)] = cat
+                    }
+                }
+
+                fun resolveCategoryId(row: AnalyzedImportRow): String {
+                    catIdBySpecCode[row.categoryCode]?.let { return it }
+                    catByNormalizedName[SpreadsheetEngine.normalizeArabicNameKey(row.categoryInput)]?.let { return it.id }
+                    return catIdBySpecCode[HardwareCategorySpec.GEN.code] ?: existingCats.first().id
+                }
+
+                // Preload suppliers for O(1) lookup + auto-creation
+                val partyDao = db.partyDao()
+                val supplierByNormName = HashMap<String, SupplierEntity>(128)
+                for (s in partyDao.getSuppliersOnce()) {
+                    val k = SpreadsheetEngine.normalizeArabicNameKey(s.name)
+                    if (k.isNotEmpty()) supplierByNormName[k] = s
+                }
+                val newSuppliersToInsert = ArrayList<SupplierEntity>(64)
+
+                fun resolveOrCreateSupplierId(rawName: String?): String? {
+                    val clean = rawName?.trim()?.takeIf { it.isNotBlank() } ?: return null
+                    val key = SpreadsheetEngine.normalizeArabicNameKey(clean)
+                    val existing = supplierByNormName[key]
+                    if (existing != null) return existing.id
+                    val created = SupplierEntity(
+                        name = clean,
+                        createdAt = now,
+                        updatedAt = now,
+                        createdBy = userId
+                    )
+                    supplierByNormName[key] = created
+                    newSuppliersToInsert.add(created)
+                    autoCreatedSuppliersCount++
+                    return created.id
+                }
+
+                // Preload products or archive old catalog on FULL_REPLACE
+                val existingProducts = inventoryDao.getProductsOnce()
+                val productById = LinkedHashMap<String, ProductEntity>(existingProducts.size + actionableRows.size)
+                val productBySku = HashMap<String, ProductEntity>(existingProducts.size * 2)
+                val productByBarcode = HashMap<String, ProductEntity>(existingProducts.size * 2)
+                val productByNormName = HashMap<String, ProductEntity>(existingProducts.size * 2)
+
+                if (importMode == BulkImportMode.FULL_REPLACE) {
+                    if (existingProducts.isNotEmpty()) {
+                        inventoryDao.softDeleteAllProducts(now)
+                        archivedOldCount = existingProducts.size
+                    }
+                } else {
+                    for (p in existingProducts) {
+                        productById[p.id] = p
+                        val sk = p.sku.trim().uppercase(Locale.ROOT)
+                        if (sk.isNotEmpty()) productBySku[sk] = p
+                        val bc = p.barcode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                        if (bc.isNotEmpty()) productByBarcode[bc] = p
+                        val nk = SpreadsheetEngine.normalizeArabicNameKey(p.name)
+                        if (nk.isNotEmpty()) productByNormName[nk] = p
+                    }
+                }
+
+                val productsToInsert = LinkedHashMap<String, ProductEntity>(actionableRows.size)
+                val productsToUpdate = LinkedHashMap<String, ProductEntity>(actionableRows.size)
+                val priceHistoriesToInsert = ArrayList<ProductPriceEntity>(actionableRows.size)
+                val movementsToInsert = ArrayList<StockMovementEntity>(actionableRows.size)
+
+                fun findExistingInMemory(row: AnalyzedImportRow): ProductEntity? {
+                    if (importMode == BulkImportMode.FULL_REPLACE) {
+                        // Match only intra-file queued entries
+                        val sk = row.sku.trim().uppercase(Locale.ROOT)
+                        if (sk.isNotEmpty()) productBySku[sk]?.let { return it }
+                        val bc = row.barcode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                        if (bc.isNotEmpty()) productByBarcode[bc]?.let { return it }
+                        val nk = SpreadsheetEngine.normalizeArabicNameKey(row.name)
+                        if (nk.isNotEmpty()) productByNormName[nk]?.let { return it }
+                        return null
+                    }
+                    row.matchedProductId?.let { id -> productById[id]?.let { return it } }
+                    val sk = row.sku.trim().uppercase(Locale.ROOT)
+                    if (sk.isNotEmpty()) productBySku[sk]?.let { return it }
+                    val bc = row.barcode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                    if (bc.isNotEmpty()) productByBarcode[bc]?.let { return it }
+                    val nk = SpreadsheetEngine.normalizeArabicNameKey(row.name)
+                    if (nk.isNotEmpty()) productByNormName[nk]?.let { return it }
+                    return null
+                }
+
+                fun indexProductInMemory(p: ProductEntity) {
+                    productById[p.id] = p
+                    val sk = p.sku.trim().uppercase(Locale.ROOT)
+                    if (sk.isNotEmpty()) productBySku[sk] = p
+                    val bc = p.barcode?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                    if (bc.isNotEmpty()) productByBarcode[bc] = p
+                    val nk = SpreadsheetEngine.normalizeArabicNameKey(p.name)
+                    if (nk.isNotEmpty()) productByNormName[nk] = p
+                }
+
+                actionableRows.forEachIndexed { idx, row ->
+                    val currCode = (row.rowCurrency ?: defaultCurrency).code
+                    val catId = resolveCategoryId(row)
+                    val supplierId = resolveOrCreateSupplierId(row.supplierName)
+                    val matched = findExistingInMemory(row)
+
+                    if (matched == null) {
+                        if (importMode == BulkImportMode.UPDATE_EXISTING) {
+                            skippedCount++
+                        } else {
+                            val generatedSku = row.sku.ifBlank {
+                                "${row.categoryCode}-${(now % 100000L)}-${row.rowNumber}"
+                            }
+                            val entity = ProductEntity(
+                                id = UUID.randomUUID().toString(),
+                                name = row.name,
+                                sku = generatedSku,
+                                barcode = row.barcode,
+                                categoryId = catId,
+                                retailUnit = row.unit,
+                                wholesaleUnit = if (row.unit == "قطعة") "كرتون" else row.unit,
+                                purchasePrice = row.purchasePrice,
+                                purchaseCurrency = currCode,
+                                wholesalePrice = row.wholesalePrice,
+                                wholesaleCurrency = currCode,
+                                retailPrice = row.retailPrice,
+                                retailCurrency = currCode,
+                                quantity = row.quantity,
+                                minAlertQuantity = row.minAlertQuantity,
+                                defaultSupplierId = supplierId,
+                                notes = row.notes,
+                                createdAt = now,
+                                updatedAt = now,
+                                createdBy = userId
+                            )
+                            indexProductInMemory(entity)
+                            productsToInsert[entity.id] = entity
+                            addedCount++
+
+                            priceHistoriesToInsert.add(
+                                ProductPriceEntity(
+                                    productId = entity.id,
+                                    purchasePrice = entity.purchasePrice,
+                                    purchaseCurrency = entity.purchaseCurrency,
+                                    wholesalePrice = entity.wholesalePrice,
+                                    wholesaleCurrency = entity.wholesaleCurrency,
+                                    retailPrice = entity.retailPrice,
+                                    retailCurrency = entity.retailCurrency,
+                                    exchangeRateAtChange = exchangeRate,
+                                    reason = "استيراد جماعي أولي",
+                                    createdAt = now,
+                                    updatedAt = now,
+                                    createdBy = userId
+                                )
+                            )
+                            if (entity.quantity > 0.0) {
+                                val costUsd = CurrencyConverter.toUsd(
+                                    entity.purchasePrice,
+                                    CurrencyCode.fromCode(entity.purchaseCurrency),
+                                    exchangeRate
+                                )
+                                movementsToInsert.add(
+                                    StockMovementEntity(
+                                        productId = entity.id,
+                                        productName = entity.name,
+                                        movementType = "INITIAL",
+                                        quantityDelta = entity.quantity,
+                                        quantityBefore = 0.0,
+                                        quantityAfter = entity.quantity,
+                                        unitCostUsd = costUsd,
+                                        note = "رصيد افتتاحي عبر الاستيراد الجماعي",
+                                        userId = userId,
+                                        userName = userName,
+                                        createdAt = now,
+                                        updatedAt = now,
+                                        createdBy = userId
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        val effectiveDupAction = row.duplicateActionOverride ?: defaultDuplicateAction
+                        when (effectiveDupAction) {
+                            DuplicateHandlingAction.SKIP -> {
+                                skippedCount++
+                            }
+                            DuplicateHandlingAction.UPDATE -> {
+                                // Requirement #12: Keep existing quantity untouched when updating prices unless explicitly approved
+                                val targetQty = if (approveQuantityUpdateOnPriceUpdate) row.quantity else matched.quantity
+                                val updated = matched.copy(
+                                    name = row.name.ifBlank { matched.name },
+                                    barcode = row.barcode ?: matched.barcode,
+                                    categoryId = if (row.categoryInput.isNotBlank()) catId else matched.categoryId,
+                                    retailUnit = if (row.unit.isNotBlank()) row.unit else matched.retailUnit,
+                                    purchasePrice = row.purchasePrice,
+                                    purchaseCurrency = currCode,
+                                    wholesalePrice = row.wholesalePrice,
+                                    wholesaleCurrency = currCode,
+                                    retailPrice = row.retailPrice,
+                                    retailCurrency = currCode,
+                                    quantity = targetQty,
+                                    minAlertQuantity = row.minAlertQuantity,
+                                    defaultSupplierId = supplierId ?: matched.defaultSupplierId,
+                                    notes = row.notes ?: matched.notes,
+                                    updatedAt = now
+                                )
+                                indexProductInMemory(updated)
+                                if (productsToInsert.containsKey(updated.id)) {
+                                    productsToInsert[updated.id] = updated
+                                } else {
+                                    productsToUpdate[updated.id] = updated
+                                }
+                                updatedCount++
+
+                                if (abs(matched.retailPrice - updated.retailPrice) > 0.0001 ||
+                                    abs(matched.purchasePrice - updated.purchasePrice) > 0.0001 ||
+                                    abs(matched.wholesalePrice - updated.wholesalePrice) > 0.0001
+                                ) {
+                                    priceHistoriesToInsert.add(
+                                        ProductPriceEntity(
+                                            productId = updated.id,
+                                            purchasePrice = updated.purchasePrice,
+                                            purchaseCurrency = updated.purchaseCurrency,
+                                            wholesalePrice = updated.wholesalePrice,
+                                            wholesaleCurrency = updated.wholesaleCurrency,
+                                            retailPrice = updated.retailPrice,
+                                            retailCurrency = updated.retailCurrency,
+                                            exchangeRateAtChange = exchangeRate,
+                                            reason = "تحديث أسعار عبر الاستيراد الجماعي",
+                                            createdAt = now,
+                                            updatedAt = now,
+                                            createdBy = userId
+                                        )
+                                    )
+                                }
+
+                                if (approveQuantityUpdateOnPriceUpdate && abs(targetQty - matched.quantity) > 0.0001) {
+                                    val costUsd = CurrencyConverter.toUsd(
+                                        updated.purchasePrice,
+                                        CurrencyCode.fromCode(updated.purchaseCurrency),
+                                        exchangeRate
+                                    )
+                                    movementsToInsert.add(
+                                        StockMovementEntity(
+                                            productId = updated.id,
+                                            productName = updated.name,
+                                            movementType = "STOCKTAKE_ADJUST",
+                                            quantityDelta = targetQty - matched.quantity,
+                                            quantityBefore = matched.quantity,
+                                            quantityAfter = targetQty,
+                                            unitCostUsd = costUsd,
+                                            note = "تعديل كمية بموافقة المستخدم أثناء الاستيراد",
+                                            userId = userId,
+                                            userName = userName,
+                                            createdAt = now,
+                                            updatedAt = now,
+                                            createdBy = userId
+                                        )
+                                    )
+                                }
+                            }
+                            DuplicateHandlingAction.MERGE -> {
+                                // User Confirmed Merge Rule: replace quantity AND prices with new file values
+                                val targetQty = row.quantity
+                                val merged = matched.copy(
+                                    name = row.name.ifBlank { matched.name },
+                                    barcode = row.barcode ?: matched.barcode,
+                                    categoryId = if (row.categoryInput.isNotBlank()) catId else matched.categoryId,
+                                    retailUnit = row.unit,
+                                    purchasePrice = row.purchasePrice,
+                                    purchaseCurrency = currCode,
+                                    wholesalePrice = row.wholesalePrice,
+                                    wholesaleCurrency = currCode,
+                                    retailPrice = row.retailPrice,
+                                    retailCurrency = currCode,
+                                    quantity = targetQty,
+                                    minAlertQuantity = row.minAlertQuantity,
+                                    defaultSupplierId = supplierId ?: matched.defaultSupplierId,
+                                    notes = row.notes ?: matched.notes,
+                                    updatedAt = now
+                                )
+                                indexProductInMemory(merged)
+                                if (productsToInsert.containsKey(merged.id)) {
+                                    productsToInsert[merged.id] = merged
+                                } else {
+                                    productsToUpdate[merged.id] = merged
+                                }
+                                updatedCount++
+
+                                priceHistoriesToInsert.add(
+                                    ProductPriceEntity(
+                                        productId = merged.id,
+                                        purchasePrice = merged.purchasePrice,
+                                        purchaseCurrency = merged.purchaseCurrency,
+                                        wholesalePrice = merged.wholesalePrice,
+                                        wholesaleCurrency = merged.wholesaleCurrency,
+                                        retailPrice = merged.retailPrice,
+                                        retailCurrency = merged.retailCurrency,
+                                        exchangeRateAtChange = exchangeRate,
+                                        reason = "دمج واستبدال الأسعار والكمية عبر الاستيراد",
+                                        createdAt = now,
+                                        updatedAt = now,
+                                        createdBy = userId
+                                    )
+                                )
+
+                                if (abs(targetQty - matched.quantity) > 0.0001) {
+                                    val costUsd = CurrencyConverter.toUsd(
+                                        merged.purchasePrice,
+                                        CurrencyCode.fromCode(merged.purchaseCurrency),
+                                        exchangeRate
+                                    )
+                                    movementsToInsert.add(
+                                        StockMovementEntity(
+                                            productId = merged.id,
+                                            productName = merged.name,
+                                            movementType = "STOCKTAKE_ADJUST",
+                                            quantityDelta = targetQty - matched.quantity,
+                                            quantityBefore = matched.quantity,
+                                            quantityAfter = targetQty,
+                                            unitCostUsd = costUsd,
+                                            note = "استبدال الكمية بوضع الدمج أثناء الاستيراد",
+                                            userId = userId,
+                                            userName = userName,
+                                            createdAt = now,
+                                            updatedAt = now,
+                                            createdBy = userId
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if ((idx + 1) % 250 == 0) {
+                        onProgress((idx + 1) / 2, totalRows)
+                    }
+                }
+
+                // Batch write suppliers -> products -> price history -> movements in 500-row chunks
+                newSuppliersToInsert.chunked(500).forEach { chunk ->
+                    partyDao.insertSuppliers(chunk)
+                }
+
+                val insertList = productsToInsert.values.toList()
+                val updateList = productsToUpdate.values.toList()
+                val totalDbOps = (insertList.size + updateList.size).coerceAtLeast(1)
+                var completedDbOps = 0
+
+                insertList.chunked(500).forEach { chunk ->
+                    inventoryDao.insertProducts(chunk)
+                    completedDbOps += chunk.size
+                    onProgress((totalRows / 2) + ((completedDbOps * (totalRows / 2)) / totalDbOps), totalRows)
+                }
+
+                updateList.chunked(500).forEach { chunk ->
+                    inventoryDao.updateProducts(chunk)
+                    completedDbOps += chunk.size
+                    onProgress((totalRows / 2) + ((completedDbOps * (totalRows / 2)) / totalDbOps), totalRows)
+                }
+
+                priceHistoriesToInsert.chunked(500).forEach { chunk ->
+                    inventoryDao.insertPriceHistories(chunk)
+                }
+                movementsToInsert.chunked(500).forEach { chunk ->
+                    inventoryDao.insertMovements(chunk)
+                }
+
+                systemDao.insertAuditLog(
+                    AuditLogEntity(
+                        userId = userId,
+                        userName = userName,
+                        actionType = "BULK_IMPORT_PRODUCTS",
+                        entityType = "products",
+                        entityId = null,
+                        details = "استيراد جماعي (${importMode.labelAr}): مضاف $addedCount | محدث $updatedCount | متجاوز $skippedCount | أخطاء ${errorRows.size} | أرشفة $archivedOldCount",
+                        createdBy = userId
+                    )
+                )
+            }
+
+            onProgress(totalRows, totalRows)
+            onAfterCommitCloudSync()
+
+            BulkImportExecutionReport(
+                totalProcessed = totalRows,
+                addedCount = addedCount,
+                updatedCount = updatedCount,
+                skippedCount = skippedCount,
+                failedCount = errorRows.size,
+                archivedOldCount = archivedOldCount,
+                autoCreatedSuppliersCount = autoCreatedSuppliersCount,
+                safetyBackupName = backupLog.fileName,
+                safetyBackupPath = backupLog.filePathOrUri,
+                cloudSyncQueued = false,
+                failedRows = errorRows
+            )
+        }
+    }
+
+    suspend fun softDeleteProduct(productId: String, userId: String, userName: String): Result<Unit> = runCatching {
+        val p = inventoryDao.getProductById(productId) ?: error("الصنف غير موجود")
+        db.withTransaction {
+            inventoryDao.softDeleteProduct(productId)
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = userId,
+                    userName = userName,
+                    actionType = "DELETE_PRODUCT",
+                    entityType = "products",
+                    entityId = productId,
+                    details = "حذف الصنف: ${p.name}",
+                    createdBy = userId
+                )
+            )
+        }
+    }
+
+    suspend fun previewBatchReprice(
+        categoryId: String?,
+        percentageDelta: Double
+    ): List<RepricePreviewItem> {
+        val list = if (categoryId == null) inventoryDao.getProductsOnce()
+        else inventoryDao.getProductsByCategoryOnce(categoryId)
+        val factor = 1.0 + (percentageDelta / 100.0)
+        return list.map { p ->
+            RepricePreviewItem(
+                productId = p.id,
+                name = p.name,
+                oldRetailPrice = p.retailPrice,
+                newRetailPrice = (p.retailPrice * factor).coerceAtLeast(0.0),
+                oldWholesalePrice = p.wholesalePrice,
+                newWholesalePrice = (p.wholesalePrice * factor).coerceAtLeast(0.0),
+                retailCurrency = p.retailCurrency
+            )
+        }
+    }
+
+    suspend fun applyBatchReprice(
+        categoryId: String?,
+        percentageDelta: Double,
+        userId: String,
+        userName: String
+    ): Result<Int> = runCatching {
+        val items = if (categoryId == null) inventoryDao.getProductsOnce()
+        else inventoryDao.getProductsByCategoryOnce(categoryId)
+        require(items.isNotEmpty()) { "لا توجد أصناف لإعادة تسعيرها" }
+        val factor = 1.0 + (percentageDelta / 100.0)
+        val rate = getCurrentRateOrDefault()
+        val now = System.currentTimeMillis()
+
+        db.withTransaction {
+            items.forEach { p ->
+                val newRetail = (p.retailPrice * factor).coerceAtLeast(0.0)
+                val newWholesale = (p.wholesalePrice * factor).coerceAtLeast(0.0)
+                val updated = p.copy(
+                    retailPrice = newRetail,
+                    wholesalePrice = newWholesale,
+                    updatedAt = now
+                )
+                inventoryDao.updateProduct(updated)
+                inventoryDao.insertPriceHistory(
+                    ProductPriceEntity(
+                        productId = p.id,
+                        purchasePrice = p.purchasePrice,
+                        purchaseCurrency = p.purchaseCurrency,
+                        wholesalePrice = newWholesale,
+                        wholesaleCurrency = p.wholesaleCurrency,
+                        retailPrice = newRetail,
+                        retailCurrency = p.retailCurrency,
+                        exchangeRateAtChange = rate,
+                        reason = "إعادة تسعير جماعية (${percentageDelta}%)",
+                        createdBy = userId
+                    )
+                )
+            }
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = userId,
+                    userName = userName,
+                    actionType = "BATCH_REPRICE",
+                    entityType = "products",
+                    entityId = categoryId,
+                    details = "إعادة تسعير ${items.size} صنف بنسبة $percentageDelta%",
+                    createdBy = userId
+                )
+            )
+        }
+        items.size
+    }
+
+    /**
+     * Physical Stocktake: records actual counted quantity and logs deficit as operating loss or surplus.
+     */
+    suspend fun adjustStockByCount(
+        productId: String,
+        actualQty: Double,
+        note: String?,
+        userId: String,
+        userName: String
+    ): Result<Double> = runCatching {
+        require(actualQty >= 0.0) { "الكمية الفعلية لا يمكن أن تكون سالبة" }
+        val p = inventoryDao.getProductById(productId) ?: error("الصنف غير موجود")
+        val rate = getCurrentRateOrDefault()
+        val delta = actualQty - p.quantity
+        val unitCostUsd = CurrencyConverter.toUsd(p.purchasePrice, CurrencyCode.fromCode(p.purchaseCurrency), rate)
+        val now = System.currentTimeMillis()
+
+        db.withTransaction {
+            inventoryDao.updateProduct(p.copy(quantity = actualQty, updatedAt = now))
+            inventoryDao.insertMovement(
+                StockMovementEntity(
+                    productId = p.id,
+                    productName = p.name,
+                    movementType = "STOCKTAKE_ADJUST",
+                    quantityDelta = delta,
+                    quantityBefore = p.quantity,
+                    quantityAfter = actualQty,
+                    unitCostUsd = unitCostUsd,
+                    note = note?.takeIf { it.isNotBlank() } ?: "جرد مخزون فعلي",
+                    userId = userId,
+                    userName = userName,
+                    createdBy = userId
+                )
+            )
+            if (delta < -0.0001) {
+                val lossUsd = abs(delta) * unitCostUsd
+                financeDao.insertExpense(
+                    ExpenseEntity(
+                        id = UUID.randomUUID().toString(),
+                        category = "فروقات جرد / تالف",
+                        amountOriginal = lossUsd,
+                        currency = "USD",
+                        exchangeRateAtCreation = rate,
+                        amountUsd = lossUsd,
+                        isOperatingLoss = true,
+                        note = "نقص جرد للصنف ${p.name}: ${abs(delta)} ${p.retailUnit}",
+                        expenseDateAt = now,
+                        createdBy = userId
+                    )
+                )
+            }
+            if (actualQty <= p.minAlertQuantity) {
+                systemDao.insertNotification(
+                    NotificationEntity(
+                        title = if (actualQty <= 0.0) "نفاد صنف" else "قرب نفاد صنف",
+                        message = "الصنف ${p.name} المتبقي منه $actualQty ${p.retailUnit}",
+                        type = "LOW_STOCK",
+                        referenceId = p.id,
+                        createdBy = userId
+                    )
+                )
+            }
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = userId,
+                    userName = userName,
+                    actionType = "STOCKTAKE",
+                    entityType = "products",
+                    entityId = p.id,
+                    details = "جرد ${p.name}: من ${p.quantity} إلى $actualQty (فرق $delta)",
+                    createdBy = userId
+                )
+            )
+        }
+        delta
+    }
+}

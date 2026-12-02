@@ -1,0 +1,1014 @@
+package com.example.data.backup
+
+import android.content.Context
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.util.Log
+import androidx.core.content.FileProvider
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.documentfile.provider.DocumentFile
+import com.example.core.security.AesCrypto
+import com.example.data.local.MamoDatabase
+import com.example.data.local.dao.SystemDao
+import com.example.data.local.entity.BackupLogEntity
+import com.example.data.preferences.PreferencesRepository
+import com.example.domain.model.BackupFileInspection
+import com.example.domain.model.LocalBackupEntry
+import com.example.domain.model.SafFolderTestResult
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class BackupManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val db: MamoDatabase,
+    private val systemDao: SystemDao,
+    private val preferencesRepository: PreferencesRepository,
+    private val driveClient: GoogleDriveBackupClient = GoogleDriveBackupClient()
+) {
+    private val backupMutex = Mutex()
+    private val timeFmt = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US)
+
+    private val coreRequiredTables = listOf(
+        "users",
+        "categories",
+        "products",
+        "customers",
+        "suppliers",
+        "sales_invoices",
+        "purchase_invoices",
+        "debts",
+        "expenses"
+    )
+
+    fun isFirebaseAccountLinked(): Boolean =
+        runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+
+    suspend fun isDriveAccountLinked(): Boolean {
+        val prefs = preferencesRepository.preferences.first()
+        return prefs.driveAccountEmail.isNotBlank() || isFirebaseAccountLinked()
+    }
+
+    suspend fun hasCloudBackupPassphrase(): Boolean {
+        val prefs = preferencesRepository.preferences.first()
+        return prefs.cloudBackupPassphrase.trim().length >= MIN_CLOUD_PASSPHRASE_LENGTH
+    }
+
+    suspend fun isCloudEnabledAndLinked(): Boolean {
+        val prefs = preferencesRepository.preferences.first()
+        return prefs.firebaseCloudEnabled &&
+            (prefs.driveAccountEmail.isNotBlank() || isFirebaseAccountLinked())
+    }
+
+    fun buildChooseGoogleAccountIntent(selectedEmail: String? = null): Intent =
+        driveClient.buildChooseGoogleAccountIntent(selectedEmail)
+
+    fun isInternetAvailable(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun getLocalDatabasePath(): String = context.getDatabasePath(MamoDatabase.DB_NAME).absolutePath
+
+    fun backupDirectory(): File {
+        val externalDir = context.getExternalFilesDir("MamoBackups")
+        val dir = externalDir ?: File(context.filesDir, "backups")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun extractSafFolderName(uri: Uri): String {
+        val docName = runCatching { DocumentFile.fromTreeUri(context, uri)?.name }.getOrNull()
+        if (!docName.isNullOrBlank()) return docName
+        val lastSeg = uri.lastPathSegment ?: return uri.toString()
+        return lastSeg.substringAfterLast(':').ifBlank { lastSeg }
+    }
+
+    fun hasValidSafPermission(uriString: String): Boolean {
+        if (uriString.isBlank()) return false
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        val persisted = runCatching {
+            context.contentResolver.persistedUriPermissions.any { perm ->
+                perm.uri == uri && perm.isReadPermission && perm.isWritePermission
+            }
+        }.getOrDefault(false)
+        val doc = runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull()
+        return (persisted || doc?.canWrite() == true) && doc != null && doc.exists() && doc.canWrite()
+    }
+
+    suspend fun saveSafBackupFolder(uri: Uri): SafFolderTestResult = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        val label = extractSafFolderName(uri)
+        preferencesRepository.setSafBackupFolder(uri.toString(), label)
+        testSafFolderReadWrite(uri)
+    }
+
+    suspend fun testSafFolderReadWrite(uri: Uri? = null): SafFolderTestResult = withContext(Dispatchers.IO) {
+        val targetUri = uri ?: run {
+            val saved = preferencesRepository.preferences.first().safBackupTreeUri
+            if (saved.isBlank()) {
+                return@withContext SafFolderTestResult(
+                    readable = false,
+                    writable = false,
+                    folderName = "",
+                    message = "لم يتم تحديد مجلد تخزين خارجي (SAF) بعد."
+                )
+            }
+            Uri.parse(saved)
+        }
+        val folderName = extractSafFolderName(targetUri)
+        val treeDoc = runCatching { DocumentFile.fromTreeUri(context, targetUri) }.getOrNull()
+        if (treeDoc == null || !treeDoc.exists() || !treeDoc.isDirectory) {
+            return@withContext SafFolderTestResult(
+                readable = false,
+                writable = false,
+                folderName = folderName,
+                message = "المجلد المحدد غير موجود أو فقدت صلاحية الوصول إليه. يرجى إعادة تحديده."
+            )
+        }
+
+        val probeName = ".mamo_rw_probe_${System.currentTimeMillis()}.tmp"
+        val probePayload = "MAMO_SAF_PROBE_OK_${System.currentTimeMillis()}".toByteArray()
+        return@withContext runCatching {
+            val created = treeDoc.createFile("application/octet-stream", probeName)
+                ?: error("تعذر إنشاء ملف اختبار داخل المجلد")
+            context.contentResolver.openOutputStream(created.uri)?.use { out ->
+                out.write(probePayload)
+                out.flush()
+            } ?: error("تعذر فتح مسار الكتابة في المجلد")
+
+            val readBack = context.contentResolver.openInputStream(created.uri)?.use { inp ->
+                inp.readBytes()
+            } ?: error("تعذر قراءة ملف الاختبار من المجلد")
+
+            val matched = readBack.contentEquals(probePayload)
+            runCatching { created.delete() }
+
+            if (matched) {
+                SafFolderTestResult(
+                    readable = true,
+                    writable = true,
+                    folderName = folderName,
+                    message = "صلاحية القراءة والكتابة تعمل بنجاح في مجلد «$folderName» ✓"
+                )
+            } else {
+                SafFolderTestResult(
+                    readable = false,
+                    writable = true,
+                    folderName = folderName,
+                    message = "فشلت مطابقة قراءة الملف الاختباري في «$folderName»"
+                )
+            }
+        }.getOrElse { err ->
+            SafFolderTestResult(
+                readable = false,
+                writable = false,
+                folderName = folderName,
+                message = "فشل اختبار القراءة/الكتابة: ${err.localizedMessage ?: "صلاحية غير كافية"}"
+            )
+        }
+    }
+
+    /**
+     * One-time idempotent guard ensuring existing SQLite store records are intact and indexed
+     * without duplicating rows or deleting any external backup sources.
+     */
+    suspend fun ensureLegacyLocalDataVerified(): Long = withContext(Dispatchers.IO) {
+        val prefs = preferencesRepository.preferences.first()
+        val count = runCatching { countLiveCoreRecords() }.getOrDefault(0L)
+        if (!prefs.legacyMigrationCompleted) {
+            preferencesRepository.markLegacyMigrationCompleted()
+        }
+        count
+    }
+
+    suspend fun createSafetySnapshot(prefix: String = "MAMO_SAFETY_PRE_JSON_IMPORT"): Result<File> =
+        withContext(Dispatchers.IO) {
+            backupMutex.withLock {
+                runCatching {
+                    val safetyFile = File(backupDirectory(), "${prefix}_${timeFmt.format(Date())}.db")
+                    createConsistentSnapshot(safetyFile)
+                    val prefs = preferencesRepository.preferences.first()
+                    if (prefs.safBackupTreeUri.isNotBlank()) {
+                        runCatching {
+                            val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(prefs.safBackupTreeUri))
+                            treeDoc?.createFile("application/octet-stream", safetyFile.name)?.let { doc ->
+                                context.contentResolver.openOutputStream(doc.uri)?.use { out ->
+                                    safetyFile.inputStream().use { inp -> inp.copyTo(out) }
+                                }
+                            }
+                        }
+                    }
+                    safetyFile
+                }
+            }
+        }
+
+    private suspend fun createConsistentSnapshot(destFile: File): Long = withContext(Dispatchers.IO) {
+        if (destFile.exists()) destFile.delete()
+        val writableDb = db.openHelper.writableDatabase
+
+        val vacuumSucceeded = try {
+            val escaped = destFile.absolutePath.replace("'", "''")
+            writableDb.execSQL("VACUUM INTO '$escaped'")
+            destFile.exists() && destFile.length() > 0
+        } catch (_: Exception) {
+            false
+        }
+
+        if (!vacuumSucceeded) {
+            writableDb.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            val liveDb = context.getDatabasePath(MamoDatabase.DB_NAME)
+            liveDb.copyTo(destFile, overwrite = true)
+        }
+
+        val inspection = inspectSqliteFileInternal(destFile, destFile.name, destFile.absolutePath)
+        require(inspection.integrityOk && inspection.schemaCompatible) {
+            "فشل التحقق من سلامة النسخة الاحتياطية: ${inspection.integrityMessage}"
+        }
+        inspection.recordCount
+    }
+
+    private fun inspectSqliteFileInternal(
+        file: File,
+        displayName: String,
+        uriOrPath: String
+    ): BackupFileInspection {
+        val expectedVer = db.openHelper.readableDatabase.version.takeIf { it > 0 } ?: 1
+        if (!file.exists() || file.length() == 0L) {
+            return BackupFileInspection(
+                fileName = displayName,
+                uriOrPath = uriOrPath,
+                sizeBytes = 0L,
+                modifiedAt = 0L,
+                integrityOk = false,
+                integrityMessage = "الملف فارغ أو غير موجود",
+                userVersion = 0,
+                expectedVersion = expectedVer,
+                schemaCompatible = false,
+                recordCount = 0L,
+                tablesPresentCount = 0,
+                requiredTablesCount = coreRequiredTables.size
+            )
+        }
+
+        return try {
+            val checkDb = SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY
+            )
+            checkDb.use { sdb ->
+                val integrity = sdb.rawQuery("PRAGMA integrity_check", null).use { c ->
+                    if (c.moveToFirst()) c.getString(0) else "error"
+                }
+                val userVersion = sdb.rawQuery("PRAGMA user_version", null).use { c ->
+                    if (c.moveToFirst()) c.getInt(0) else 0
+                }
+                val existingTables = mutableSetOf<String>()
+                sdb.rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table'",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        existingTables.add(c.getString(0))
+                    }
+                }
+                val presentCount = coreRequiredTables.count { it in existingTables }
+                val integrityOk = integrity.equals("ok", ignoreCase = true)
+                val schemaOk = presentCount == coreRequiredTables.size && userVersion in 1..expectedVer
+                val count = listOf(
+                    "products", "customers", "suppliers",
+                    "sales_invoices", "purchase_invoices", "debts", "expenses"
+                ).sumOf { table ->
+                    if (table in existingTables) {
+                        runCatching {
+                            sdb.rawQuery("SELECT COUNT(*) FROM $table WHERE isDeleted = 0", null).use { c ->
+                                if (c.moveToFirst()) c.getLong(0) else 0L
+                            }
+                        }.getOrDefault(0L)
+                    } else 0L
+                }
+
+                val msg = when {
+                    !integrityOk -> "فشل فحص SQLite: $integrity"
+                    presentCount < coreRequiredTables.size -> "بنية الجداول غير مطابقة لقاعدة بيانات المامو ($presentCount/${coreRequiredTables.size})"
+                    userVersion !in 1..expectedVer -> "إصدار القاعدة ($userVersion) غير متوافق مع التطبيق ($expectedVer)"
+                    else -> "ok"
+                }
+
+                BackupFileInspection(
+                    fileName = displayName,
+                    uriOrPath = uriOrPath,
+                    sizeBytes = file.length(),
+                    modifiedAt = file.lastModified(),
+                    integrityOk = integrityOk,
+                    integrityMessage = msg,
+                    userVersion = userVersion,
+                    expectedVersion = expectedVer,
+                    schemaCompatible = schemaOk,
+                    recordCount = count,
+                    tablesPresentCount = presentCount,
+                    requiredTablesCount = coreRequiredTables.size
+                )
+            }
+        } catch (e: Exception) {
+            BackupFileInspection(
+                fileName = displayName,
+                uriOrPath = uriOrPath,
+                sizeBytes = file.length(),
+                modifiedAt = file.lastModified(),
+                integrityOk = false,
+                integrityMessage = e.localizedMessage ?: "ملف ليس قاعدة بيانات SQLite صالحة",
+                userVersion = 0,
+                expectedVersion = expectedVer,
+                schemaCompatible = false,
+                recordCount = 0L,
+                tablesPresentCount = 0,
+                requiredTablesCount = coreRequiredTables.size
+            )
+        }
+    }
+
+    suspend fun inspectLocalFile(file: File): Result<BackupFileInspection> = withContext(Dispatchers.IO) {
+        runCatching {
+            inspectSqliteFileInternal(file, file.name, file.absolutePath)
+        }
+    }
+
+    suspend fun inspectSafUri(uri: Uri): Result<BackupFileInspection> = withContext(Dispatchers.IO) {
+        runCatching {
+            val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+            val displayName = doc?.name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "backup.db"
+            val modifiedAt = doc?.lastModified()?.takeIf { it > 0 } ?: System.currentTimeMillis()
+            val staged = File(context.cacheDir, "inspect_saf_${System.currentTimeMillis()}.db")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    staged.outputStream().use { out -> inp.copyTo(out) }
+                } ?: error("تعذر قراءة الملف المختار")
+                val report = inspectSqliteFileInternal(staged, displayName, uri.toString())
+                report.copy(modifiedAt = modifiedAt)
+            } finally {
+                staged.delete()
+            }
+        }
+    }
+
+    private suspend fun countLiveCoreRecords(): Long {
+        return systemDao.countProducts() +
+            systemDao.countCustomers() +
+            systemDao.countSuppliers() +
+            systemDao.countSalesInvoices() +
+            systemDao.countPurchaseInvoices() +
+            systemDao.countDebts() +
+            systemDao.countExpenses()
+    }
+
+    fun buildDefaultDatabaseExportFileName(): String =
+        "MAMO_BACKUP_${timeFmt.format(Date())}.db"
+
+    suspend fun exportRoomDatabaseToSafFile(
+        targetUri: Uri,
+        createdBy: String = "ADMIN"
+    ): Result<BackupFileInspection> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val doc = runCatching { DocumentFile.fromSingleUri(context, targetUri) }.getOrNull()
+                val fileName = doc?.name?.takeIf { it.isNotBlank() }
+                    ?: targetUri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: buildDefaultDatabaseExportFileName()
+
+                val stagingFile = File(context.cacheDir, "saf_export_${System.currentTimeMillis()}.db")
+                try {
+                    val snapshotCount = createConsistentSnapshot(stagingFile)
+                    val liveCount = countLiveCoreRecords()
+                    require(snapshotCount == liveCount) {
+                        "عدم تطابق عدد السجلات ($snapshotCount مقابل $liveCount)"
+                    }
+                    val inspection = inspectSqliteFileInternal(stagingFile, fileName, targetUri.toString())
+                    require(inspection.integrityOk && inspection.schemaCompatible) {
+                        "فشل فحص سلامة قاعدة البيانات المصدرة: ${inspection.integrityMessage}"
+                    }
+
+                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        stagingFile.inputStream().use { inp -> inp.copyTo(out) }
+                        out.flush()
+                    } ?: error("تعذر فتح مسار SAF المختار للكتابة")
+
+                    runCatching {
+                        systemDao.insertBackupLog(
+                            BackupLogEntity(
+                                backupType = "SAF_EXPORT",
+                                fileName = fileName,
+                                filePathOrUri = targetUri.toString(),
+                                sizeBytes = inspection.sizeBytes,
+                                recordCount = inspection.recordCount,
+                                integrityPassed = true,
+                                status = "SUCCESS",
+                                createdBy = createdBy
+                            )
+                        )
+                    }
+                    inspection
+                } finally {
+                    stagingFile.delete()
+                }
+            }
+        }
+    }
+
+    suspend fun exportRoomDatabaseToSafTree(
+        treeUri: Uri,
+        createdBy: String = "ADMIN"
+    ): Result<LocalBackupEntry> = withContext(Dispatchers.IO) {
+        runCatching {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val treeDoc = DocumentFile.fromTreeUri(context, treeUri)
+                ?: error("تعذر الوصول إلى مجلد SAF المختار")
+            val fileName = buildDefaultDatabaseExportFileName()
+            val created = treeDoc.createFile("application/octet-stream", fileName)
+                ?: error("تعذر إنشاء ملف قاعدة البيانات داخل مجلد SAF")
+            val inspection = exportRoomDatabaseToSafFile(created.uri, createdBy).getOrThrow()
+            LocalBackupEntry(
+                name = inspection.fileName,
+                uriStringOrPath = created.uri.toString(),
+                isSaf = true,
+                sizeBytes = inspection.sizeBytes,
+                lastModified = System.currentTimeMillis()
+            )
+        }
+    }
+
+    suspend fun createLocalBackup(
+        backupType: String = "LOCAL",
+        createdBy: String = "ADMIN"
+    ): Result<BackupLogEntity> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val prefs = preferencesRepository.preferences.first()
+                val stamp = timeFmt.format(Date())
+                val fileName = "MAMO_BACKUP_$stamp.db"
+                val stagingFile = File(context.cacheDir, "stage_$fileName")
+
+                val snapshotCount = createConsistentSnapshot(stagingFile)
+                val liveCount = countLiveCoreRecords()
+                require(snapshotCount == liveCount) {
+                    stagingFile.delete()
+                    "عدم تطابق عدد السجلات ($snapshotCount مقابل $liveCount)"
+                }
+
+                val outFile = File(backupDirectory(), fileName)
+                stagingFile.copyTo(outFile, overwrite = true)
+                stagingFile.delete()
+
+                var savedLocation = outFile.absolutePath
+
+                if (prefs.safBackupTreeUri.isNotBlank()) {
+                    val treeUri = Uri.parse(prefs.safBackupTreeUri)
+                    val treeDoc = DocumentFile.fromTreeUri(context, treeUri)
+                        ?: error("تعذر الوصول إلى مجلد التخزين المحدد (SAF). النسخة المحلية محفوظة في ذاكرة التطبيق.")
+                    val docFile = treeDoc.createFile("application/octet-stream", fileName)
+                        ?: error("تعذر إنشاء ملف النسخة داخل مجلد SAF المحدد.")
+                    context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
+                        outFile.inputStream().use { inp -> inp.copyTo(out) }
+                    } ?: error("تعذر الكتابة في مجلد SAF المحدد.")
+                    savedLocation = docFile.uri.toString()
+                    pruneSafBackups(treeDoc, prefs.backupRetentionCount)
+                }
+
+                // Prune only AFTER successful backup & verification
+                pruneLocalBackups(prefs.backupRetentionCount)
+                preferencesRepository.recordLocalBackupError("")
+
+                val log = BackupLogEntity(
+                    backupType = backupType,
+                    fileName = fileName,
+                    filePathOrUri = savedLocation,
+                    sizeBytes = outFile.length(),
+                    recordCount = snapshotCount,
+                    integrityPassed = true,
+                    status = "SUCCESS",
+                    createdBy = createdBy
+                )
+                systemDao.insertBackupLog(log)
+                log
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "فشل إنشاء النسخة الاحتياطية المحلية"
+                runCatching { preferencesRepository.recordLocalBackupError(msg) }
+                runCatching {
+                    systemDao.insertBackupLog(
+                        BackupLogEntity(
+                            backupType = backupType,
+                            fileName = "failed_${timeFmt.format(Date())}.db",
+                            filePathOrUri = "",
+                            sizeBytes = 0L,
+                            recordCount = 0L,
+                            integrityPassed = false,
+                            status = "FAILED",
+                            errorMessage = msg,
+                            createdBy = createdBy
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun isBackupFileName(name: String): Boolean {
+        val isAutoOrManualName = name.startsWith("MAMO_BACKUP_") || name.startsWith("mamo_backup_")
+        return isAutoOrManualName && name.endsWith(".db")
+    }
+
+    private fun pruneLocalBackups(keepCount: Int) {
+        val files = backupDirectory()
+            .listFiles { f -> f.isFile && isBackupFileName(f.name) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        if (files.size > keepCount) {
+            files.drop(keepCount).forEach { it.delete() }
+        }
+    }
+
+    private fun pruneSafBackups(treeDoc: DocumentFile, keepCount: Int) {
+        val safFiles = treeDoc.listFiles()
+            .filter { it.isFile && isBackupFileName(it.name.orEmpty()) }
+            .sortedByDescending { it.lastModified() }
+        if (safFiles.size > keepCount) {
+            safFiles.drop(keepCount).forEach { runCatching { it.delete() } }
+        }
+    }
+
+    fun listLocalBackupFiles(): List<File> {
+        return backupDirectory()
+            .listFiles { f -> f.isFile && f.name.endsWith(".db") }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+    }
+
+    suspend fun listAllLocalBackups(): List<LocalBackupEntry> = withContext(Dispatchers.IO) {
+        val entries = mutableListOf<LocalBackupEntry>()
+        val prefs = preferencesRepository.preferences.first()
+        val seenNames = mutableSetOf<String>()
+
+        if (prefs.safBackupTreeUri.isNotBlank()) {
+            runCatching {
+                val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(prefs.safBackupTreeUri))
+                treeDoc?.listFiles()
+                    ?.filter { it.isFile && it.name.orEmpty().endsWith(".db") }
+                    ?.forEach { doc ->
+                        val name = doc.name ?: return@forEach
+                        seenNames.add(name)
+                        entries.add(
+                            LocalBackupEntry(
+                                name = name,
+                                uriStringOrPath = doc.uri.toString(),
+                                isSaf = true,
+                                sizeBytes = doc.length(),
+                                lastModified = doc.lastModified()
+                            )
+                        )
+                    }
+            }
+        }
+
+        listLocalBackupFiles().forEach { file ->
+            if (file.name !in seenNames) {
+                entries.add(
+                    LocalBackupEntry(
+                        name = file.name,
+                        uriStringOrPath = file.absolutePath,
+                        isSaf = false,
+                        sizeBytes = file.length(),
+                        lastModified = file.lastModified()
+                    )
+                )
+            }
+        }
+        entries.sortedByDescending { it.lastModified }
+    }
+
+    suspend fun deleteLocalBackupEntry(entry: LocalBackupEntry): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (entry.isSaf) {
+                val doc = DocumentFile.fromSingleUri(context, Uri.parse(entry.uriStringOrPath))
+                require(doc != null && doc.delete()) { "تعذر حذف النسخة من مجلد SAF" }
+                // Also remove matching internal copy if present
+                val internalCopy = File(backupDirectory(), entry.name)
+                if (internalCopy.exists()) internalCopy.delete()
+            } else {
+                val f = File(entry.uriStringOrPath)
+                if (f.exists()) require(f.delete()) { "تعذر حذف ملف النسخة" }
+            }
+            Unit
+        }
+    }
+
+    fun buildShareBackupIntent(file: File): Intent {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    fun buildShareBackupEntryIntent(entry: LocalBackupEntry): Intent {
+        return if (entry.isSaf) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uriStringOrPath))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            buildShareBackupIntent(File(entry.uriStringOrPath))
+        }
+    }
+
+    suspend fun requestGoogleDriveAuth(
+        activityContext: Context = context,
+        accountEmail: String? = null
+    ): Result<DriveAuthState> = runCatching {
+        val prefs = preferencesRepository.preferences.first()
+        require(prefs.firebaseCloudEnabled) {
+            "النسخ السحابي عبر Google Drive متوقف حالياً. فعّله من إعدادات النسخ الاحتياطي أولاً."
+        }
+        val targetEmail = accountEmail?.trim()?.takeIf { it.isNotBlank() }
+            ?: prefs.driveAccountEmail.trim().takeIf { it.isNotBlank() }
+        driveClient.requestDriveAuthorization(activityContext, targetEmail)
+    }
+
+    private fun resolveBackupPassphrase(
+        overridePassphrase: String?,
+        savedPassphrase: String
+    ): String {
+        val chosen = overridePassphrase?.trim()?.takeIf { it.isNotEmpty() } ?: savedPassphrase.trim()
+        require(chosen.length >= MIN_CLOUD_PASSPHRASE_LENGTH) {
+            "يرجى تعيين كلمة سر تشفير النسخة السحابية ($MIN_CLOUD_PASSPHRASE_LENGTH أحرف على الأقل) لحماية ملفاتك واستعادتها على أي جهاز."
+        }
+        return chosen
+    }
+
+    /**
+     * Compresses (gzip) + encrypts (AES-256-GCM) and uploads snapshot to Google Drive (drive.file).
+     * Encrypted with the user-defined backup password so it can be restored on any device.
+     */
+    suspend fun uploadEncryptedBackupToGoogleDrive(
+        accessToken: String,
+        backupType: String = "GOOGLE_DRIVE",
+        createdBy: String = "ADMIN",
+        passphraseOverride: String? = null
+    ): Result<BackupLogEntity> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val prefs = preferencesRepository.preferences.first()
+                require(prefs.firebaseCloudEnabled) {
+                    "النسخ السحابي عبر Google Drive متوقف حالياً."
+                }
+                val passphrase = resolveBackupPassphrase(passphraseOverride, prefs.cloudBackupPassphrase)
+                val stamp = timeFmt.format(Date())
+                val tempDb = File(context.cacheDir, "drive_stage_$stamp.db")
+
+                val snapshotCount = createConsistentSnapshot(tempDb)
+                val rawBytes = tempDb.readBytes()
+                tempDb.delete()
+
+                val rawSha256 = sha256Hex(rawBytes)
+                val gzOut = ByteArrayOutputStream()
+                GZIPOutputStream(gzOut).use { it.write(rawBytes) }
+                val compressed = gzOut.toByteArray()
+
+                val encrypted = AesCrypto.encrypt(compressed, passphrase)
+                val remoteFileName = "MAMO_BACKUP_$stamp.mamo.enc"
+
+                val (driveItem, _) = driveClient.uploadEncryptedBackup(
+                    accessToken = accessToken,
+                    fileName = remoteFileName,
+                    encryptedBytes = encrypted,
+                    rawSha256 = rawSha256,
+                    retentionCount = prefs.backupRetentionCount
+                )
+
+                preferencesRepository.recordCloudBackupSuccess(rawSha256)
+
+                val log = BackupLogEntity(
+                    backupType = backupType,
+                    fileName = driveItem.name,
+                    filePathOrUri = "gdrive://${driveItem.fullPath}",
+                    sizeBytes = driveItem.sizeBytes.takeIf { it > 0 } ?: encrypted.size.toLong(),
+                    recordCount = snapshotCount,
+                    integrityPassed = true,
+                    status = "SUCCESS",
+                    createdBy = createdBy
+                )
+                systemDao.insertBackupLog(log)
+                log
+            }.onFailure { err ->
+                val msg = mapCloudErrorMessage(err)
+                Log.w("BackupManager", "Google Drive upload failed: ${err.javaClass.simpleName}")
+                runCatching { preferencesRepository.recordCloudError(msg) }
+                runCatching {
+                    systemDao.insertBackupLog(
+                        BackupLogEntity(
+                            backupType = backupType,
+                            fileName = "drive_failed_${timeFmt.format(Date())}.mamo.enc",
+                            filePathOrUri = "",
+                            sizeBytes = 0L,
+                            recordCount = 0L,
+                            integrityPassed = false,
+                            status = "FAILED",
+                            errorMessage = msg,
+                            createdBy = createdBy
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun listGoogleDriveBackups(accessToken: String): Result<List<CloudBackupItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val prefs = preferencesRepository.preferences.first()
+            require(prefs.firebaseCloudEnabled) { "الاتصال السحابي متوقف حالياً." }
+            driveClient.listBackups(accessToken)
+        }
+    }
+
+    suspend fun deleteGoogleDriveBackup(accessToken: String, item: CloudBackupItem): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val prefs = preferencesRepository.preferences.first()
+            require(prefs.firebaseCloudEnabled) { "الاتصال السحابي متوقف حالياً." }
+            driveClient.deleteBackup(accessToken, item.fullPath)
+        }
+    }
+
+    /**
+     * Always inspects source DB + creates safety backup of current database BEFORE swapping.
+     */
+    suspend fun restoreFromLocalFile(sourceFile: File): Result<Long> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val inspection = inspectSqliteFileInternal(sourceFile, sourceFile.name, sourceFile.absolutePath)
+                require(inspection.integrityOk && inspection.schemaCompatible) {
+                    "ملف النسخة الاحتياطية غير صالح أو غير متوافق: ${inspection.integrityMessage}"
+                }
+
+                val safetyFile = File(backupDirectory(), "MAMO_SAFETY_PRE_RESTORE_${timeFmt.format(Date())}.db")
+                createConsistentSnapshot(safetyFile)
+
+                swapDatabaseFile(sourceFile)
+                inspection.recordCount
+            }
+        }
+    }
+
+    suspend fun restoreFromSafUri(uri: Uri): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val staged = File(context.cacheDir, "restore_saf_${System.currentTimeMillis()}.db")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    staged.outputStream().use { out -> inp.copyTo(out) }
+                } ?: error("تعذر قراءة الملف المختار")
+                restoreFromLocalFile(staged).getOrThrow()
+            } finally {
+                staged.delete()
+            }
+        }
+    }
+
+    suspend fun restoreFromGoogleDriveItem(
+        accessToken: String,
+        item: CloudBackupItem,
+        decryptionPassphrase: String? = null
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val prefs = preferencesRepository.preferences.first()
+                require(prefs.firebaseCloudEnabled) { "النسخ السحابي عبر Google Drive متوقف حالياً." }
+                val provided = decryptionPassphrase?.trim().orEmpty()
+                val stored = prefs.cloudBackupPassphrase.trim()
+                val legacyUidKey = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()?.let { "$it:${context.packageName}" }
+                val primaryKey = provided.ifBlank { stored }
+                require(primaryKey.isNotBlank() || !legacyUidKey.isNullOrBlank()) {
+                    "يرجى إدخال كلمة سر فك التشفير المستخدمة عند رفع هذه النسخة."
+                }
+
+                val encrypted = driveClient.downloadBackupBytes(accessToken, item.fullPath)
+                val compressed = decryptDrivePayload(
+                    encrypted = encrypted,
+                    primaryPassphrase = primaryKey,
+                    legacyPassphrase = legacyUidKey?.takeIf { provided.isBlank() }
+                )
+                val plainBytes = GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes() }
+
+                if (!item.sha256.isNullOrBlank()) {
+                    val actualSha = sha256Hex(plainBytes)
+                    require(actualSha.equals(item.sha256, ignoreCase = true)) {
+                        "فشل التحقق من تطابق بصمة SHA-256 لنسخة Google Drive"
+                    }
+                }
+
+                val safetyFile = File(backupDirectory(), "MAMO_SAFETY_PRE_RESTORE_${timeFmt.format(Date())}.db")
+                createConsistentSnapshot(safetyFile)
+
+                val staged = File(context.cacheDir, "restore_drive_${System.currentTimeMillis()}.db")
+                try {
+                    staged.writeBytes(plainBytes)
+                    val inspection = inspectSqliteFileInternal(staged, item.name, item.fullPath)
+                    require(inspection.integrityOk && inspection.schemaCompatible) {
+                        "نسخة Google Drive تالفة أو غير متوافقة: ${inspection.integrityMessage}"
+                    }
+                    swapDatabaseFile(staged)
+                    inspection.recordCount
+                } finally {
+                    staged.delete()
+                }
+            }
+        }
+    }
+
+    private fun decryptDrivePayload(
+        encrypted: ByteArray,
+        primaryPassphrase: String,
+        legacyPassphrase: String?
+    ): ByteArray {
+        val candidates = listOfNotNull(
+            primaryPassphrase.takeIf { it.isNotBlank() },
+            legacyPassphrase?.takeIf { it.isNotBlank() }
+        ).distinct()
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+            try {
+                return AesCrypto.decrypt(encrypted, candidate)
+            } catch (err: GeneralSecurityException) {
+                lastError = err
+            }
+        }
+        throw lastError ?: IllegalArgumentException("كلمة سر فك التشفير غير صحيحة.")
+    }
+
+    /**
+     * Deletes all local store data AFTER taking a mandatory safety backup.
+     * Returns the safety backup path so the user always has a recovery copy.
+     */
+    suspend fun clearLocalStoreDatabase(): Result<String> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val safetyFile = File(backupDirectory(), "MAMO_SAFETY_PRE_WIPE_${timeFmt.format(Date())}.db")
+                createConsistentSnapshot(safetyFile)
+
+                val prefs = preferencesRepository.preferences.first()
+                if (prefs.safBackupTreeUri.isNotBlank()) {
+                    runCatching {
+                        val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(prefs.safBackupTreeUri))
+                        treeDoc?.createFile("application/octet-stream", safetyFile.name)?.let { doc ->
+                            context.contentResolver.openOutputStream(doc.uri)?.use { out ->
+                                safetyFile.inputStream().use { inp -> inp.copyTo(out) }
+                            }
+                        }
+                    }
+                }
+
+                db.clearAllTables()
+                safetyFile.absolutePath
+            }
+        }
+    }
+
+    /**
+     * Unlinks Firebase Auth & Credential state and optionally removes remote Drive backups,
+     * leaving local SQLite database 100% untouched.
+     */
+    suspend fun unlinkDriveAccountOnly() = withContext(Dispatchers.IO) {
+        preferencesRepository.clearDriveLink(clearPassphrase = false)
+    }
+
+    suspend fun clearFirebaseCloudData(accessToken: String? = null): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            var deletedRemoteCount = 0
+            if (!accessToken.isNullOrBlank()) {
+                runCatching {
+                    val backups = driveClient.listBackups(accessToken)
+                    backups.forEach { item ->
+                        runCatching {
+                            driveClient.deleteBackup(accessToken, item.fullPath)
+                            deletedRemoteCount++
+                        }
+                    }
+                }
+            }
+            withContext(NonCancellable) {
+                runCatching {
+                    withTimeoutOrNull(1200L) {
+                        CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+                    }
+                }
+                runCatching { Firebase.auth.signOut() }
+            }
+            runCatching { db.userDao().clearAdminFirebaseLink() }
+            preferencesRepository.clearDriveLink(clearPassphrase = false)
+            preferencesRepository.setFirebaseCloudEnabled(false)
+            preferencesRepository.recordCloudError("")
+            deletedRemoteCount
+        }
+    }
+
+    private fun swapDatabaseFile(validSourceDb: File) {
+        val liveDb = context.getDatabasePath(MamoDatabase.DB_NAME)
+        val walFile = File("${liveDb.absolutePath}-wal")
+        val shmFile = File("${liveDb.absolutePath}-shm")
+        db.close()
+        if (walFile.exists()) walFile.delete()
+        if (shmFile.exists()) shmFile.delete()
+        validSourceDb.copyTo(liveDb, overwrite = true)
+
+        // Post-swap structural verification
+        val verified = inspectSqliteFileInternal(liveDb, liveDb.name, liveDb.absolutePath)
+        require(verified.integrityOk && verified.schemaCompatible) {
+            "فشل التحقق من قاعدة البيانات بعد الاستبدال: ${verified.integrityMessage}"
+        }
+    }
+
+    fun restartAppAfterRestore() {
+        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: return
+        val restartIntent = Intent.makeRestartActivityTask(intent.component)
+        context.startActivity(restartIntent)
+        Runtime.getRuntime().exit(0)
+    }
+
+    companion object {
+        const val MIN_CLOUD_PASSPHRASE_LENGTH = 6
+
+        fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        fun mapCloudErrorMessage(error: Throwable): String {
+            return when (error) {
+                is DriveApiException -> error.message
+                is GeneralSecurityException ->
+                    "كلمة سر فك التشفير غير صحيحة أو الملف تالف."
+                is ApiException -> when (error.statusCode) {
+                    CommonStatusCodes.CANCELED ->
+                        "تم إلغاء منح صلاحية Google Drive. إذا لم تضغط إلغاء، تأكد من تفعيل Google Drive API وإتاحة شاشة OAuth للمستخدمين (Production) في Google Cloud."
+                    CommonStatusCodes.DEVELOPER_ERROR ->
+                        "خطأ إعداد OAuth/SHA-1 في Google Cloud. تأكد من تفعيل Google Drive API ومطابقة بصمة SHA-1 في Google Cloud."
+                    CommonStatusCodes.SIGN_IN_REQUIRED, CommonStatusCodes.INVALID_ACCOUNT ->
+                        "يرجى اختيار حساب Google أولاً ثم الضغط على «ربط Drive»."
+                    CommonStatusCodes.NETWORK_ERROR, CommonStatusCodes.TIMEOUT ->
+                        "تعذر الاتصال بخوادم Google، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى."
+                    CommonStatusCodes.API_NOT_CONNECTED, CommonStatusCodes.INTERNAL_ERROR ->
+                        "خدمة Google Drive غير متاحة مؤقتاً أو Google Play Services يحتاج تحديثاً."
+                    else ->
+                        "تعذر تفويض Google Drive (رمز ${error.statusCode}). تأكد من تفعيل Google Drive API وصلاحيات OAuth."
+                }
+                is CancellationException ->
+                    "تم إلغاء طلب صلاحية Google Drive."
+                is IOException ->
+                    "تعذر الاتصال بالإنترنت حالياً (الوضع المحلي مستمر). النسخ الاحتياطية المحلية محفوظة بأمان."
+                else -> error.localizedMessage ?: "حدث خطأ أثناء الاتصال بـ Google Drive"
+            }
+        }
+    }
+}

@@ -1,0 +1,1079 @@
+package com.example.ui.viewmodel
+
+import android.app.PendingIntent
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.export.CsvExcelHandler
+import com.example.core.printing.PdfInvoiceGenerator
+import com.example.data.backup.BackupManager
+import com.example.data.backup.CloudBackupItem
+import com.example.data.backup.DriveAuthState
+import com.example.data.backup.SqliteHealthChecker
+import com.example.data.local.dao.SystemDao
+import com.example.data.local.entity.BackupLogEntity
+import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.ExchangeRateEntity
+import com.example.data.local.entity.ExpenseEntity
+import com.example.data.local.entity.OwnerWithdrawalEntity
+import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.ProductPriceEntity
+import com.example.data.local.entity.SalesInvoiceEntity
+import com.example.data.local.entity.SalesInvoiceItemEntity
+import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.InventoryRepository
+import com.example.data.repository.TransactionRepository
+import com.example.domain.engine.AccountingAnalyticsCalculator
+import com.example.domain.engine.CurrencyConverter
+import com.example.domain.engine.NumberFormatter
+import com.example.domain.engine.ProfitEngine
+import com.example.domain.model.AutoBackupFrequency
+import com.example.domain.model.BackupFileInspection
+import com.example.domain.model.CurrencyCode
+import com.example.domain.model.DailyPriceSnapshotItem
+import com.example.domain.model.DashboardProfitPeriodPreset
+import com.example.domain.model.LocalBackupEntry
+import com.example.domain.model.PeriodProfitSummary
+import com.example.domain.model.ProfitAnalyticsRow
+import com.example.domain.model.ProfitFormulaMode
+import com.example.domain.model.SafFolderTestResult
+import com.example.domain.model.SqliteHealthReport
+import com.example.domain.model.WorkerPerformanceRow
+import com.example.workers.WorkScheduler
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import javax.inject.Inject
+
+data class DailyChartPoint(
+    val dateKey: String,
+    val label: String,
+    val salesUsd: Double,
+    val profitUsd: Double
+)
+
+data class DashboardUiState(
+    val currentExchangeRate: Double = 13500.0,
+    val isTodayRateMissing: Boolean = true,
+    val rateHistory: List<ExchangeRateEntity> = emptyList(),
+    val dailyPriceSnapshotsByDate: Map<String, List<DailyPriceSnapshotItem>> = emptyMap(),
+    val todaySalesUsd: Double = 0.0,
+    val todaySalesSyp: Double = 0.0,
+    val todayInvoicesCount: Int = 0,
+    val todayProfitUsd: Double = 0.0,
+    val todayProfitSyp: Double = 0.0,
+    val todayProfitPercent: Double = 0.0,
+    val todayProfitDeltaVsYesterday: Double = 0.0,
+    val monthSalesUsd: Double = 0.0,
+    val monthSalesSyp: Double = 0.0,
+    val monthGrossProfitUsd: Double = 0.0,
+    val monthGrossProfitSyp: Double = 0.0,
+    val monthExpensesUsd: Double = 0.0,
+    val monthExpensesSyp: Double = 0.0,
+    val monthLossesUsd: Double = 0.0,
+    val monthLossesSyp: Double = 0.0,
+    val monthNetProfitUsd: Double = 0.0,
+    val monthNetProfitSyp: Double = 0.0,
+    val monthProfitPercent: Double = 0.0,
+    val monthProfitDeltaVsLastMonth: Double = 0.0,
+    val monthWithdrawalsUsd: Double = 0.0,
+    val selectedProfitPreset: DashboardProfitPeriodPreset = DashboardProfitPeriodPreset.SEVEN_DAYS,
+    val customProfitStartKey: String = "",
+    val customProfitEndKey: String = "",
+    val selectedPeriodSummary: PeriodProfitSummary = PeriodProfitSummary(
+        periodTitle = "تقرير أرباح وتكلفة الأسبوع",
+        dateRangeLabel = "آخر 7 أيام"
+    ),
+    val weeklyProfitSummary: PeriodProfitSummary = PeriodProfitSummary(
+        periodTitle = "تقرير أرباح وتكلفة الأسبوع",
+        dateRangeLabel = "آخر 7 أيام"
+    ),
+    val monthlyProfitSummary: PeriodProfitSummary = PeriodProfitSummary(
+        periodTitle = "تقرير أرباح وتكلفة الشهر",
+        dateRangeLabel = "الشهر الحالي"
+    ),
+    val totalReceivablesUsd: Double = 0.0,
+    val totalPayablesUsd: Double = 0.0,
+    val chart7Days: List<DailyChartPoint> = emptyList(),
+    val chart30Days: List<DailyChartPoint> = emptyList(),
+    val bestSelling: List<ProfitAnalyticsRow> = emptyList(),
+    val mostProfitable: List<ProfitAnalyticsRow> = emptyList(),
+    val stagnantProducts: List<ProductEntity> = emptyList(),
+    val lowStockProducts: List<ProductEntity> = emptyList(),
+    val stockPreviewProducts: List<ProductEntity> = emptyList(),
+    val categoryNameById: Map<String, String> = emptyMap(),
+    val workerPerformance: List<WorkerPerformanceRow> = emptyList(),
+    val categoryProfitReport: List<ProfitAnalyticsRow> = emptyList(),
+    val productProfitReport: List<ProfitAnalyticsRow> = emptyList(),
+    val sqliteHealth: SqliteHealthReport? = null,
+    val backupLogs: List<BackupLogEntity> = emptyList(),
+    val driveAccountEmail: String = "",
+    val hasCloudPassphrase: Boolean = false,
+    val driveAuthorized: Boolean = false,
+    val driveBackups: List<CloudBackupItem> = emptyList(),
+    val driveError: String? = null,
+    val localBackupFiles: List<File> = emptyList(),
+    val localBackupEntries: List<LocalBackupEntry> = emptyList(),
+    val safPermissionValid: Boolean = false,
+    val safTestResult: SafFolderTestResult? = null,
+    val inspectedBackup: BackupFileInspection? = null,
+    val isInspectingBackup: Boolean = false,
+    val isLoading: Boolean = true
+)
+
+sealed interface PendingDriveAction {
+    data object Load : PendingDriveAction
+    data object Upload : PendingDriveAction
+    data class Restore(val item: CloudBackupItem, val passphrase: String = "") : PendingDriveAction
+    data class Delete(val item: CloudBackupItem) : PendingDriveAction
+}
+
+private data class BaseStreams(
+    val invoices: List<SalesInvoiceEntity>,
+    val items: List<SalesInvoiceItemEntity>,
+    val products: List<ProductEntity>,
+    val categories: List<CategoryEntity>,
+    val rate: ExchangeRateEntity?
+)
+
+private data class FinanceStreams(
+    val expenses: List<ExpenseEntity>,
+    val withdrawals: List<OwnerWithdrawalEntity>,
+    val rateHistory: List<ExchangeRateEntity>,
+    val priceHistory: List<ProductPriceEntity>,
+    val backups: List<BackupLogEntity>,
+    val prefs: AppPreferences
+)
+
+private data class BackupUiStreams(
+    val health: SqliteHealthReport?,
+    val localFiles: List<File>,
+    val localEntries: List<LocalBackupEntry>,
+    val safTest: SafFolderTestResult?,
+    val inspection: BackupFileInspection?,
+    val isInspecting: Boolean,
+    val driveAuthorized: Boolean,
+    val driveBackups: List<CloudBackupItem>,
+    val driveError: String?
+)
+
+private data class ProfitSelection(
+    val preset: DashboardProfitPeriodPreset = DashboardProfitPeriodPreset.SEVEN_DAYS,
+    val customStartKey: String = NumberFormatter.todayDateKey(
+        Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -6) }.timeInMillis
+    ),
+    val customEndKey: String = NumberFormatter.todayDateKey()
+)
+
+@HiltViewModel
+class DashboardViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val inventoryRepository: InventoryRepository,
+    private val transactionRepository: TransactionRepository,
+    private val authRepository: AuthRepository,
+    private val preferencesRepository: PreferencesRepository,
+    private val sqliteHealthChecker: SqliteHealthChecker,
+    private val backupManager: BackupManager,
+    private val pdfGenerator: PdfInvoiceGenerator,
+    private val csvHandler: CsvExcelHandler,
+    private val systemDao: SystemDao
+) : ViewModel() {
+
+    private val _sqliteHealth = MutableStateFlow<SqliteHealthReport?>(null)
+    private val _driveAuthorized = MutableStateFlow(false)
+    private val _driveBackups = MutableStateFlow<List<CloudBackupItem>>(emptyList())
+    private val _driveError = MutableStateFlow<String?>(null)
+    private val _pendingDriveConsent = MutableStateFlow<PendingIntent?>(null)
+    val pendingDriveConsent: StateFlow<PendingIntent?> = _pendingDriveConsent.asStateFlow()
+    private var queuedDriveAction: PendingDriveAction = PendingDriveAction.Load
+
+    private val _localFiles = MutableStateFlow<List<File>>(emptyList())
+    private val _localEntries = MutableStateFlow<List<LocalBackupEntry>>(emptyList())
+    private val _safTestResult = MutableStateFlow<SafFolderTestResult?>(null)
+    private val _inspectedBackup = MutableStateFlow<BackupFileInspection?>(null)
+    private val _isInspectingBackup = MutableStateFlow(false)
+    private val _profitSelection = MutableStateFlow(ProfitSelection())
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val baseFlow = combine(
+        transactionRepository.salesInvoices,
+        transactionRepository.allSalesItems,
+        inventoryRepository.products,
+        inventoryRepository.categories,
+        inventoryRepository.latestRate
+    ) { invoices, items, products, categories, rate ->
+        BaseStreams(invoices, items, products, categories, rate)
+    }
+
+    private val financeFlow = combine(
+        transactionRepository.expenses,
+        transactionRepository.withdrawals,
+        combine(inventoryRepository.rateHistory, inventoryRepository.allPriceHistory) { rh, ph -> rh to ph },
+        systemDao.observeBackups(),
+        preferencesRepository.preferences
+    ) { expenses, withdrawals, rateAndPrices, backups, prefs ->
+        FinanceStreams(expenses, withdrawals, rateAndPrices.first, rateAndPrices.second, backups, prefs)
+    }
+
+    private val localBackupMetaFlow = combine(
+        _localFiles,
+        _localEntries,
+        _safTestResult,
+        _inspectedBackup,
+        _isInspectingBackup
+    ) { files, entries, safTest, inspection, isInspecting ->
+        LocalBackupHolder(files, entries, safTest, inspection, isInspecting)
+    }
+
+    private val driveMetaFlow = combine(
+        _driveAuthorized,
+        _driveBackups,
+        _driveError
+    ) { auth, list, err ->
+        Triple(auth, list, err)
+    }
+
+    private val backupStreamsFlow = combine(
+        _sqliteHealth,
+        localBackupMetaFlow,
+        driveMetaFlow
+    ) { health, local, drive ->
+        BackupUiStreams(
+            health = health,
+            localFiles = local.files,
+            localEntries = local.entries,
+            safTest = local.safTest,
+            inspection = local.inspection,
+            isInspecting = local.isInspecting,
+            driveAuthorized = drive.first,
+            driveBackups = drive.second,
+            driveError = drive.third
+        )
+    }
+
+    private val partyAndSelectionFlow = combine(
+        transactionRepository.customers,
+        transactionRepository.suppliers,
+        _profitSelection
+    ) { customers, suppliers, sel ->
+        Triple(
+            customers.sumOf { it.currentBalanceUsd },
+            suppliers.sumOf { it.currentBalanceUsd },
+            sel
+        )
+    }
+
+    val uiState: StateFlow<DashboardUiState> = combine(
+        baseFlow,
+        financeFlow,
+        partyAndSelectionFlow,
+        backupStreamsFlow
+    ) { base, fin, partySel, backup ->
+        computeDashboardState(
+            base = base,
+            fin = fin,
+            receivablesUsd = partySel.first,
+            payablesUsd = partySel.second,
+            profitSelection = partySel.third,
+            backup = backup
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
+
+    init {
+        refreshSqliteHealthAndBackups()
+    }
+
+    fun clearMessage() {
+        _statusMessage.value = null
+    }
+
+    fun selectProfitPeriod(
+        preset: DashboardProfitPeriodPreset,
+        customStartDateKey: String? = null,
+        customEndDateKey: String? = null
+    ) {
+        val curr = _profitSelection.value
+        val start = customStartDateKey ?: curr.customStartKey
+        val end = customEndDateKey ?: curr.customEndKey
+        val orderedStart = if (start <= end) start else end
+        val orderedEnd = if (start <= end) end else start
+        _profitSelection.value = ProfitSelection(
+            preset = preset,
+            customStartKey = orderedStart,
+            customEndKey = orderedEnd
+        )
+    }
+
+    fun refreshSqliteHealthAndBackups() {
+        viewModelScope.launch {
+            _sqliteHealth.value = sqliteHealthChecker.runFullHealthCheck()
+            _localFiles.value = backupManager.listLocalBackupFiles()
+            _localEntries.value = backupManager.listAllLocalBackups()
+        }
+    }
+
+    fun saveSafBackupFolder(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = backupManager.saveSafBackupFolder(uri)
+            _safTestResult.value = res
+            _statusMessage.value = res.message
+            refreshSqliteHealthAndBackups()
+            _isBusy.value = false
+        }
+    }
+
+    fun testSafFolder() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = backupManager.testSafFolderReadWrite()
+            _safTestResult.value = res
+            _statusMessage.value = res.message
+            _isBusy.value = false
+        }
+    }
+
+    fun updateAutoBackupConfig(
+        enabled: Boolean,
+        hour: Int,
+        frequency: AutoBackupFrequency,
+        intervalHours: Int,
+        retention: Int,
+        backupOnAppClose: Boolean
+    ) {
+        viewModelScope.launch {
+            val effectiveHours = if (frequency == AutoBackupFrequency.CUSTOM_HOURS) {
+                intervalHours.coerceIn(1, 720)
+            } else {
+                frequency.defaultHours
+            }
+            preferencesRepository.updateBackupSettings(
+                autoEnabled = enabled,
+                hour = hour,
+                retention = retention,
+                frequency = frequency,
+                intervalHours = effectiveHours,
+                backupOnAppClose = backupOnAppClose
+            )
+            WorkScheduler.scheduleAutoBackup(
+                context = context,
+                enabled = enabled,
+                intervalHours = effectiveHours,
+                replace = true
+            )
+            _statusMessage.value = if (enabled) {
+                "تم حفظ جدول النسخ الاحتياطي التلقائي (${frequency.labelAr}) ✓"
+            } else {
+                "تم إيقاف النسخ الاحتياطي التلقائي"
+            }
+        }
+    }
+
+    fun setFirebaseCloudEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setFirebaseCloudEnabled(enabled)
+            if (!enabled) {
+                _driveAuthorized.value = false
+                _driveBackups.value = emptyList()
+                _driveError.value = null
+                _statusMessage.value = "تم إيقاف النسخ السحابي عبر Google Drive — يعمل التطبيق محلياً بنسبة 100%"
+            } else {
+                _statusMessage.value = "تم تفعيل النسخ الاحتياطي السحابي عبر Google Drive (بيانات SQLite محفوظة دون تغيير) ✓"
+            }
+        }
+    }
+
+    fun selectDriveAccount(email: String, callerContext: Context = context) {
+        val clean = email.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            preferencesRepository.setFirebaseCloudEnabled(true)
+            preferencesRepository.setDriveAccountEmail(clean)
+            _driveAuthorized.value = false
+            _driveBackups.value = emptyList()
+            _driveError.value = null
+            _statusMessage.value = "تم اختيار حساب Google: $clean"
+            triggerDriveAction(PendingDriveAction.Load, allowConsentPrompt = true, callerContext = callerContext)
+        }
+    }
+
+    fun unlinkDriveAccount() {
+        viewModelScope.launch {
+            backupManager.unlinkDriveAccountOnly()
+            _driveAuthorized.value = false
+            _driveBackups.value = emptyList()
+            _driveError.value = null
+            _statusMessage.value = "تم فك ارتباط حساب Google Drive بنجاح"
+        }
+    }
+
+    fun saveCloudBackupPassphrase(passphrase: String) {
+        val clean = passphrase.trim()
+        if (clean.length < BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH) {
+            _statusMessage.value = "يجب أن تتكون كلمة سر التشفير من ${BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH} أحرف على الأقل."
+            return
+        }
+        viewModelScope.launch {
+            preferencesRepository.setCloudBackupPassphrase(clean)
+            _statusMessage.value = "تم حفظ كلمة سر تشفير النسخ السحابية بنجاح ✓"
+        }
+    }
+
+    fun updateDailyRate(rate: Double, note: String? = null) {
+        viewModelScope.launch {
+            val user = authRepository.activeSession.value?.user ?: return@launch
+            inventoryRepository.saveDailyExchangeRate(rate, note, user.id, user.name)
+                .onSuccess { _statusMessage.value = "تم تحديث سعر الصرف اليومي بنجاح" }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun updateRateForDate(dateKey: String, rate: Double, note: String? = null) {
+        viewModelScope.launch {
+            val user = authRepository.activeSession.value?.user ?: return@launch
+            inventoryRepository.saveDailyExchangeRate(rate, note, user.id, user.name, dateKey = dateKey)
+                .onSuccess { _statusMessage.value = "تم تثبيت سعر الصرف ليوم $dateKey بنجاح ✓" }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun runLocalBackup() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val user = authRepository.activeSession.value?.user
+            backupManager.createLocalBackup(createdBy = user?.name ?: "ADMIN")
+                .onSuccess {
+                    _statusMessage.value = "تم حفظ النسخة (${it.fileName}) والتحقق من سلامتها ✓"
+                    refreshSqliteHealthAndBackups()
+                }
+                .onFailure { _statusMessage.value = "فشل النسخ المحلي: ${it.localizedMessage}" }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportDatabaseToSafFile(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val user = authRepository.activeSession.value?.user
+            backupManager.exportRoomDatabaseToSafFile(uri, createdBy = user?.name ?: "ADMIN")
+                .onSuccess { info ->
+                    val sizeKb = (info.sizeBytes / 1024).coerceAtLeast(1)
+                    _statusMessage.value = "تم تصدير قاعدة البيانات عبر SAF بنجاح (${info.fileName} • $sizeKb KB • ${info.recordCount} سجل ✓)"
+                    refreshSqliteHealthAndBackups()
+                }
+                .onFailure {
+                    _statusMessage.value = it.localizedMessage ?: "فشل تصدير قاعدة البيانات عبر SAF"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun inspectBackupFile(file: File) {
+        viewModelScope.launch {
+            _isInspectingBackup.value = true
+            backupManager.inspectLocalFile(file)
+                .onSuccess { _inspectedBackup.value = it }
+                .onFailure { _statusMessage.value = "تعذر فحص ملف النسخة: ${it.localizedMessage}" }
+            _isInspectingBackup.value = false
+        }
+    }
+
+    fun inspectSafBackupUri(uri: Uri) {
+        viewModelScope.launch {
+            _isInspectingBackup.value = true
+            backupManager.inspectSafUri(uri)
+                .onSuccess { _inspectedBackup.value = it }
+                .onFailure { _statusMessage.value = "تعذر فحص ملف النسخة: ${it.localizedMessage}" }
+            _isInspectingBackup.value = false
+        }
+    }
+
+    fun inspectBackupEntry(entry: LocalBackupEntry) {
+        if (entry.isSaf) {
+            inspectSafBackupUri(Uri.parse(entry.uriStringOrPath))
+        } else {
+            inspectBackupFile(File(entry.uriStringOrPath))
+        }
+    }
+
+    fun clearInspectedBackup() {
+        _inspectedBackup.value = null
+    }
+
+    fun confirmRestoreInspectedBackup(inspection: BackupFileInspection) {
+        if (inspection.uriOrPath.startsWith("content://")) {
+            restoreFromSafUri(Uri.parse(inspection.uriOrPath))
+        } else {
+            restoreLocalBackup(File(inspection.uriOrPath))
+        }
+    }
+
+    fun deleteLocalBackupEntry(entry: LocalBackupEntry) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            backupManager.deleteLocalBackupEntry(entry)
+                .onSuccess {
+                    if (_inspectedBackup.value?.uriOrPath == entry.uriStringOrPath) {
+                        _inspectedBackup.value = null
+                    }
+                    _statusMessage.value = "تم حذف ملف النسخة الاحتياطية (${entry.name}) دون المساس ببيانات المتجر"
+                    refreshSqliteHealthAndBackups()
+                }
+                .onFailure {
+                    _statusMessage.value = "تعذر حذف ملف النسخة: ${it.localizedMessage}"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun restoreLocalBackup(file: File) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            backupManager.restoreFromLocalFile(file)
+                .onSuccess {
+                    _inspectedBackup.value = null
+                    _statusMessage.value = "تمت الاستعادة بنجاح، جاري إعادة تشغيل التطبيق..."
+                    backupManager.restartAppAfterRestore()
+                }
+                .onFailure { _statusMessage.value = "فشل الاستعادة: ${it.localizedMessage}" }
+            _isBusy.value = false
+        }
+    }
+
+    fun restoreFromSafUri(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            backupManager.restoreFromSafUri(uri)
+                .onSuccess {
+                    _inspectedBackup.value = null
+                    _statusMessage.value = "تمت الاستعادة بنجاح، جاري إعادة تشغيل التطبيق..."
+                    backupManager.restartAppAfterRestore()
+                }
+                .onFailure { _statusMessage.value = "فشل الاستعادة: ${it.localizedMessage}" }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteLocalStoreDatabase(onResetComplete: () -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            backupManager.clearLocalStoreDatabase()
+                .onSuccess { safetyPath ->
+                    val fileName = File(safetyPath).name
+                    _statusMessage.value = "تم حفظ نسخة أمان ($fileName) وحذف بيانات المتجر المحلية بنجاح"
+                    refreshSqliteHealthAndBackups()
+                    onResetComplete()
+                }
+                .onFailure {
+                    _statusMessage.value = "تعذر حذف قواعد البيانات المحلية: ${it.localizedMessage}"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteFirebaseCloudData(accessToken: String? = null, onUnlinked: () -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            backupManager.clearFirebaseCloudData(accessToken)
+                .onSuccess { deletedDriveCount ->
+                    _driveAuthorized.value = false
+                    _driveBackups.value = emptyList()
+                    _driveError.value = null
+                    _statusMessage.value = if (deletedDriveCount > 0) {
+                        "تم فك ارتباط Firebase وحذف $deletedDriveCount نسخة من Drive (القاعدة المحلية محفوظة 100%)"
+                    } else {
+                        "تم حذف ارتباط وبيانات Firebase السحابية وإيقاف الاتصال (القاعدة المحلية محفوظة 100%)"
+                    }
+                    onUnlinked()
+                }
+                .onFailure {
+                    _statusMessage.value = "تعذر حذف بيانات فايربيس: ${it.localizedMessage}"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun triggerDriveAction(
+        action: PendingDriveAction,
+        allowConsentPrompt: Boolean = true,
+        callerContext: Context = context
+    ) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            if (!prefs.firebaseCloudEnabled) {
+                _driveAuthorized.value = false
+                _driveError.value = "النسخ السحابي عبر Google Drive متوقف افتراضياً. فعّله أولاً."
+                if (allowConsentPrompt) _statusMessage.value = _driveError.value
+                return@launch
+            }
+            val hasLinkedAccount = prefs.driveAccountEmail.isNotBlank() || backupManager.isFirebaseAccountLinked()
+            if (!hasLinkedAccount) {
+                _driveAuthorized.value = false
+                _driveError.value = "يرجى اختيار حساب Google من الهاتف أولاً لربطه بـ Google Drive."
+                if (allowConsentPrompt) _statusMessage.value = _driveError.value
+                return@launch
+            }
+            if (action is PendingDriveAction.Upload &&
+                prefs.cloudBackupPassphrase.trim().length < BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH
+            ) {
+                val msg = "يرجى تعيين كلمة سر تشفير النسخة السحابية (${BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH} أحرف على الأقل) قبل الرفع إلى Google Drive."
+                _driveError.value = msg
+                if (allowConsentPrompt) _statusMessage.value = msg
+                return@launch
+            }
+            queuedDriveAction = action
+            _isBusy.value = true
+            backupManager.requestGoogleDriveAuth(
+                activityContext = callerContext,
+                accountEmail = prefs.driveAccountEmail.takeIf { it.isNotBlank() }
+            )
+                .onSuccess { state ->
+                    when (state) {
+                        is DriveAuthState.Authorized -> {
+                            _driveAuthorized.value = true
+                            _driveError.value = null
+                            preferencesRepository.recordCloudError("")
+                            executeDriveAction(state.accessToken, action)
+                        }
+                        is DriveAuthState.NeedsConsent -> {
+                            if (allowConsentPrompt) {
+                                _pendingDriveConsent.value = state.pendingIntent
+                            } else {
+                                _driveAuthorized.value = false
+                            }
+                            _isBusy.value = false
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    val msg = BackupManager.mapCloudErrorMessage(err)
+                    _driveAuthorized.value = false
+                    _driveError.value = msg
+                    preferencesRepository.recordCloudError(msg)
+                    if (allowConsentPrompt) _statusMessage.value = msg
+                    _isBusy.value = false
+                }
+        }
+    }
+
+    fun onDriveConsentResult(accessToken: String?, errorMessage: String?) {
+        _pendingDriveConsent.value = null
+        if (accessToken.isNullOrBlank()) {
+            _driveAuthorized.value = false
+            val msg = errorMessage ?: "تم إلغاء منح صلاحية Google Drive"
+            _driveError.value = msg
+            _statusMessage.value = msg
+            viewModelScope.launch { preferencesRepository.recordCloudError(msg) }
+            return
+        }
+        viewModelScope.launch {
+            _driveAuthorized.value = true
+            _driveError.value = null
+            preferencesRepository.recordCloudError("")
+            _isBusy.value = true
+            executeDriveAction(accessToken, queuedDriveAction)
+        }
+    }
+
+    private suspend fun executeDriveAction(accessToken: String, action: PendingDriveAction) {
+        when (action) {
+            PendingDriveAction.Load -> {
+                backupManager.listGoogleDriveBackups(accessToken)
+                    .onSuccess { list ->
+                        _driveBackups.value = list
+                        _driveError.value = null
+                        preferencesRepository.recordCloudError("")
+                    }
+                    .onFailure { err ->
+                        val msg = BackupManager.mapCloudErrorMessage(err)
+                        _driveError.value = msg
+                        preferencesRepository.recordCloudError(msg)
+                    }
+            }
+            PendingDriveAction.Upload -> {
+                val user = authRepository.activeSession.value?.user
+                backupManager.uploadEncryptedBackupToGoogleDrive(
+                    accessToken = accessToken,
+                    createdBy = user?.name ?: "ADMIN"
+                ).onSuccess {
+                    _driveError.value = null
+                    preferencesRepository.recordCloudError("")
+                    _statusMessage.value = "تم تشفير ورفع النسخة إلى Google Drive بنجاح ✓"
+                    refreshSqliteHealthAndBackups()
+                    backupManager.listGoogleDriveBackups(accessToken).onSuccess { _driveBackups.value = it }
+                }.onFailure { err ->
+                    val msg = BackupManager.mapCloudErrorMessage(err)
+                    _driveError.value = msg
+                    _statusMessage.value = msg
+                }
+            }
+            is PendingDriveAction.Restore -> {
+                backupManager.restoreFromGoogleDriveItem(accessToken, action.item)
+                    .onSuccess {
+                        _driveError.value = null
+                        preferencesRepository.recordCloudError("")
+                        _statusMessage.value = "تمت الاستعادة من Google Drive بنجاح، جاري إعادة التشغيل..."
+                        backupManager.restartAppAfterRestore()
+                    }
+                    .onFailure { err ->
+                        _statusMessage.value = "فشل الاستعادة من Google Drive: ${BackupManager.mapCloudErrorMessage(err)}"
+                    }
+            }
+            is PendingDriveAction.Delete -> {
+                backupManager.deleteGoogleDriveBackup(accessToken, action.item)
+                    .onSuccess {
+                        _driveError.value = null
+                        preferencesRepository.recordCloudError("")
+                        _statusMessage.value = "تم حذف النسخة من Google Drive ✓"
+                        backupManager.listGoogleDriveBackups(accessToken).onSuccess { _driveBackups.value = it }
+                    }
+                    .onFailure { err ->
+                        _statusMessage.value = "فشل الحذف من Google Drive: ${BackupManager.mapCloudErrorMessage(err)}"
+                    }
+            }
+        }
+        _isBusy.value = false
+    }
+
+    fun exportReportPdf(title: String, rows: List<ProfitAnalyticsRow>): File {
+        val state = uiState.value
+        return pdfGenerator.generateProfitReportPdf(title, rows, state.currentExchangeRate, AppPreferences())
+    }
+
+    fun exportReportCsv(uri: Uri, rows: List<ProfitAnalyticsRow>) {
+        viewModelScope.launch {
+            csvHandler.exportProfitReportCsv(uri, rows)
+                .onSuccess { _statusMessage.value = "تم تصدير التقرير بصيغة Excel/CSV بنجاح" }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    private fun computeDashboardState(
+        base: BaseStreams,
+        fin: FinanceStreams,
+        receivablesUsd: Double,
+        payablesUsd: Double,
+        profitSelection: ProfitSelection,
+        backup: BackupUiStreams
+    ): DashboardUiState {
+        val now = System.currentTimeMillis()
+        val todayKey = NumberFormatter.todayDateKey(now)
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        val yesterdayKey = NumberFormatter.todayDateKey(cal.timeInMillis)
+
+        val currentMonthKey = NumberFormatter.monthKey(now)
+        val prevMonthCal = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+        val lastMonthKey = NumberFormatter.monthKey(prevMonthCal.timeInMillis)
+
+        val latestRate = fin.rateHistory.firstOrNull { it.dateKey == todayKey }?.usdToSypRate
+            ?: base.rate?.usdToSypRate
+            ?: 13500.0
+        val isTodayMissing = fin.rateHistory.none { it.dateKey == todayKey }
+        val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(fin.rateHistory, latestRate)
+
+        val activeInvoices = base.invoices.filter { !it.isCancelled && !it.isDeleted }
+        val todayInvoices = activeInvoices.filter { NumberFormatter.todayDateKey(it.createdAt) == todayKey }
+        val yesterdayInvoices = activeInvoices.filter { NumberFormatter.todayDateKey(it.createdAt) == yesterdayKey }
+        val monthInvoices = activeInvoices.filter { NumberFormatter.monthKey(it.createdAt) == currentMonthKey }
+        val lastMonthInvoices = activeInvoices.filter { NumberFormatter.monthKey(it.createdAt) == lastMonthKey }
+
+        val todaySales = todayInvoices.sumOf { it.totalUsd }
+        val todaySalesSyp = todayInvoices.sumOf {
+            it.totalUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+        }
+        val todayCost = todayInvoices.sumOf { it.totalCostUsd }
+        val todayProfit = todayInvoices.sumOf { it.totalProfitUsd }
+        val todayProfitSyp = todayInvoices.sumOf {
+            it.totalProfitUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+        }
+        val todayPct = if (todayCost > 0.0) (todayProfit / todayCost) * 100.0 else 0.0
+        val yesterdayProfit = yesterdayInvoices.sumOf { it.totalProfitUsd }
+
+        val monthSales = monthInvoices.sumOf { it.totalUsd }
+        val monthSalesSyp = monthInvoices.sumOf {
+            it.totalUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+        }
+        val monthCost = monthInvoices.sumOf { it.totalCostUsd }
+        val monthGross = monthInvoices.sumOf { it.totalProfitUsd }
+        val monthGrossSyp = monthInvoices.sumOf {
+            it.totalProfitUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+        }
+
+        val monthExpensesList = fin.expenses.filter { NumberFormatter.monthKey(it.expenseDateAt) == currentMonthKey }
+        val monthOpExpensesList = monthExpensesList.filter { !it.isOperatingLoss }
+        val monthLossList = monthExpensesList.filter { it.isOperatingLoss }
+        val monthOpExpenses = monthOpExpensesList.sumOf { it.amountUsd }
+        val monthOpExpensesSyp = monthOpExpensesList.sumOf {
+            AccountingAnalyticsCalculator.effectiveExpenseSyp(it, rateByDate, latestRate)
+        }
+        val monthLosses = monthLossList.sumOf { it.amountUsd }
+        val monthLossesSyp = monthLossList.sumOf {
+            AccountingAnalyticsCalculator.effectiveExpenseSyp(it, rateByDate, latestRate)
+        }
+        val monthNet = ProfitEngine.calculateMonthlyNetProfit(monthGross, monthOpExpenses, monthLosses)
+        val monthNetSyp = monthGrossSyp - monthOpExpensesSyp - monthLossesSyp
+        val monthPct = if (monthCost > 0.0) (monthNet / monthCost) * 100.0 else 0.0
+        val lastMonthProfit = lastMonthInvoices.sumOf { it.totalProfitUsd }
+        val monthWithdrawals = fin.withdrawals
+            .filter { NumberFormatter.monthKey(it.withdrawalDateAt) == currentMonthKey }
+            .sumOf { it.amountUsd }
+
+        val dayFmt = SimpleDateFormat("MM/dd", Locale.US)
+        val invoicesByDate = activeInvoices.groupBy { NumberFormatter.todayDateKey(it.createdAt) }
+        val chart30 = (29 downTo 0).map { daysAgo ->
+            val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
+            val dk = NumberFormatter.todayDateKey(c.timeInMillis)
+            val list = invoicesByDate[dk].orEmpty()
+            DailyChartPoint(
+                dateKey = dk,
+                label = dayFmt.format(Date(c.timeInMillis)),
+                salesUsd = list.sumOf { it.totalUsd },
+                profitUsd = list.sumOf { it.totalProfitUsd }
+            )
+        }
+        val chart7 = chart30.takeLast(7)
+
+        val validInvoiceIds = activeInvoices.map { it.id }.toSet()
+        val validItems = base.items.filter { it.invoiceId in validInvoiceIds }
+        val prodMap = base.products.associateBy { it.id }
+        val catMap = base.categories.associateBy { it.id }
+        val mode = fin.prefs.profitFormulaMode
+
+        val productRows = validItems.groupBy { it.productId }.map { (pid, lines) ->
+            val p = prodMap[pid]
+            val catName = p?.let { catMap[it.categoryId]?.name } ?: "عام"
+            val qty = lines.sumOf { it.quantity }
+            val rev = lines.sumOf { it.lineTotalUsd }
+            val cost = lines.sumOf { it.unitCostUsd * it.quantity }
+            val profit = lines.sumOf { it.lineProfitUsd }
+            val pct = when (mode) {
+                ProfitFormulaMode.MARKUP_ON_COST -> if (cost > 0) (profit / cost) * 100.0 else 0.0
+                ProfitFormulaMode.MARGIN_ON_SALE -> if (rev > 0) (profit / rev) * 100.0 else 0.0
+            }
+            ProfitAnalyticsRow(
+                key = pid,
+                title = p?.name ?: lines.firstOrNull()?.productName.orEmpty(),
+                subtitle = catName,
+                soldQty = qty,
+                revenueUsd = rev,
+                costUsd = cost,
+                profitUsd = profit,
+                marginPercent = pct
+            )
+        }
+
+        val categoryRows = validItems.groupBy { item ->
+            prodMap[item.productId]?.categoryId ?: "other"
+        }.map { (cid, lines) ->
+            val catName = catMap[cid]?.name ?: "أخرى"
+            val qty = lines.sumOf { it.quantity }
+            val rev = lines.sumOf { it.lineTotalUsd }
+            val cost = lines.sumOf { it.unitCostUsd * it.quantity }
+            val profit = lines.sumOf { it.lineProfitUsd }
+            val pct = if (cost > 0) (profit / cost) * 100.0 else 0.0
+            ProfitAnalyticsRow(
+                key = cid,
+                title = catName,
+                subtitle = "${lines.map { it.productId }.distinct().size} صنف",
+                soldQty = qty,
+                revenueUsd = rev,
+                costUsd = cost,
+                profitUsd = profit,
+                marginPercent = pct
+            )
+        }.sortedByDescending { it.profitUsd }
+
+        val thirtyDaysMs = 30L * 24L * 60L * 60L * 1000L
+        val stagnant = base.products.filter { p ->
+            p.quantity > 0.0 && ((p.lastSoldAt == null && (now - p.createdAt) > thirtyDaysMs) ||
+                (p.lastSoldAt != null && (now - p.lastSoldAt) > thirtyDaysMs))
+        }
+        val lowStock = base.products.filter { it.quantity <= it.minAlertQuantity }
+        val stockPreview = base.products
+            .sortedWith(compareBy<ProductEntity> { it.quantity > it.minAlertQuantity }.thenBy { it.quantity })
+            .take(4)
+        val catNames = catMap.mapValues { it.value.name }
+
+        val workersPerf = AccountingAnalyticsCalculator.calculateSellerProfitRows(
+            activeInvoices = activeInvoices,
+            activeItems = validItems,
+            rateByDate = rateByDate,
+            fallbackRate = latestRate,
+            formulaMode = mode
+        )
+
+        val weekKeys = AccountingAnalyticsCalculator.lastSevenDaysKeys(now)
+        val weekStartKey = weekKeys.minOrNull() ?: todayKey
+        val weekInvoices = activeInvoices.filter { NumberFormatter.todayDateKey(it.createdAt) in weekKeys }
+        val weekExpenses = fin.expenses.filter { NumberFormatter.todayDateKey(it.expenseDateAt) in weekKeys }
+        val weeklySummary = AccountingAnalyticsCalculator.calculatePeriodSummary(
+            periodTitle = "تقرير أرباح وتكلفة الأسبوع",
+            dateRangeLabel = "من $weekStartKey إلى $todayKey",
+            invoicesInPeriod = weekInvoices,
+            itemsForPeriodInvoices = validItems,
+            expensesInPeriod = weekExpenses,
+            rateByDate = rateByDate,
+            fallbackRate = latestRate,
+            formulaMode = mode
+        )
+
+        val monthlySummary = AccountingAnalyticsCalculator.calculatePeriodSummary(
+            periodTitle = "تقرير أرباح وتكلفة الشهر",
+            dateRangeLabel = "شهر $currentMonthKey",
+            invoicesInPeriod = monthInvoices,
+            itemsForPeriodInvoices = validItems,
+            expensesInPeriod = monthExpensesList,
+            rateByDate = rateByDate,
+            fallbackRate = latestRate,
+            formulaMode = mode
+        )
+
+        val selectedPeriodSummary = when (profitSelection.preset) {
+            DashboardProfitPeriodPreset.SEVEN_DAYS -> weeklySummary
+            DashboardProfitPeriodPreset.THIS_MONTH -> monthlySummary
+            DashboardProfitPeriodPreset.CUSTOM -> {
+                val startKey = profitSelection.customStartKey.ifBlank { weekStartKey }
+                val endKey = profitSelection.customEndKey.ifBlank { todayKey }
+                val customInvoices = activeInvoices.filter {
+                    val dk = NumberFormatter.todayDateKey(it.createdAt)
+                    dk in startKey..endKey
+                }
+                val customExpenses = fin.expenses.filter {
+                    val dk = NumberFormatter.todayDateKey(it.expenseDateAt)
+                    dk in startKey..endKey
+                }
+                AccountingAnalyticsCalculator.calculatePeriodSummary(
+                    periodTitle = "تقرير أرباح وتكلفة الفترة المخصصة",
+                    dateRangeLabel = "من $startKey إلى $endKey",
+                    invoicesInPeriod = customInvoices,
+                    itemsForPeriodInvoices = validItems,
+                    expensesInPeriod = customExpenses,
+                    rateByDate = rateByDate,
+                    fallbackRate = latestRate,
+                    formulaMode = mode
+                )
+            }
+        }
+
+        val priceSnapshotsByDate = fin.priceHistory
+            .groupBy { NumberFormatter.todayDateKey(it.createdAt) }
+            .mapValues { (dk, entries) ->
+                val dayRate = rateByDate[dk] ?: entries.firstOrNull()?.exchangeRateAtChange ?: latestRate
+                entries.groupBy { it.productId }.values.mapNotNull { productEntries ->
+                    val latestForProductOnDay = productEntries.maxByOrNull { it.createdAt } ?: return@mapNotNull null
+                    val effectiveRate = latestForProductOnDay.exchangeRateAtChange.takeIf { it > 0.0 } ?: dayRate
+                    val retailCurr = CurrencyCode.fromCode(latestForProductOnDay.retailCurrency)
+                    val retailUsd = CurrencyConverter.toUsd(latestForProductOnDay.retailPrice, retailCurr, effectiveRate)
+                    val retailSyp = CurrencyConverter.fromUsd(retailUsd, CurrencyCode.SYP, effectiveRate)
+                    DailyPriceSnapshotItem(
+                        productId = latestForProductOnDay.productId,
+                        productName = prodMap[latestForProductOnDay.productId]?.name ?: "صنف",
+                        dateKey = dk,
+                        exchangeRate = effectiveRate,
+                        purchasePrice = latestForProductOnDay.purchasePrice,
+                        purchaseCurrency = latestForProductOnDay.purchaseCurrency,
+                        wholesalePrice = latestForProductOnDay.wholesalePrice,
+                        wholesaleCurrency = latestForProductOnDay.wholesaleCurrency,
+                        retailPrice = latestForProductOnDay.retailPrice,
+                        retailCurrency = latestForProductOnDay.retailCurrency,
+                        retailPriceUsd = retailUsd,
+                        retailPriceSyp = retailSyp,
+                        reason = latestForProductOnDay.reason,
+                        timestamp = latestForProductOnDay.createdAt
+                    )
+                }
+            }
+
+        val safValid = fin.prefs.safBackupTreeUri.isNotBlank() &&
+            backupManager.hasValidSafPermission(fin.prefs.safBackupTreeUri)
+
+        return DashboardUiState(
+            currentExchangeRate = latestRate,
+            isTodayRateMissing = isTodayMissing,
+            rateHistory = fin.rateHistory,
+            dailyPriceSnapshotsByDate = priceSnapshotsByDate,
+            todaySalesUsd = todaySales,
+            todaySalesSyp = todaySalesSyp,
+            todayInvoicesCount = todayInvoices.size,
+            todayProfitUsd = todayProfit,
+            todayProfitSyp = todayProfitSyp,
+            todayProfitPercent = todayPct,
+            todayProfitDeltaVsYesterday = todayProfit - yesterdayProfit,
+            monthSalesUsd = monthSales,
+            monthSalesSyp = monthSalesSyp,
+            monthGrossProfitUsd = monthGross,
+            monthGrossProfitSyp = monthGrossSyp,
+            monthExpensesUsd = monthOpExpenses,
+            monthExpensesSyp = monthOpExpensesSyp,
+            monthLossesUsd = monthLosses,
+            monthLossesSyp = monthLossesSyp,
+            monthNetProfitUsd = monthNet,
+            monthNetProfitSyp = monthNetSyp,
+            monthProfitPercent = monthPct,
+            monthProfitDeltaVsLastMonth = monthNet - lastMonthProfit,
+            monthWithdrawalsUsd = monthWithdrawals,
+            selectedProfitPreset = profitSelection.preset,
+            customProfitStartKey = profitSelection.customStartKey,
+            customProfitEndKey = profitSelection.customEndKey,
+            selectedPeriodSummary = selectedPeriodSummary,
+            weeklyProfitSummary = weeklySummary,
+            monthlyProfitSummary = monthlySummary,
+            totalReceivablesUsd = receivablesUsd,
+            totalPayablesUsd = payablesUsd,
+            chart7Days = chart7,
+            chart30Days = chart30,
+            bestSelling = productRows.sortedByDescending { it.soldQty }.take(10),
+            mostProfitable = productRows.sortedByDescending { it.profitUsd }.take(10),
+            stagnantProducts = stagnant,
+            lowStockProducts = lowStock,
+            stockPreviewProducts = stockPreview,
+            categoryNameById = catNames,
+            workerPerformance = workersPerf,
+            categoryProfitReport = categoryRows,
+            productProfitReport = productRows.sortedByDescending { it.profitUsd },
+            sqliteHealth = backup.health,
+            backupLogs = fin.backups,
+            driveAccountEmail = fin.prefs.driveAccountEmail,
+            hasCloudPassphrase = fin.prefs.cloudBackupPassphrase.trim().length >= BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH,
+            driveAuthorized = backup.driveAuthorized,
+            driveBackups = backup.driveBackups,
+            driveError = backup.driveError,
+            localBackupFiles = backup.localFiles,
+            localBackupEntries = backup.localEntries,
+            safPermissionValid = safValid,
+            safTestResult = backup.safTest,
+            inspectedBackup = backup.inspection,
+            isInspectingBackup = backup.isInspecting,
+            isLoading = false
+        )
+    }
+}
+
+private data class LocalBackupHolder(
+    val files: List<File>,
+    val entries: List<LocalBackupEntry>,
+    val safTest: SafFolderTestResult?,
+    val inspection: BackupFileInspection?,
+    val isInspecting: Boolean
+)

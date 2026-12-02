@@ -1,0 +1,60 @@
+package com.example
+
+import android.app.Application
+import androidx.hilt.work.HiltWorkerFactory
+import androidx.work.Configuration
+import com.example.data.backup.BackupManager
+import com.example.data.preferences.PreferencesRepository
+import com.example.workers.WorkScheduler
+import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+@HiltAndroidApp
+class MamoApplication : Application(), Configuration.Provider {
+
+    @Inject
+    lateinit var workerFactory: HiltWorkerFactory
+
+    @Inject
+    lateinit var preferencesRepository: PreferencesRepository
+
+    @Inject
+    lateinit var backupManager: BackupManager
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder()
+            .setWorkerFactory(workerFactory)
+            .build()
+
+    override fun onCreate() {
+        super.onCreate()
+        appScope.launch {
+            runCatching { backupManager.ensureLegacyLocalDataVerified() }
+            val prefs = runCatching { preferencesRepository.preferences.first() }.getOrNull()
+            WorkScheduler.schedulePeriodicJobs(
+                context = this@MamoApplication,
+                autoBackupEnabled = prefs?.autoBackupEnabled ?: true,
+                intervalHours = prefs?.autoBackupIntervalHours ?: 24
+            )
+        }
+    }
+
+    fun triggerSafeCloseBackup() {
+        appScope.launch {
+            val prefs = runCatching { preferencesRepository.preferences.first() }.getOrNull() ?: return@launch
+            if (prefs.autoBackupEnabled && prefs.backupOnAppCloseEnabled) {
+                backupManager.createLocalBackup(
+                    backupType = "AUTO_LOCAL",
+                    createdBy = "APP_CLOSE"
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,629 @@
+package com.example.ui.screens.reports
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TableView
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDateRangePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.engine.ComprehensiveFinancialEngine
+import com.example.domain.engine.NumberFormatter
+import com.example.domain.model.CurrencyCode
+import com.example.domain.model.DigitStyle
+import com.example.domain.model.KpiDrillDownDetail
+import com.example.domain.model.ReportPeriodMode
+import com.example.ui.components.FormattedSalesInvoiceDialog
+import com.example.ui.theme.ExecutiveCharcoal
+import com.example.ui.theme.ExecutiveGold
+import com.example.ui.theme.ExecutiveGoldSoft
+import com.example.ui.theme.LocalMamoColors
+import com.example.ui.viewmodel.ComprehensiveReportsViewModel
+import com.example.ui.viewmodel.PurchaseInvoiceModalData
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ComprehensiveReportsScreen(
+    viewModel: ComprehensiveReportsViewModel,
+    onNavigateBack: () -> Unit
+) {
+    BackHandler { onNavigateBack() }
+
+    val context = LocalContext.current
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val drillDown by viewModel.drillDownDetail.collectAsStateWithLifecycle()
+    val saleModal by viewModel.saleModalData.collectAsStateWithLifecycle()
+    val purchaseModal by viewModel.purchaseModalData.collectAsStateWithLifecycle()
+    val sessionDetails by viewModel.selectedSessionItems.collectAsStateWithLifecycle()
+    val archiveModal by viewModel.selectedArchiveReport.collectAsStateWithLifecycle()
+    val advisorMessages by viewModel.advisorMessages.collectAsStateWithLifecycle()
+    val shareableFile by viewModel.shareableFile.collectAsStateWithLifecycle()
+
+    var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var showCustomRangePicker by remember { mutableStateOf(false) }
+
+    val excelSaveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) viewModel.exportCurrentReportExcelToUri(uri)
+    }
+
+    LaunchedEffect(shareableFile) {
+        val share = shareableFile ?: return@LaunchedEffect
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = share.mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
+        viewModel.clearShareableFile()
+    }
+
+    val tabs = listOf(
+        "المؤشرات (14)",
+        "المبيعات",
+        "المشتريات",
+        "الأرباح الحقيقية",
+        "أين ذهبت الأموال؟",
+        "التدفق النقدي",
+        "الجرد الشامل",
+        "رأس المال والميزانية",
+        "الرسوم البيانية (8)",
+        "المستشار الذكي",
+        "الأرشيف الشهري"
+    )
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            "التقارير المالية الشاملة",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.5.sp,
+                            color = ExecutiveGoldSoft
+                        )
+                        Text(
+                            "التحليل الشهري الذكي • SQLite محلي",
+                            fontSize = 10.5.sp,
+                            color = androidx.compose.ui.graphics.Color(0xFFCBD5E1)
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.testTag("comprehensive_reports_back_btn")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = ExecutiveGoldSoft)
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { viewModel.exportCurrentReportPdf(context, printDirect = false) },
+                        modifier = Modifier.testTag("reports_export_pdf_btn")
+                    ) {
+                        Icon(Icons.Filled.PictureAsPdf, contentDescription = "تصدير PDF", tint = ExecutiveGoldSoft)
+                    }
+                    IconButton(
+                        onClick = { viewModel.exportCurrentReportPdf(context, printDirect = true) },
+                        modifier = Modifier.testTag("reports_print_a4_btn")
+                    ) {
+                        Icon(Icons.Filled.Print, contentDescription = "طباعة A4", tint = ExecutiveGoldSoft)
+                    }
+                    IconButton(
+                        onClick = {
+                            excelSaveLauncher.launch("MAMO_Financial_Report_${System.currentTimeMillis()}.xlsx")
+                        },
+                        modifier = Modifier.testTag("reports_export_excel_btn")
+                    ) {
+                        Icon(Icons.Filled.TableView, contentDescription = "تصدير Excel", tint = ExecutiveGold)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ExecutiveCharcoal)
+            )
+        }
+    ) { padding ->
+        if (!state.canViewReports && !state.canViewProfits && !state.isAdmin) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                ReportSummaryCard(title = "صلاحية غير متوفرة") {
+                    Text("عرض التقارير المالية الشاملة متاح للمدير أو العمال المخوّلين فقط.")
+                }
+            }
+            return@Scaffold
+        }
+
+        val report = state.report
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            // Period Switcher Bar
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ReportPeriodMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = state.periodMode == mode,
+                                onClick = {
+                                    if (mode == ReportPeriodMode.CUSTOM) showCustomRangePicker = true
+                                    else viewModel.setPeriodMode(mode)
+                                },
+                                label = { Text(mode.labelAr, fontSize = 11.5.sp) },
+                                modifier = Modifier.testTag("period_mode_${mode.name}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (state.periodMode == ReportPeriodMode.MONTHLY) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { viewModel.shiftMonth(-1) },
+                                    modifier = Modifier.testTag("prev_month_btn")
+                                ) {
+                                    Icon(Icons.Filled.ChevronRight, contentDescription = "الشهر السابق")
+                                }
+                                Text(
+                                    text = "${ComprehensiveFinancialEngine.arabicMonthName(state.selectedMonthZeroBased)} ${state.selectedYear}",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp
+                                )
+                                IconButton(
+                                    onClick = { viewModel.shiftMonth(1) },
+                                    modifier = Modifier.testTag("next_month_btn")
+                                ) {
+                                    Icon(Icons.Filled.ChevronLeft, contentDescription = "الشهر التالي")
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { showCustomRangePicker = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(report?.dateRangeLabel ?: "تحديد الفترة", fontSize = 11.5.sp)
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            IconButton(
+                                onClick = { viewModel.shareCurrentReportExcel() },
+                                modifier = Modifier.testTag("reports_share_excel_btn")
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = "مشاركة Excel")
+                            }
+                            IconButton(
+                                onClick = { viewModel.saveCurrentReportToArchive() },
+                                modifier = Modifier.testTag("reports_quick_archive_btn")
+                            ) {
+                                Icon(Icons.Filled.Archive, contentDescription = "أرشفة التقرير")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 11 Tabs Selector
+            ScrollableTabRow(
+                selectedTabIndex = selectedTabIndex,
+                edgePadding = 8.dp
+            ) {
+                tabs.forEachIndexed { idx, label ->
+                    Tab(
+                        selected = selectedTabIndex == idx,
+                        onClick = { selectedTabIndex = idx },
+                        text = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.testTag("reports_tab_$idx")
+                    )
+                }
+            }
+
+            if (report == null) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        when (selectedTabIndex) {
+                            0 -> ExecutiveKpiDashboardSection(
+                                report = report,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewProfits = state.canViewProfits || state.isAdmin,
+                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                onKpiClick = { viewModel.openKpiDrillDown(it) }
+                            )
+                            1 -> SalesReportSection(
+                                report = report,
+                                salesInvoices = state.periodSalesInvoices,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewProfits = state.canViewProfits || state.isAdmin,
+                                onOpenSaleInvoice = { viewModel.openSaleInvoiceDetails(it) }
+                            )
+                            2 -> PurchasesReportSection(
+                                report = report,
+                                purchaseInvoices = state.periodPurchaseInvoices,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                onOpenPurchaseInvoice = { viewModel.openPurchaseInvoiceDetails(it) }
+                            )
+                            3 -> TrueProfitAccountingSection(
+                                report = report,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewProfits = state.canViewProfits || state.isAdmin,
+                                canViewCostPrice = state.canViewCostPrice || state.isAdmin
+                            )
+                            4 -> WhereMoneyWentSection(
+                                report = report,
+                                digitStyle = state.preferences.digitStyle
+                            )
+                            5 -> CashFlowStatementSection(
+                                report = report,
+                                digitStyle = state.preferences.digitStyle
+                            )
+                            6 -> WarehouseStocktakeSection(
+                                report = report,
+                                rows = state.stocktakeRows,
+                                sessions = state.stocktakeSessions,
+                                activeFilter = state.stocktakeFilter,
+                                query = state.stocktakeQuery,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                isAdmin = state.isAdmin,
+                                onFilterChange = { viewModel.setStocktakeFilter(it) },
+                                onQueryChange = { viewModel.setStocktakeQuery(it) },
+                                onCountChange = { id, txt -> viewModel.updateStocktakeCount(id, txt) },
+                                onUnitChange = { id, u -> viewModel.updateStocktakeUnit(id, u) },
+                                onResetInputs = { viewModel.resetStocktakeInputs() },
+                                onSaveSession = { title, reconcile, note -> viewModel.saveStocktakeSession(title, reconcile, note) },
+                                onOpenSessionDetails = { viewModel.openStocktakeSessionDetails(it) }
+                            )
+                            7 -> CapitalAndBalanceSheetSection(
+                                report = report,
+                                otherAssets = state.otherAssets,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                isAdmin = state.isAdmin,
+                                onAddOtherAsset = { name, type, amt, cur, note -> viewModel.addOtherAsset(name, type, amt, cur, note) },
+                                onDeleteOtherAsset = { viewModel.deleteOtherAsset(it) }
+                            )
+                            8 -> ComprehensiveChartsSection(
+                                report = report,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewProfits = state.canViewProfits || state.isAdmin,
+                                canViewCostPrice = state.canViewCostPrice || state.isAdmin
+                            )
+                            9 -> LocalSmartAdvisorSection(
+                                report = report,
+                                messages = advisorMessages,
+                                onSendQuestion = { viewModel.sendAdvisorQuestion(it) }
+                            )
+                            10 -> MonthlyArchivesSection(
+                                archives = state.archives,
+                                digitStyle = state.preferences.digitStyle,
+                                canViewProfits = state.canViewProfits || state.isAdmin,
+                                isAdmin = state.isAdmin,
+                                onSaveArchive = { viewModel.saveCurrentReportToArchive() },
+                                onOpenArchive = { viewModel.openArchivedReport(it) },
+                                onDeleteArchive = { viewModel.deleteArchive(it) }
+                            )
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    // Custom Date Range Picker Dialog
+    if (showCustomRangePicker) {
+        val pickerState = rememberDateRangePickerState()
+        DatePickerDialog(
+            onDismissRequest = { showCustomRangePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val s = pickerState.selectedStartDateMillis
+                        val e = pickerState.selectedEndDateMillis ?: s
+                        if (s != null && e != null) {
+                            viewModel.setCustomDateRange(s, e)
+                        }
+                        showCustomRangePicker = false
+                    }
+                ) { Text("تطبيق الفترة") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomRangePicker = false }) { Text("إلغاء") }
+            }
+        ) {
+            DateRangePicker(state = pickerState, modifier = Modifier.weight(1f))
+        }
+    }
+
+    // KPI Drill-Down Dialog (with invoice click-through)
+    drillDown?.let { detail ->
+        KpiDrillDownDialog(
+            detail = detail,
+            digitStyle = state.preferences.digitStyle,
+            onRowClick = { row ->
+                when (row.targetType) {
+                    "SALE_INVOICE", "RETURN" -> if (row.targetId.isNotBlank()) viewModel.openSaleInvoiceDetails(row.targetId)
+                    "PURCHASE_INVOICE" -> if (row.targetId.isNotBlank()) viewModel.openPurchaseInvoiceDetails(row.targetId)
+                }
+            },
+            onDismiss = { viewModel.clearDrillDown() }
+        )
+    }
+
+    // Official Sales Invoice Viewer Dialog
+    saleModal?.let { modal ->
+        FormattedSalesInvoiceDialog(
+            invoice = modal.invoice,
+            items = modal.items,
+            prefs = state.preferences,
+            customerPhone = modal.customerPhone,
+            customerAddress = modal.customerAddress,
+            onPrintThermal = {},
+            onPrintA4 = { viewModel.printSaleA4(context, modal) },
+            onSharePdf = { viewModel.shareSalePdf(modal) },
+            onDismiss = { viewModel.clearSaleModal() }
+        )
+    }
+
+    // Purchase Invoice Detail Dialog
+    purchaseModal?.let { modal ->
+        PurchaseInvoiceDetailDialog(
+            modal = modal,
+            digitStyle = state.preferences.digitStyle,
+            onSharePdf = { viewModel.sharePurchasePdf(modal) },
+            onDismiss = { viewModel.clearPurchaseModal() }
+        )
+    }
+
+    // Past Stocktake Session Dialog
+    sessionDetails?.let { (sess, items) ->
+        StocktakeSessionDetailDialog(
+            session = sess,
+            items = items,
+            digitStyle = state.preferences.digitStyle,
+            onDismiss = { viewModel.clearSessionDetails() }
+        )
+    }
+
+    // Official Invoice-Styled Archive Viewer Dialog
+    archiveModal?.let { (arch, parsed) ->
+        OfficialArchivedReportViewerDialog(
+            archive = arch,
+            parsedReport = parsed,
+            prefs = state.preferences,
+            canViewProfits = state.canViewProfits || state.isAdmin,
+            canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+            onExportPdf = { viewModel.exportOrPrintArchivedReport(context, arch, printDirect = false) },
+            onPrintA4 = { viewModel.exportOrPrintArchivedReport(context, arch, printDirect = true) },
+            onDismiss = { viewModel.clearArchiveModal() }
+        )
+    }
+}
+
+@Composable
+private fun KpiDrillDownDialog(
+    detail: KpiDrillDownDetail,
+    digitStyle: DigitStyle,
+    onRowClick: (com.example.domain.model.KpiDrillDownRow) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalMamoColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(detail.titleAr, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp)
+                Text(
+                    NumberFormatter.formatDualCurrencyExact(detail.summaryUsd, detail.summarySyp, digitStyle),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = ExecutiveGold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                ) {
+                    Text(detail.formulaNote, fontSize = 11.sp, modifier = Modifier.padding(8.dp))
+                }
+                if (detail.rows.isEmpty()) {
+                    Text("لا توجد عمليات مسجلة ضمن هذا المؤشر خلال الفترة.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    detail.rows.forEach { row ->
+                        val clickable = row.targetId.isNotBlank() && row.targetType in setOf("SALE_INVOICE", "PURCHASE_INVOICE", "RETURN")
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .then(if (clickable) Modifier.clickable { onRowClick(row) } else Modifier)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(row.title, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    if (row.subtitle.isNotBlank()) {
+                                        Text(row.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        "${row.dateLabel}${if (clickable) " • اضغط لفتح الفاتورة" else ""}",
+                                        fontSize = 10.sp,
+                                        color = if (clickable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    NumberFormatter.formatCurrency(row.amountUsd, CurrencyCode.USD, digitStyle),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp,
+                                    color = if (row.amountUsd < 0) colors.loss else colors.profit
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("إغلاق") }
+        }
+    )
+}
+
+@Composable
+private fun PurchaseInvoiceDetailDialog(
+    modal: PurchaseInvoiceModalData,
+    digitStyle: DigitStyle,
+    onSharePdf: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val inv = modal.invoice
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("فاتورة شراء #${inv.invoiceNumber} — ${inv.supplierName}", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("التاريخ: ${NumberFormatter.formatDateTime(inv.createdAt, digitStyle)}", fontSize = 12.sp)
+                Text("الإجمالي: ${NumberFormatter.formatDualCurrency(inv.totalUsd, inv.exchangeRateAtCreation, digitStyle)}", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                Text("المدفوع: ${NumberFormatter.formatCurrency(inv.paidUsd, CurrencyCode.USD, digitStyle)} | المتبقي: ${NumberFormatter.formatCurrency(inv.remainingUsd, CurrencyCode.USD, digitStyle)}", fontSize = 12.sp)
+                HorizontalDivider()
+                modal.items.forEach { item ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.productName, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                            Text("${NumberFormatter.formatNumber(item.quantity, 2, digitStyle)} ${item.unitName}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(NumberFormatter.formatCurrency(item.lineTotalUsd, CurrencyCode.USD, digitStyle), fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onSharePdf) {
+                Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("تصدير PDF")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إغلاق") }
+        }
+    )
+}

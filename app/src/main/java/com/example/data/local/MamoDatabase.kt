@@ -1,0 +1,226 @@
+package com.example.data.local
+
+import androidx.room.Database
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.local.dao.ComprehensiveAccountingDao
+import com.example.data.local.dao.ExchangeRateDao
+import com.example.data.local.dao.FinanceDao
+import com.example.data.local.dao.InventoryDao
+import com.example.data.local.dao.InvoiceDao
+import com.example.data.local.dao.PartyDao
+import com.example.data.local.dao.SystemDao
+import com.example.data.local.dao.UserDao
+import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.BackupLogEntity
+import com.example.data.local.entity.CapitalEntity
+import com.example.data.local.entity.CashClosingEntity
+import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.CustomerEntity
+import com.example.data.local.entity.DailySummaryEntity
+import com.example.data.local.entity.DebtEntity
+import com.example.data.local.entity.ExchangeRateEntity
+import com.example.data.local.entity.ExpenseEntity
+import com.example.data.local.entity.MonthlyReportArchiveEntity
+import com.example.data.local.entity.MonthlySummaryEntity
+import com.example.data.local.entity.NotificationEntity
+import com.example.data.local.entity.OtherAssetEntity
+import com.example.data.local.entity.OwnerWithdrawalEntity
+import com.example.data.local.entity.PaymentEntity
+import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.ProductPriceEntity
+import com.example.data.local.entity.PurchaseInvoiceEntity
+import com.example.data.local.entity.PurchaseInvoiceItemEntity
+import com.example.data.local.entity.ReturnEntity
+import com.example.data.local.entity.SalesInvoiceEntity
+import com.example.data.local.entity.SalesInvoiceItemEntity
+import com.example.data.local.entity.SettingEntity
+import com.example.data.local.entity.StockMovementEntity
+import com.example.data.local.entity.StocktakeItemEntity
+import com.example.data.local.entity.StocktakeSessionEntity
+import com.example.data.local.entity.SupplierEntity
+import com.example.data.local.entity.UserEntity
+
+@Database(
+    entities = [
+        UserEntity::class,
+        CategoryEntity::class,
+        ProductEntity::class,
+        ProductPriceEntity::class,
+        StockMovementEntity::class,
+        ExchangeRateEntity::class,
+        CustomerEntity::class,
+        SupplierEntity::class,
+        SalesInvoiceEntity::class,
+        SalesInvoiceItemEntity::class,
+        PurchaseInvoiceEntity::class,
+        PurchaseInvoiceItemEntity::class,
+        ReturnEntity::class,
+        PaymentEntity::class,
+        DebtEntity::class,
+        ExpenseEntity::class,
+        OwnerWithdrawalEntity::class,
+        CapitalEntity::class,
+        CashClosingEntity::class,
+        DailySummaryEntity::class,
+        MonthlySummaryEntity::class,
+        NotificationEntity::class,
+        AuditLogEntity::class,
+        BackupLogEntity::class,
+        SettingEntity::class,
+        StocktakeSessionEntity::class,
+        StocktakeItemEntity::class,
+        OtherAssetEntity::class,
+        MonthlyReportArchiveEntity::class
+    ],
+    version = 2,
+    exportSchema = false
+)
+abstract class MamoDatabase : RoomDatabase() {
+    abstract fun userDao(): UserDao
+    abstract fun systemDao(): SystemDao
+    abstract fun exchangeRateDao(): ExchangeRateDao
+    abstract fun inventoryDao(): InventoryDao
+    abstract fun partyDao(): PartyDao
+    abstract fun invoiceDao(): InvoiceDao
+    abstract fun financeDao(): FinanceDao
+    abstract fun comprehensiveAccountingDao(): ComprehensiveAccountingDao
+
+    companion object {
+        const val DB_NAME = "mamo_accounting.db"
+
+        val FOREIGN_KEY_CALLBACK = object : Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                db.setForeignKeyConstraintsEnabled(true)
+            }
+        }
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE expenses ADD COLUMN attachmentName TEXT")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN paymentMethod TEXT NOT NULL DEFAULT 'CASH'")
+                db.execSQL("ALTER TABLE expenses ADD COLUMN recordedByName TEXT NOT NULL DEFAULT 'الإدارة'")
+                db.execSQL("ALTER TABLE owner_withdrawals ADD COLUMN paymentMethod TEXT NOT NULL DEFAULT 'CASH'")
+                db.execSQL("ALTER TABLE owner_withdrawals ADD COLUMN recordedByName TEXT NOT NULL DEFAULT 'الإدارة'")
+                db.execSQL("ALTER TABLE capital ADD COLUMN paymentMethod TEXT NOT NULL DEFAULT 'CASH'")
+                db.execSQL("ALTER TABLE capital ADD COLUMN recordedByName TEXT NOT NULL DEFAULT 'الإدارة'")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS stocktake_sessions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        statusMode TEXT NOT NULL,
+                        totalItemsCount INTEGER NOT NULL,
+                        matchedItemsCount INTEGER NOT NULL,
+                        varianceItemsCount INTEGER NOT NULL,
+                        shortageUsd REAL NOT NULL,
+                        surplusUsd REAL NOT NULL,
+                        netVarianceUsd REAL NOT NULL,
+                        exchangeRateAtStocktake REAL NOT NULL,
+                        note TEXT,
+                        performedByUserId TEXT NOT NULL,
+                        performedByUserName TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        isDeleted INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_stocktake_sessions_statusMode ON stocktake_sessions(statusMode)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_stocktake_sessions_createdAt ON stocktake_sessions(createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_stocktake_sessions_isDeleted ON stocktake_sessions(isDeleted)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS stocktake_items (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        sessionId TEXT NOT NULL,
+                        productId TEXT NOT NULL,
+                        productName TEXT NOT NULL,
+                        sku TEXT NOT NULL,
+                        unitName TEXT NOT NULL,
+                        systemQty REAL NOT NULL,
+                        countedQtyInput REAL NOT NULL,
+                        countedUnitName TEXT NOT NULL,
+                        countedQtyInBaseUnit REAL NOT NULL,
+                        differenceQty REAL NOT NULL,
+                        unitCostUsd REAL NOT NULL,
+                        differenceValueUsd REAL NOT NULL,
+                        appliedAdjustment INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        isDeleted INTEGER NOT NULL,
+                        FOREIGN KEY(sessionId) REFERENCES stocktake_sessions(id) ON DELETE CASCADE,
+                        FOREIGN KEY(productId) REFERENCES products(id) ON DELETE RESTRICT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_stocktake_items_sessionId ON stocktake_items(sessionId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_stocktake_items_productId ON stocktake_items(productId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_stocktake_items_isDeleted ON stocktake_items(isDeleted)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS other_assets (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        assetType TEXT NOT NULL,
+                        amountOriginal REAL NOT NULL,
+                        currency TEXT NOT NULL,
+                        exchangeRateAtCreation REAL NOT NULL,
+                        amountUsd REAL NOT NULL,
+                        note TEXT,
+                        acquiredAt INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        isDeleted INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_other_assets_assetType ON other_assets(assetType)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_other_assets_acquiredAt ON other_assets(acquiredAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_other_assets_isDeleted ON other_assets(isDeleted)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS monthly_report_archives (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        periodKey TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        periodMode TEXT NOT NULL,
+                        periodStartMillis INTEGER NOT NULL,
+                        periodEndMillis INTEGER NOT NULL,
+                        exchangeRate REAL NOT NULL,
+                        totalSalesUsd REAL NOT NULL,
+                        totalPurchasesUsd REAL NOT NULL,
+                        grossProfitUsd REAL NOT NULL,
+                        netProfitUsd REAL NOT NULL,
+                        operatingExpensesUsd REAL NOT NULL,
+                        withdrawalsUsd REAL NOT NULL,
+                        cashBalanceUsd REAL NOT NULL,
+                        inventoryValueUsd REAL NOT NULL,
+                        totalCapitalUsd REAL NOT NULL,
+                        snapshotJson TEXT NOT NULL,
+                        pdfPath TEXT,
+                        createdByUserName TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        isDeleted INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_monthly_report_archives_periodKey ON monthly_report_archives(periodKey)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_monthly_report_archives_periodMode ON monthly_report_archives(periodMode)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_monthly_report_archives_createdAt ON monthly_report_archives(createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_monthly_report_archives_isDeleted ON monthly_report_archives(isDeleted)")
+            }
+        }
+    }
+}
