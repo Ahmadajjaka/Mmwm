@@ -36,6 +36,7 @@ jobs:
         with:
           cmdline-tools-version: 12266719
           accept-android-sdk-licenses: true
+          packages: platform-tools
 
       # Do not install the obsolete "tools" SDK package.
       - name: Install Android SDK packages
