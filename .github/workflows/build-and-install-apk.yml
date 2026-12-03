@@ -1,5 +1,5 @@
 
-name: Build MAMO APK + Generate Debug Keystore
+name: Build MAMO APK + Stable Debug Keystore + SHA
 
 on:
   workflow_dispatch:
@@ -13,25 +13,35 @@ jobs:
   build:
     name: Generate Keystore and Build APK
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
+      # 1. Checkout
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 2. Java
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
+      # 3. Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install SDK packages
+      # 4. Install only required SDK packages
+      - name: Install SDK Packages
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
+      # 5. Restore or generate stable keystore
       - name: Restore or Generate Debug Keystore
         id: key
         env:
@@ -55,7 +65,7 @@ jobs:
               -dname "CN=MAMO Android,O=MAMO,C=US"
 
             echo "generated=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Download the keystore setup artifact and add its Base64 content to GitHub Secret."
+            echo "::warning::Download the keystore artifact and save its Base64 content as ANDROID_DEBUG_KEYSTORE_BASE64."
           fi
 
           keytool -list -v \
@@ -63,15 +73,33 @@ jobs:
             -storepass android \
             -alias androiddebugkey > fingerprints.txt
 
+      # 6. Install the same key used by Android Gradle
+      - name: Install Stable Debug Keystore
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          cp debug.keystore "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+
+      # 7. Prepare first-time keystore download
       - name: Prepare Keystore Download
         if: steps.key.outputs.generated == 'true'
         run: |
+          set -euo pipefail
           mkdir -p keystore-setup
-          cp debug.keystore keystore-setup/MAMO-debug.keystore
-          base64 -w 0 debug.keystore > keystore-setup/ANDROID_DEBUG_KEYSTORE_BASE64.txt
-          echo >> keystore-setup/ANDROID_DEBUG_KEYSTORE_BASE64.txt
-          cp fingerprints.txt keystore-setup/KEYSTORE-FINGERPRINTS.txt
 
+          cp debug.keystore \
+            keystore-setup/MAMO-debug.keystore
+
+          base64 -w 0 debug.keystore \
+            > keystore-setup/ANDROID_DEBUG_KEYSTORE_BASE64.txt
+
+          echo >> keystore-setup/ANDROID_DEBUG_KEYSTORE_BASE64.txt
+
+          cp fingerprints.txt \
+            keystore-setup/KEYSTORE-FINGERPRINTS.txt
+
+      # 8. Upload keystore artifact
       - name: Upload Keystore Setup
         if: steps.key.outputs.generated == 'true'
         uses: actions/upload-artifact@v4
@@ -80,20 +108,35 @@ jobs:
           path: keystore-setup/
           retention-days: 30
 
+      # 9. Setup Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
+      # 10. Prepare environment file if needed
+      - name: Prepare Environment
+        run: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      # 11. Unit tests
       - name: Run Unit Tests
-        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
+      # 12. Android lint
       - name: Run Android Lint
-        run: gradle :app:lintDebug --no-daemon
+        run: |
+          gradle :app:lintDebug --no-daemon
 
+      # 13. Build APK
       - name: Build APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle :app:assembleDebug --no-daemon --stacktrace
 
+      # 14. Verify APK and compare fingerprints
       - name: Verify APK and Print SHA Fingerprints
         run: |
           set -euo pipefail
@@ -101,17 +144,65 @@ jobs:
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK"
 
-          BUILD_TOOLS="${ANDROID_SDK_ROOT}/build-tools/36.0.0"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          BUILD_TOOLS="$SDK_DIR/build-tools/36.0.0"
 
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee apk-signature.txt
+          test -x "$BUILD_TOOLS/apksigner"
+
+          "$BUILD_TOOLS/apksigner" verify \
+            --verbose \
+            --print-certs \
+            "$APK" | tee apk-signature.txt
+
+          # Extract SHA-1 and SHA-256 from APK signer
+          APK_SHA1=$(grep -i "Signer #1 certificate SHA-1 digest" apk-signature.txt | head -1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')
+          APK_SHA256=$(grep -i "Signer #1 certificate SHA-256 digest" apk-signature.txt | head -1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')
+
+          # Extract SHA-1 and SHA-256 from keystore
+          KEY_SHA1=$(keytool -list -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey | grep -i "SHA1:" | head -1 | awk '{print $2}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+
+          KEY_SHA256=$(keytool -list -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey | grep -i "SHA256:" | head -1 | awk '{print $2}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+
+          echo "APK SHA-1: $APK_SHA1"
+          echo "KEY SHA-1: $KEY_SHA1"
+          echo "APK SHA-256: $APK_SHA256"
+          echo "KEY SHA-256: $KEY_SHA256"
+
+          # Verify same signing certificate
+          if [ "$APK_SHA1" != "$KEY_SHA1" ]; then
+            echo "::error::APK SHA-1 does not match the keystore!"
+            exit 1
+          fi
+
+          if [ "$APK_SHA256" != "$KEY_SHA256" ]; then
+            echo "::error::APK SHA-256 does not match the keystore!"
+            exit 1
+          fi
 
           mkdir -p dist
+
           cp "$APK" dist/MAMO-Accounting.apk
           cp apk-signature.txt dist/APK-SIGNATURE.txt
           cp fingerprints.txt dist/KEYSTORE-FINGERPRINTS.txt
 
-          echo "APK built successfully."
+          {
+            echo "MAMO APK SIGNING FINGERPRINTS"
+            echo "APK SHA-1: $APK_SHA1"
+            echo "APK SHA-256: $APK_SHA256"
+            echo "KEY SHA-1: $KEY_SHA1"
+            echo "KEY SHA-256: $KEY_SHA256"
+            echo "SIGNATURE MATCH: YES"
+          } > dist/SHA-FINGERPRINTS.txt
 
+          echo "APK signature verified successfully."
+
+      # 15. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
@@ -119,6 +210,7 @@ jobs:
           path: dist/
           retention-days: 30
 
+      # 16. Publish release
       - name: Publish Release
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
