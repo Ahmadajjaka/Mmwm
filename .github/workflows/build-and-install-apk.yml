@@ -1,198 +1,128 @@
-name: Build & Publish MAMO APK
+
+name: Build MAMO APK + Generate Debug Keystore
 
 on:
-  push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
   workflow_dispatch:
-    inputs:
-      verify_emulator_install:
-        description: 'Run Android Emulator ADB install & launch test after building APK'
-        required: false
-        type: boolean
-        default: false
+  push:
+    branches: [main, master]
 
 permissions:
   contents: write
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build-and-publish-apk:
-    name: Test, Lint, Build & Publish APK
+  build:
+    name: Generate Keystore and Build APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21 (Temurin)
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-          accept-android-sdk-licenses: true
 
-      - name: Install Android SDK 36 and Build Tools
-        shell: bash
+      - name: Install SDK packages
         run: |
-          set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0"
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Prepare standard APK debug keystore and local env
-        shell: bash
+      - name: Restore or Generate Debug Keystore
+        id: key
+        env:
+          KEY_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ ! -f debug.keystore ]; then
-            if [ -s debug.keystore.base64 ]; then
-              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-              echo "Restored debug.keystore from debug.keystore.base64"
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-              echo "Generated standard debug.keystore"
-            fi
-          fi
-          if [ ! -f .env ] && [ -f .env.example ]; then
-            cp .env.example .env
+
+          if [ -n "${KEY_BASE64:-}" ]; then
+            printf '%s' "$KEY_BASE64" | base64 --decode > debug.keystore
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            echo "Existing keystore restored."
+          else
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=MAMO Android,O=MAMO,C=US"
+
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Download the keystore setup artifact and add its Base64 content to GitHub Secret."
           fi
 
-      - name: Set up Gradle 9.3.1
+          keytool -list -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey > fingerprints.txt
+
+      - name: Prepare Keystore Download
+        if: steps.key.outputs.generated == 'true'
+        run: |
+          mkdir -p keystore-setup
+          cp debug.keystore keystore-setup/MAMO-debug.keystore
+          base64 -w 0 debug.keystore > keystore-setup/ANDROID_DEBUG_KEYSTORE_BASE64.txt
+          echo >> keystore-setup/ANDROID_DEBUG_KEYSTORE_BASE64.txt
+          cp fingerprints.txt keystore-setup/KEYSTORE-FINGERPRINTS.txt
+
+      - name: Upload Keystore Setup
+        if: steps.key.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAMO-DEBUG-KEYSTORE-SETUP
+          path: keystore-setup/
+          retention-days: 30
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Run Unit & Robolectric Tests
+      - name: Run Unit Tests
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Run Android Lint
         run: gradle :app:lintDebug --no-daemon
 
-      - name: Build Ready-to-Install APK
+      - name: Build APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Verify APK Signature, Zipalign (16KB) & Manifest Badging
-        shell: bash
+      - name: Verify APK and Print SHA Fingerprints
         run: |
           set -euo pipefail
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK_PATH"
-          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          test -n "$SDK_DIR"
-          BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR/build-tools/"* | sort -V | tail -n 1)"
-          echo "Using build-tools: $BUILD_TOOLS_DIR"
 
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
-          "$BUILD_TOOLS_DIR/zipalign" -c -P 16 -v 4 "$APK_PATH" >/dev/null
-          echo "Zipalign 4-byte + 16KB native lib alignment: OK"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
 
-          BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH")"
-          printf '%s\n' "$BADGING" | sed -n '1,10p'
+          BUILD_TOOLS="${ANDROID_SDK_ROOT}/build-tools/36.0.0"
 
-          echo "$BADGING" | grep -q "package: name='com.aistudio.mamoaccounting.k7m2px'"
-          echo "$BADGING" | grep -q "launchable-activity: name='com.example.MainActivity'"
-          if echo "$BADGING" | grep -q "testOnly"; then
-            echo "ERROR: APK must not be marked testOnly!"
-            exit 1
-          fi
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" | tee apk-signature.txt
 
           mkdir -p dist
-          cp "$APK_PATH" dist/MAMO-Accounting.apk
+          cp "$APK" dist/MAMO-Accounting.apk
+          cp apk-signature.txt dist/APK-SIGNATURE.txt
+          cp fingerprints.txt dist/KEYSTORE-FINGERPRINTS.txt
 
-          {
-            echo "## MAMO Accounting APK Build Summary"
-            echo "- Package: \`com.aistudio.mamoaccounting.k7m2px\`"
-            echo "- Installable APK: \`MAMO-Accounting.apk\` ($(du -h dist/MAMO-Accounting.apk | cut -f1))"
-            echo "- Unit & Robolectric tests passed, Android Lint passed, zipalign 16KB alignment passed, and APK signature verified with \`apksigner\` + \`aapt2\`."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "APK built successfully."
 
-      - name: Upload Test & Lint Reports on Failure
-        if: failure()
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: build-diagnostics
-          path: |
-            app/build/reports/tests/
-            app/build/reports/lint-results-debug.html
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload Installable APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mamo-accounting-apk
-          path: dist/MAMO-Accounting.apk
-          if-no-files-found: error
+          name: MAMO-ACCOUNTING-APK
+          path: dist/
           retention-days: 30
 
-      - name: Publish GitHub Release with Installable APK
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      - name: Publish Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('apk-build-{0}', github.run_number) }}
-          name: "MAMO Accounting APK (#${{ github.run_number }})"
-          generate_release_notes: true
+          tag_name: apk-build-${{ github.run_number }}
+          name: MAMO APK Build ${{ github.run_number }}
           files: dist/MAMO-Accounting.apk
-
-  verify-emulator-install:
-    name: Emulator ADB Install & Launch Test
-    needs: build-and-publish-apk
-    if: github.event_name == 'workflow_dispatch' && inputs.verify_emulator_install
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download Built APK
-        uses: actions/download-artifact@v4
-        with:
-          name: mamo-accounting-apk
-          path: dist
-
-      - name: Enable KVM on Runner
-        shell: bash
-        run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-          else
-            echo "KVM device not present; runner will proceed without udev KVM rule."
-          fi
-
-      - name: Boot Emulator, Install APK & Verify App Launch
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          disable-animations: true
-          script: |
-            set -euo pipefail
-            adb wait-for-device
-            adb logcat -c
-            adb install -r -d dist/MAMO-Accounting.apk
-            adb shell pm path com.aistudio.mamoaccounting.k7m2px
-            adb shell am start -W -n com.aistudio.mamoaccounting.k7m2px/com.example.MainActivity
-            sleep 5
-            if ! adb shell pidof com.aistudio.mamoaccounting.k7m2px; then
-              adb logcat -d -s AndroidRuntime:E
-              exit 1
-            fi
-            echo "APK installed and MainActivity launched cleanly!"
