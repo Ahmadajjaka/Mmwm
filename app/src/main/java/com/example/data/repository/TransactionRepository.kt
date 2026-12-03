@@ -551,14 +551,42 @@ class TransactionRepository @Inject constructor(
                         createdBy = userId
                     )
                 )
-                saleInv.customerId?.let { cid ->
-                    partyDao.getCustomerById(cid)?.let { cust ->
-                        partyDao.updateCustomer(
-                            cust.copy(
-                                currentBalanceUsd = (cust.currentBalanceUsd - totalAmountUsd).coerceAtLeast(0.0),
-                                updatedAt = now
-                            )
+                var debtReductionApplied = 0.0
+                val linkedDebts = financeDao.getDebtsByInvoiceId(originalInvoiceId)
+                    .filter { it.partyType == "CUSTOMER" && it.status != "SETTLED" && it.remainingAmountUsd > 0.0 }
+                var remainingReturnToOffset = totalAmountUsd
+                for (d in linkedDebts) {
+                    if (remainingReturnToOffset <= 0.005) break
+                    val dec = remainingReturnToOffset.coerceAtMost(d.remainingAmountUsd)
+                    val newRem = (d.remainingAmountUsd - dec).coerceAtLeast(0.0)
+                    val newStatus = when {
+                        newRem <= 0.005 -> "SETTLED"
+                        d.paidAmountUsd > 0.005 -> "PARTIAL"
+                        else -> d.status
+                    }
+                    financeDao.updateDebt(
+                        d.copy(
+                            remainingAmountUsd = newRem,
+                            status = newStatus,
+                            note = "${d.note.orEmpty()} | خصم مرتجع #$retNumber".trim(' ', '|'),
+                            updatedAt = now
                         )
+                    )
+                    debtReductionApplied += dec
+                    remainingReturnToOffset -= dec
+                }
+
+                saleInv.customerId?.let { cid ->
+                    val balanceDelta = if (linkedDebts.isNotEmpty()) debtReductionApplied else 0.0
+                    if (balanceDelta > 0.005) {
+                        partyDao.getCustomerById(cid)?.let { cust ->
+                            partyDao.updateCustomer(
+                                cust.copy(
+                                    currentBalanceUsd = (cust.currentBalanceUsd - balanceDelta).coerceAtLeast(0.0),
+                                    updatedAt = now
+                                )
+                            )
+                        }
                     }
                 }
                 val ret = ReturnEntity(
@@ -699,11 +727,26 @@ class TransactionRepository @Inject constructor(
                 }
             }
 
-            if (invoice.customerId != null && invoice.remainingUsd > 0.0) {
+            val linkedDebts = financeDao.getDebtsByInvoiceId(invoice.id)
+                .filter { it.partyType == "CUSTOMER" }
+            val actualOpenDebtUsd = linkedDebts.sumOf { it.remainingAmountUsd }
+            linkedDebts.forEach { d ->
+                financeDao.updateDebt(
+                    d.copy(
+                        remainingAmountUsd = 0.0,
+                        status = "SETTLED",
+                        isDeleted = true,
+                        note = "${d.note.orEmpty()} | ملغاة بإلغاء الفاتورة".trim(' ', '|'),
+                        updatedAt = now
+                    )
+                )
+            }
+            val balanceOffset = if (linkedDebts.isNotEmpty()) actualOpenDebtUsd else invoice.remainingUsd
+            if (invoice.customerId != null && balanceOffset > 0.005) {
                 partyDao.getCustomerById(invoice.customerId)?.let { cust ->
                     partyDao.updateCustomer(
                         cust.copy(
-                            currentBalanceUsd = (cust.currentBalanceUsd - invoice.remainingUsd).coerceAtLeast(0.0),
+                            currentBalanceUsd = (cust.currentBalanceUsd - balanceOffset).coerceAtLeast(0.0),
                             updatedAt = now
                         )
                     )
@@ -778,6 +821,9 @@ class TransactionRepository @Inject constructor(
 
         db.withTransaction {
             val debt = financeDao.getDebtById(debtId) ?: error("سجل الدين غير موجود")
+            require(debt.remainingAmountUsd > 0.005 && debt.status != "SETTLED") {
+                "هذا الدين مسدد بالكامل مسبقاً"
+            }
             val appliedUsd = amountUsd.coerceAtMost(debt.remainingAmountUsd)
             val newPaid = debt.paidAmountUsd + appliedUsd
             val newRem = (debt.remainingAmountUsd - appliedUsd).coerceAtLeast(0.0)

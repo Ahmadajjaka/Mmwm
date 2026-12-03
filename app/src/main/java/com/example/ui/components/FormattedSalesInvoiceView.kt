@@ -244,9 +244,9 @@ fun FormattedSalesInvoiceSheet(
     invoice: SalesInvoiceEntity,
     items: List<SalesInvoiceItemEntity>,
     prefs: AppPreferences,
+    modifier: Modifier = Modifier,
     customerPhone: String? = null,
-    customerAddress: String? = null,
-    modifier: Modifier = Modifier
+    customerAddress: String? = null
 ) {
     val context = LocalContext.current
     val cairoTypeface = remember(context) {

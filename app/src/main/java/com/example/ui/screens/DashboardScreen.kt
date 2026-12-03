@@ -672,7 +672,7 @@ fun DashboardScreen(
                         )
                         if (canSeeProfits) {
                             KpiMetricCard(
-                                title = "ربح اليوم",
+                                title = "الربح النقدي المحقق اليوم",
                                 primaryValue = NumberFormatter.formatCurrency(uiState.todayProfitUsd, CurrencyCode.USD, digits),
                                 secondaryValue = NumberFormatter.formatCurrency(uiState.todayProfitSyp, CurrencyCode.SYP, digits),
                                 trendDeltaUsd = uiState.todayProfitDeltaVsYesterday,
@@ -686,7 +686,7 @@ fun DashboardScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (canSeeProfits) {
                             KpiMetricCard(
-                                title = "صافي ربح الشهر",
+                                title = "صافي الربح النقدي للشهر",
                                 primaryValue = NumberFormatter.formatCurrency(uiState.monthNetProfitUsd, CurrencyCode.USD, digits),
                                 secondaryValue = NumberFormatter.formatCurrency(uiState.monthNetProfitSyp, CurrencyCode.SYP, digits),
                                 trendDeltaUsd = uiState.monthProfitDeltaVsLastMonth,
@@ -713,7 +713,7 @@ fun DashboardScreen(
                                 CurrencyCode.SYP,
                                 digits
                             ),
-                            accentColor = ext.profit,
+                            accentColor = ext.warning,
                             modifier = Modifier.weight(1f)
                         )
                         KpiMetricCard(
@@ -727,6 +727,63 @@ fun DashboardScreen(
                             accentColor = ext.loss,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    // Cash vs Credit Sales & Realized vs Expected Profit Strip
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_cash_basis_summary_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "فصل المبيعات النقدية والديون عن الربح المحقق",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "اليوم: نقدي ${NumberFormatter.formatCurrency(uiState.todayCashSalesUsd, CurrencyCode.USD, digits)} • آجل ${NumberFormatter.formatCurrency(uiState.todayCreditSalesUsd, CurrencyCode.USD, digits)} • تحصيل ديون ${NumberFormatter.formatCurrency(uiState.todayDebtCollectionsUsd, CurrencyCode.USD, digits)} • محصّل ${NumberFormatter.formatCurrency(uiState.todayCollectedCashUsd, CurrencyCode.USD, digits)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "الشهر: نقدي ${NumberFormatter.formatCurrency(uiState.monthCashSalesUsd, CurrencyCode.USD, digits)} • آجل ${NumberFormatter.formatCurrency(uiState.monthCreditSalesUsd, CurrencyCode.USD, digits)} • تحصيل ديون ${NumberFormatter.formatCurrency(uiState.monthDebtCollectionsUsd, CurrencyCode.USD, digits)} • محصّل ${NumberFormatter.formatCurrency(uiState.monthCollectedCashUsd, CurrencyCode.USD, digits)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (canSeeProfits) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "ربح متوقع (ديون اليوم): ${NumberFormatter.formatCurrency(uiState.todayExpectedProfitUsd, CurrencyCode.USD, digits)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ext.warning
+                                    )
+                                    Text(
+                                        text = "متوقع إجمالي الديون: ${NumberFormatter.formatCurrency(uiState.totalExpectedCreditProfitUsd, CurrencyCode.USD, digits)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.warning
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "الديون غير المحصلة لا تدخل الصندوق ولا تُحسب ربحاً حقيقياً إلا عند التحصيل.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -901,14 +958,21 @@ fun DashboardScreen(
                                                                 fontWeight = FontWeight.Bold
                                                             )
                                                             Text(
-                                                                "كمية: ${NumberFormatter.formatNumber(w.soldQuantity, 1, prefs.digitStyle)} • تكلفة: ${NumberFormatter.formatCurrency(w.totalCostUsd, CurrencyCode.USD, prefs.digitStyle)} • مبيعات: ${NumberFormatter.formatCurrency(w.totalSalesUsd, CurrencyCode.USD, prefs.digitStyle)}",
+                                                                "كمية: ${NumberFormatter.formatNumber(w.soldQuantity, 1, prefs.digitStyle)} • مبيعات: ${NumberFormatter.formatCurrency(w.totalSalesUsd, CurrencyCode.USD, prefs.digitStyle)} • محصّل: ${NumberFormatter.formatCurrency(w.cashCollectedUsd, CurrencyCode.USD, prefs.digitStyle)}",
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
+                                                            if (w.creditSalesUsd > 0.005 || w.expectedProfitUsd > 0.005) {
+                                                                Text(
+                                                                    "آجل: ${NumberFormatter.formatCurrency(w.creditSalesUsd, CurrencyCode.USD, prefs.digitStyle)} • ربح متوقع من الدين: ${NumberFormatter.formatCurrency(w.expectedProfitUsd, CurrencyCode.USD, prefs.digitStyle)}",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = ext.warning
+                                                                )
+                                                            }
                                                         }
                                                         Column(horizontalAlignment = Alignment.End) {
                                                             Text(
-                                                                "الربح: ${NumberFormatter.formatCurrency(w.totalProfitUsd, CurrencyCode.USD, prefs.digitStyle)}",
+                                                                "محقق: ${NumberFormatter.formatCurrency(w.totalProfitUsd, CurrencyCode.USD, prefs.digitStyle)}",
                                                                 style = MaterialTheme.typography.bodyMedium,
                                                                 fontWeight = FontWeight.ExtraBold,
                                                                 color = if (w.totalProfitUsd >= 0) ext.profit else ext.loss
@@ -1014,11 +1078,18 @@ private fun SalesProfitChartCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "المبيعات والأرباح ($)",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Column {
+                    Text(
+                        text = "المبيعات والربح النقدي المحقق ($)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "الأرباح اليومية تعكس التحصيل النقدي الفعلي فقط",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = selectedDays == 7,

@@ -52,8 +52,8 @@ object MamoLocalAdvisorEngine {
                 appendLine("• رصيد الصندوق التراكمي الحالي: ${fmtDual(cf.closingCashUsd)}")
                 appendLine("• المقبوضات النقدية خلال الفترة: ${fmtUsd(cf.totalInflowsUsd)} (مبيعات نقدية ${fmtUsd(cf.cashSalesReceivedUsd)} + تحصيل ديون ${fmtUsd(cf.customerDebtCollectionsUsd)})")
                 appendLine("• المدفوعات النقدية خلال الفترة: ${fmtUsd(cf.totalOutflowsUsd)} (مشتريات نقدية ${fmtUsd(cf.cashPurchasesPaidUsd)} + سداد موردين ${fmtUsd(cf.supplierDebtPaymentsUsd)} + مصاريف ${fmtUsd(cf.operatingExpensesPaidUsd)} + سحوبات المالك ${fmtUsd(cf.ownerWithdrawalsUsd)})")
-                if (ss.creditSalesUsd > 0.0) {
-                    appendLine("• سبب الفرق عن الربح: يوجد مبيعات آجلة غير مقبوضة بقيمة ${fmtUsd(ss.creditSalesUsd)}، كما أن شراء بضاعة جديدة للمخزون يستهلك سيولة ولا يُحسب مصروفاً إلا عند البيع.")
+                if (ss.creditSalesUsd > 0.0 || pb.expectedProfitFromUncollectedUsd > 0.0) {
+                    appendLine("• سبب الفرق عن الربح: الديون والمبيعات الآجلة (${fmtUsd(ss.creditSalesUsd)}) لا تدخل الصندوق ولا تُحسب في الربح النقدي المحقق؛ لها ربح متوقع (${fmtUsd(pb.expectedProfitFromUncollectedUsd)}) يتحقق عند التحصيل. كما أن شراء بضاعة للمخزون يستهلك سيولة ولا يُحسب مصروفاً إلا عند البيع.")
                 }
                 if (topOutflow.isNotEmpty()) {
                     appendLine("• أعلى بنود الصرف:")
@@ -67,15 +67,22 @@ object MamoLocalAdvisorEngine {
         // 2) الأرباح والخسائر والمبيعات
         if (q.contains("ربح") || q.contains("ارباح") || q.contains("مبيعات") || q.contains("دخل") || q.contains("اداء")) {
             return buildString {
-                appendLine("ملخص المبيعات والربحية (${report.periodTitle}):")
+                appendLine("ملخص المبيعات والربحية النقدية (${report.periodTitle}):")
                 appendLine("• عدد الفواتير الصالحة: ${NumberFormatter.formatNumber(ss.invoiceCount.toDouble(), 0, digitStyle)} فاتورة")
-                appendLine("• صافي المبيعات: ${fmtDual(ss.netSalesUsd)} (نقدي ${fmtUsd(ss.cashSalesUsd)} / آجل ${fmtUsd(ss.creditSalesUsd)})")
+                appendLine("• إجمالي المبيعات (الصافي): ${fmtDual(ss.netSalesUsd)}")
+                appendLine("• المبيعات النقدية: ${fmtUsd(pb.cashSalesUsd)} | المبيعات الآجلة (الديون): ${fmtUsd(pb.creditSalesUsd)}")
+                appendLine("• إجمالي المبالغ المحصلة فعلياً: ${fmtUsd(pb.totalCollectedCashUsd)} (نقدي ${fmtUsd(pb.cashSalesUsd)} + تحصيل ديون ${fmtUsd(pb.debtCollectionsUsd)})")
+                appendLine("• إجمالي ديون العملاء المفتوحة: ${fmtUsd(pb.customerReceivablesUsd)}")
                 appendLine("• الخصومات والمرتجعات: خصم ${fmtUsd(ss.discountsUsd)} • مرتجعات ${fmtUsd(ss.returnsUsd)}")
                 if (canViewProfits && canViewCostPrice) {
-                    appendLine("• تكلفة البضاعة المباعة (WAC): ${fmtUsd(pb.movingWacCogsUsd)}")
-                    appendLine("• مجمل الربح: ${fmtUsd(pb.realizedGrossProfitUsd)} (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, digitStyle)})")
-                    appendLine("• المصاريف التشغيلية: ${fmtUsd(pb.operatingExpensesUsd)}")
-                    appendLine("• صافي الربح الحقيقي: ${fmtDual(pb.realizedNetProfitUsd)} (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, digitStyle)})")
+                    appendLine("• تكلفة البضاعة المحققة فعلياً (COGS): ${fmtUsd(pb.movingWacCogsUsd)}")
+                    appendLine("• الربح النقدي المحقق فعلياً: ${fmtUsd(pb.realizedGrossProfitUsd)} (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, digitStyle)})")
+                    if (pb.realizedProfitFromDebtCollectionsUsd > 0.005) {
+                        appendLine("  - منه ربح تحقق من تحصيل الديون: ${fmtUsd(pb.realizedProfitFromDebtCollectionsUsd)}")
+                    }
+                    appendLine("• الربح المتوقع من المبيعات غير المحصلة: ${fmtUsd(pb.expectedProfitFromUncollectedUsd)}")
+                    appendLine("• المصاريف والخسائر: ${fmtUsd(pb.operatingExpensesUsd + pb.operatingLossesUsd)}")
+                    appendLine("• صافي الربح النقدي بعد المصروفات: ${fmtDual(pb.realizedNetProfitUsd)} (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, digitStyle)})")
                     appendLine("• الربح الكامن غير المحقق في المخزون الحالي: ${fmtUsd(pb.unrealizedInventoryPotentialProfitUsd)}")
                 } else {
                     appendLine("• تفاصيل التكلفة وصافي الربح مخفية حسب صلاحيات المستخدم الحالية.")
@@ -143,7 +150,10 @@ object MamoLocalAdvisorEngine {
             val totalPay = report.kpis.firstOrNull { it.keyName == "SUPPLIER_PAYABLES" }?.valueUsd ?: bs.supplierPayablesUsd
             return buildString {
                 appendLine("تقرير الديون والالتزامات:")
-                appendLine("• ديون الزبائن لنا (ذمم مدينة): ${fmtDual(totalRec)}")
+                appendLine("• ديون الزبائن لنا (ذمم مدينة غير محصلة): ${fmtDual(totalRec)}")
+                if (canViewProfits && pb.expectedProfitFromUncollectedUsd > 0.0) {
+                    appendLine("• الربح المتوقع من ديون المبيعات (لا يُحسب ربحاً حقيقياً حتى السداد): ${fmtDual(pb.expectedProfitFromUncollectedUsd)}")
+                }
                 appendLine("• ديون الموردين علينا (ذمم دائنة): ${fmtDual(totalPay)}")
                 appendLine("• صافي المركز الائتماني (ما لنا - ما علينا): ${fmtDual(totalRec - totalPay)}")
                 appendLine("• المشتريات في الفترة: ${fmtUsd(ps.totalPurchasesUsd)} (${ps.invoiceCount} فاتورة، مدفوع ${fmtUsd(ps.paidToSuppliersUsd)}، متبقي ${fmtUsd(ps.remainingToSuppliersUsd)})")
@@ -175,10 +185,11 @@ object MamoLocalAdvisorEngine {
         // 7) رد شامل ذكي عند الأسئلة العامة
         return buildString {
             appendLine("الملخص التنفيذي الشامل (${report.periodTitle} — تحليل محلي من قاعدة SQLite):")
-            appendLine("• المبيعات الصافية: ${fmtDual(ss.netSalesUsd)} (${ss.invoiceCount} فاتورة)")
-            appendLine("• المشتريات: ${fmtDual(ps.totalPurchasesUsd)} (${ps.invoiceCount} فاتورة)")
+            appendLine("• إجمالي المبيعات (الصافي): ${fmtDual(ss.netSalesUsd)} (${ss.invoiceCount} فاتورة) — نقدي ${fmtUsd(pb.cashSalesUsd)} / آجل ${fmtUsd(pb.creditSalesUsd)}")
+            appendLine("• المبالغ المحصلة فعلياً: ${fmtUsd(pb.totalCollectedCashUsd)} | المشتريات: ${fmtDual(ps.totalPurchasesUsd)}")
             if (canViewProfits && canViewCostPrice) {
-                appendLine("• صافي الربح الحقيقي: ${fmtDual(pb.realizedNetProfitUsd)}")
+                appendLine("• الربح النقدي المحقق فعلياً: ${fmtUsd(pb.realizedGrossProfitUsd)} | صافي الربح النقدي: ${fmtDual(pb.realizedNetProfitUsd)}")
+                appendLine("• الربح المتوقع من المبيعات غير المحصلة: ${fmtUsd(pb.expectedProfitFromUncollectedUsd)}")
             }
             appendLine("• رصيد الصندوق: ${fmtUsd(cf.closingCashUsd)} | قيمة المخزون بالتكلفة: ${if (canViewCostPrice) fmtUsd(bs.inventoryCostValueUsd) else "***"}")
             appendLine("• ديون الزبائن لنا: ${fmtUsd(bs.customerReceivablesUsd)} | للموردين علينا: ${fmtUsd(bs.supplierPayablesUsd)}")

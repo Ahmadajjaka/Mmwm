@@ -1,245 +1,192 @@
-name: MAMO Android APK Build + SHA Fingerprints
+name: Build & Publish MAMO APK
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      verify_emulator_install:
+        description: 'Run Android Emulator ADB install & launch test after building APK'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build APK and Generate SHA
+  build-and-publish-apk:
+    name: Test, Lint, Build & Publish APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup JDK 21
-        uses: actions/setup-java@v5
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 21
+          distribution: 'temurin'
+          java-version: '21'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36.1, Build Tools & Accept Licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36.1"
+
+      - name: Prepare standard APK debug keystore and local env
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            if [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+              echo "Restored debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated standard debug.keystore"
+            fi
+          fi
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
         with:
-          packages: platform-tools
+          gradle-version: '9.3.1'
 
-      - name: Accept Android Licenses
-        run: yes | sdkmanager --licenses || true
+      - name: Run Unit & Robolectric Tests
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Detect Android Project
-        id: android
+      - name: Run Android Lint
+        run: gradle :app:lintDebug --no-daemon
+
+      - name: Build Ready-to-Install APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK Signature, Zipalign (16KB) & Manifest Badging
         shell: bash
         run: |
-          SETTINGS=$(find "$GITHUB_WORKSPACE" -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path "*/node_modules/*" \
-            -not -path "*/.gradle/*" | head -n 1)
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_PATH"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK_DIR"
+          BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR/build-tools/"* | sort -V | tail -n 1)"
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
 
-          if [ -z "$SETTINGS" ]; then
-            echo "ERROR: Android settings file not found."
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
+          "$BUILD_TOOLS_DIR/zipalign" -c -P 16 -v 4 "$APK_PATH" >/dev/null
+          echo "Zipalign 4-byte + 16KB native lib alignment: OK"
+
+          BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH")"
+          printf '%s\n' "$BADGING" | sed -n '1,10p'
+
+          echo "$BADGING" | grep -q "package: name='com.aistudio.mamoaccounting.k7m2px'"
+          echo "$BADGING" | grep -q "launchable-activity: name='com.example.MainActivity'"
+          if echo "$BADGING" | grep -q "testOnly"; then
+            echo "ERROR: APK must not be marked testOnly!"
             exit 1
           fi
 
-          ANDROID_DIR=$(dirname "$SETTINGS")
-          ANDROID_DIR=$(realpath "$ANDROID_DIR")
+          mkdir -p dist
+          cp "$APK_PATH" dist/MAMO-Accounting.apk
 
-          echo "android_dir=$ANDROID_DIR" >> "$GITHUB_OUTPUT"
-          echo "Android project: $ANDROID_DIR"
+          {
+            echo "## MAMO Accounting APK Build Summary"
+            echo "- Package: \`com.aistudio.mamoaccounting.k7m2px\`"
+            echo "- Installable APK: \`MAMO-Accounting.apk\` ($(du -h dist/MAMO-Accounting.apk | cut -f1))"
+            echo "- Unit & Robolectric tests passed, Android Lint passed, zipalign 16KB alignment passed, and APK signature verified with \`apksigner\` + \`aapt2\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Generate Missing Gradle Wrapper
-        working-directory: ${{ steps.android.outputs.android_dir }}
-        shell: bash
-        run: |
-          PROP="./gradle/wrapper/gradle-wrapper.properties"
-
-          if [ -f "./gradlew" ] && \
-             [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
-            chmod +x ./gradlew
-            echo "Existing Gradle Wrapper found."
-            exit 0
-          fi
-
-          if [ ! -f "$PROP" ]; then
-            echo "ERROR: gradle-wrapper.properties not found."
-            exit 1
-          fi
-
-          DIST_URL=$(sed -n 's/^distributionUrl=//p' "$PROP" \
-            | sed 's/\\:/:/g' | tr -d '\r')
-
-          GRADLE_VERSION=$(basename "$DIST_URL" \
-            | sed -E 's/^gradle-([0-9.]+)-(bin|all)\.zip$/\1/')
-
-          if [ -z "$GRADLE_VERSION" ] || \
-             [ "$GRADLE_VERSION" = "$DIST_URL" ]; then
-            echo "ERROR: Could not detect Gradle version."
-            echo "Distribution URL: $DIST_URL"
-            exit 1
-          fi
-
-          mkdir -p "$RUNNER_TEMP/gradle-download"
-          mkdir -p "$RUNNER_TEMP/gradle-project"
-
-          curl -fL "$DIST_URL" \
-            -o "$RUNNER_TEMP/gradle-download/gradle.zip"
-
-          unzip -q "$RUNNER_TEMP/gradle-download/gradle.zip" \
-            -d "$RUNNER_TEMP/gradle-download"
-
-          GRADLE_BIN=$(find "$RUNNER_TEMP/gradle-download" \
-            -type f -path "*/bin/gradle" | head -n 1)
-
-          if [ -z "$GRADLE_BIN" ]; then
-            echo "ERROR: Gradle executable not found."
-            exit 1
-          fi
-
-          TEMP_PROJECT="$RUNNER_TEMP/gradle-project"
-
-          cd "$TEMP_PROJECT"
-
-          cat > settings.gradle <<'EOF'
-          rootProject.name = 'wrapper-generator'
-          EOF
-
-          cat > build.gradle <<'EOF'
-          tasks.register('prepareWrapper') {
-              doLast {
-                  println 'Preparing Gradle Wrapper'
-              }
-          }
-          EOF
-
-          "$GRADLE_BIN" --no-daemon wrapper \
-            --gradle-version "$GRADLE_VERSION" \
-            --distribution-type bin
-
-          # IMPORTANT: Return to the actual Android project directory.
-          cd "${{ steps.android.outputs.android_dir }}"
-
-          mkdir -p gradle/wrapper
-
-          cp "$TEMP_PROJECT/gradlew" ./gradlew
-          cp "$TEMP_PROJECT/gradlew.bat" ./gradlew.bat
-          cp "$TEMP_PROJECT/gradle/wrapper/gradle-wrapper.jar" \
-            ./gradle/wrapper/gradle-wrapper.jar
-
-          chmod +x ./gradlew
-
-          test -f ./gradle/wrapper/gradle-wrapper.properties
-
-          echo "Gradle Wrapper generated successfully."
-
-      - name: Generate Debug Keystore
-        working-directory: ${{ steps.android.outputs.android_dir }}
-        shell: bash
-        run: |
-          mkdir -p "$HOME/.android"
-
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore "$HOME/.android/debug.keystore" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-          test -f "$HOME/.android/debug.keystore"
-
-          cp "$HOME/.android/debug.keystore" \
-            "$PWD/debug.keystore"
-
-          echo "Keystore copied to Android project:"
-          ls -lh "$PWD/debug.keystore"
-
-      - name: Verify Android SDK
-        shell: bash
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          java -version
-          adb version
-          sdkmanager --list_installed
-
-      - name: Verify Signing File
-        working-directory: ${{ steps.android.outputs.android_dir }}
-        run: |
-          echo "Checking debug.keystore..."
-          ls -lh ./debug.keystore
-          test -f ./debug.keystore
-
-      - name: Build Debug APK
-        working-directory: ${{ steps.android.outputs.android_dir }}
-        shell: bash
-        run: |
-          chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace assembleDebug
-
-      - name: Verify APK
-        id: apk
-        working-directory: ${{ steps.android.outputs.android_dir }}
-        shell: bash
-        run: |
-          APK=$(find . -type f \
-            -path "*/build/outputs/apk/*/*.apk" | head -n 1)
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
-          fi
-
-          APK_ABS=$(realpath "$APK")
-          echo "apk_path=$APK_ABS" >> "$GITHUB_OUTPUT"
-
-          ls -lh "$APK_ABS"
-          echo "APK generated successfully."
-
-      - name: Print SHA-1 and SHA-256
-        shell: bash
-        run: |
-          echo "========== DEBUG KEYSTORE =========="
-
-          keytool -list -v \
-            -keystore "${{ steps.android.outputs.android_dir }}/debug.keystore" \
-            -storepass android \
-            -alias androiddebugkey
-
-          echo "========== APK SIGNATURE =========="
-
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
-            -name apksigner -type f | sort -V | tail -n 1)
-
-          if [ -z "$APKSIGNER" ]; then
-            echo "ERROR: apksigner not found."
-            exit 1
-          fi
-
-          "$APKSIGNER" verify --print-certs \
-            "${{ steps.apk.outputs.apk_path }}"
-
-      - name: Upload APK Artifact
+      - name: Upload Test & Lint Reports on Failure
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: MAMO-DEBUG-APK
-          path: ${{ steps.apk.outputs.apk_path }}
-          if-no-files-found: error
-          retention-days: 14
+          name: build-diagnostics
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 7
 
-      - name: Build Summary
-        if: always()
+      - name: Upload Installable APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mamo-accounting-apk
+          path: dist/MAMO-Accounting.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release with Installable APK
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('apk-build-{0}', github.run_number) }}
+          name: "MAMO Accounting APK (#${{ github.run_number }})"
+          generate_release_notes: true
+          files: dist/MAMO-Accounting.apk
+
+  verify-emulator-install:
+    name: Emulator ADB Install & Launch Test
+    needs: build-and-publish-apk
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_emulator_install
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Built APK
+        uses: actions/download-artifact@v4
+        with:
+          name: mamo-accounting-apk
+          path: dist
+
+      - name: Enable KVM on Runner
         shell: bash
         run: |
-          echo "## MAMO Android Build" >> "$GITHUB_STEP_SUMMARY"
-          echo "Commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          echo "Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Android project: ${{ steps.android.outputs.android_dir }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          else
+            echo "KVM device not present; runner will proceed without udev KVM rule."
+          fi
+
+      - name: Boot Emulator, Install APK & Verify App Launch
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            adb wait-for-device
+            adb logcat -c
+            adb install -r -d dist/MAMO-Accounting.apk
+            adb shell pm path com.aistudio.mamoaccounting.k7m2px
+            adb shell am start -W -n com.aistudio.mamoaccounting.k7m2px/com.example.MainActivity
+            sleep 5
+            if ! adb shell pidof com.aistudio.mamoaccounting.k7m2px; then
+              adb logcat -d -s AndroidRuntime:E
+              exit 1
+            fi
+            echo "APK installed and MainActivity launched cleanly!"

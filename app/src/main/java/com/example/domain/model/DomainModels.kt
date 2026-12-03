@@ -181,7 +181,10 @@ data class WorkerPerformanceRow(
     val totalCostSyp: Double = 0.0,
     val totalProfitUsd: Double,
     val totalProfitSyp: Double = 0.0,
-    val marginPercent: Double = 0.0
+    val marginPercent: Double = 0.0,
+    val cashCollectedUsd: Double = 0.0,
+    val creditSalesUsd: Double = 0.0,
+    val expectedProfitUsd: Double = 0.0
 )
 
 data class DailyPeriodBreakdown(
@@ -194,7 +197,10 @@ data class DailyPeriodBreakdown(
     val costUsd: Double,
     val costSyp: Double,
     val profitUsd: Double,
-    val profitSyp: Double
+    val profitSyp: Double,
+    val cashCollectedUsd: Double = 0.0,
+    val creditSalesUsd: Double = 0.0,
+    val expectedProfitUsd: Double = 0.0
 )
 
 data class PeriodProfitSummary(
@@ -215,6 +221,16 @@ data class PeriodProfitSummary(
     val netProfitUsd: Double = 0.0,
     val netProfitSyp: Double = 0.0,
     val marginPercent: Double = 0.0,
+    val cashSalesUsd: Double = 0.0,
+    val creditSalesUsd: Double = 0.0,
+    val debtCollectionsUsd: Double = 0.0,
+    val collectedFromCustomersUsd: Double = 0.0,
+    val totalReceivablesUsd: Double = 0.0,
+    val realizedProfitFromCashSalesUsd: Double = 0.0,
+    val realizedProfitFromDebtCollectionsUsd: Double = 0.0,
+    val expectedProfitFromCreditUsd: Double = 0.0,
+    val expectedProfitFromCreditSyp: Double = 0.0,
+    val accountingGrossProfitUsd: Double = 0.0,
     val dailyBreakdown: List<DailyPeriodBreakdown> = emptyList(),
     val sellerBreakdown: List<WorkerPerformanceRow> = emptyList()
 )

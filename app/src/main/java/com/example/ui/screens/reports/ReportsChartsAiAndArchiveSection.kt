@@ -1,6 +1,7 @@
 package com.example.ui.screens.reports
 
 import android.graphics.Typeface
+import androidx.core.graphics.createBitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -117,13 +118,13 @@ fun ComprehensiveChartsSection(
         }
 
         if (canViewProfits) {
-            ChartCard(title = "2. مجمل الربح مقابل صافي الربح") {
+            ChartCard(title = "2. الربح النقدي المحقق مقابل صافي الربح") {
                 DualBarComparisonChart(
                     points = charts.grossVsNetProfit,
                     primaryColor = ExecutiveGold,
                     secondaryColor = colors.profit,
-                    primaryLabel = "مجمل الربح",
-                    secondaryLabel = "صافي الربح",
+                    primaryLabel = "الربح النقدي المحقق",
+                    secondaryLabel = "صافي الربح النقدي",
                     digitStyle = digitStyle
                 )
             }
@@ -160,7 +161,7 @@ fun ComprehensiveChartsSection(
         }
 
         if (canViewProfits) {
-            ChartCard(title = "7. تطور الأرباح الشهرية (آخر 6 أشهر)") {
+            ChartCard(title = "7. تطور الأرباح النقدية الشهرية (آخر 6 أشهر)") {
                 LineTrendChart(
                     points = charts.monthlyProfitTrend,
                     lineColor = ExecutiveGold,
@@ -598,13 +599,13 @@ fun OfficialArchivedReportViewerDialog(
     val cairoTypeface = remember { ResourcesCompat.getFont(context, R.font.cairo) ?: Typeface.DEFAULT }
     val d = prefs.digitStyle
     val logoBitmap = remember {
-        android.graphics.Bitmap.createBitmap(180, 180, android.graphics.Bitmap.Config.ARGB_8888).apply {
+        createBitmap(180, 180).apply {
             val c = android.graphics.Canvas(this)
             MamoInvoiceArtRenderer.drawMamoHouseLogo(c, 10f, 10f, 160f)
         }.asImageBitmap()
     }
     val stampBitmap = remember(prefs.storeName, prefs.storeSubtitle, prefs.storeAddress) {
-        android.graphics.Bitmap.createBitmap(260, 260, android.graphics.Bitmap.Config.ARGB_8888).apply {
+        createBitmap(260, 260).apply {
             val c = android.graphics.Canvas(this)
             MamoInvoiceArtRenderer.drawCurvedOfficialBlueStamp(
                 canvas = c,
@@ -726,17 +727,25 @@ fun OfficialArchivedReportViewerDialog(
                         )
 
                         // Official Dark Navy Striped Table
-                        val rows = listOf(
-                            "صافي المبيعات" to NumberFormatter.formatDualCurrency(archive.totalSalesUsd, archive.exchangeRate, d),
-                            "إجمالي المشتريات" to NumberFormatter.formatDualCurrency(archive.totalPurchasesUsd, archive.exchangeRate, d),
-                            "مجمل الربح" to if (canViewProfits) NumberFormatter.formatDualCurrency(archive.grossProfitUsd, archive.exchangeRate, d) else "***",
-                            "المصاريف التشغيلية" to NumberFormatter.formatDualCurrency(archive.operatingExpensesUsd, archive.exchangeRate, d),
-                            "صافي الربح الحقيقي" to if (canViewProfits) NumberFormatter.formatDualCurrency(archive.netProfitUsd, archive.exchangeRate, d) else "***",
-                            "السحوبات الشخصية" to NumberFormatter.formatDualCurrency(archive.withdrawalsUsd, archive.exchangeRate, d),
-                            "رصيد الصندوق النقدي" to NumberFormatter.formatDualCurrency(archive.cashBalanceUsd, archive.exchangeRate, d),
-                            "قيمة المخزون بالتكلفة" to if (canViewCostPrice) NumberFormatter.formatDualCurrency(archive.inventoryValueUsd, archive.exchangeRate, d) else "***",
-                            "رأس المال الحالي" to NumberFormatter.formatDualCurrency(archive.totalCapitalUsd, archive.exchangeRate, d)
-                        )
+                        val rows = buildList {
+                            add("صافي المبيعات" to NumberFormatter.formatDualCurrency(archive.totalSalesUsd, archive.exchangeRate, d))
+                            if (parsedReport != null) {
+                                val pb = parsedReport.profitBreakdown
+                                add("المبيعات النقدية" to NumberFormatter.formatDualCurrency(pb.cashSalesUsd, archive.exchangeRate, d))
+                                add("المبيعات الآجلة (الديون)" to NumberFormatter.formatDualCurrency(pb.creditSalesUsd, archive.exchangeRate, d))
+                                add("إجمالي المبالغ المحصلة فعلياً" to NumberFormatter.formatDualCurrency(pb.totalCollectedCashUsd, archive.exchangeRate, d))
+                                add("ديون العملاء المفتوحة" to NumberFormatter.formatDualCurrency(pb.customerReceivablesUsd, archive.exchangeRate, d))
+                                add("الربح المتوقع من غير المحصل" to if (canViewProfits) NumberFormatter.formatDualCurrency(pb.expectedProfitFromUncollectedUsd, archive.exchangeRate, d) else "***")
+                            }
+                            add("إجمالي المشتريات" to NumberFormatter.formatDualCurrency(archive.totalPurchasesUsd, archive.exchangeRate, d))
+                            add("الربح النقدي المحقق فعلياً" to if (canViewProfits) NumberFormatter.formatDualCurrency(archive.grossProfitUsd, archive.exchangeRate, d) else "***")
+                            add("المصاريف التشغيلية" to NumberFormatter.formatDualCurrency(archive.operatingExpensesUsd, archive.exchangeRate, d))
+                            add("صافي الربح النقدي الحقيقي" to if (canViewProfits) NumberFormatter.formatDualCurrency(archive.netProfitUsd, archive.exchangeRate, d) else "***")
+                            add("السحوبات الشخصية" to NumberFormatter.formatDualCurrency(archive.withdrawalsUsd, archive.exchangeRate, d))
+                            add("رصيد الصندوق النقدي" to NumberFormatter.formatDualCurrency(archive.cashBalanceUsd, archive.exchangeRate, d))
+                            add("قيمة المخزون بالتكلفة" to if (canViewCostPrice) NumberFormatter.formatDualCurrency(archive.inventoryValueUsd, archive.exchangeRate, d) else "***")
+                            add("رأس المال الحالي" to NumberFormatter.formatDualCurrency(archive.totalCapitalUsd, archive.exchangeRate, d))
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

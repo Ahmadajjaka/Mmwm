@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -775,7 +775,7 @@ fun MamoGlassLoginScreen(
                     Button(onClick = {
                         showSupportDialog = false
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$storePhone")))
+                            context.startActivity(Intent(Intent.ACTION_DIAL, "tel:$storePhone".toUri()))
                         }
                     }) {
                         Icon(Icons.Filled.Phone, contentDescription = null)

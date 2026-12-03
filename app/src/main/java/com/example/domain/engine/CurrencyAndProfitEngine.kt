@@ -270,45 +270,33 @@ object AccountingAnalyticsCalculator {
         activeItems: List<SalesInvoiceItemEntity>,
         rateByDate: Map<String, Double>,
         fallbackRate: Double,
-        formulaMode: ProfitFormulaMode = ProfitFormulaMode.MARKUP_ON_COST
+        formulaMode: ProfitFormulaMode = ProfitFormulaMode.MARKUP_ON_COST,
+        payments: List<com.example.data.local.entity.PaymentEntity> = emptyList(),
+        returns: List<com.example.data.local.entity.ReturnEntity> = emptyList(),
+        debts: List<com.example.data.local.entity.DebtEntity> = emptyList(),
+        allSalesInvoices: List<SalesInvoiceEntity> = activeInvoices,
+        startMillis: Long? = null,
+        endMillis: Long? = null
     ): List<WorkerPerformanceRow> {
-        val qtyByInvoiceId = activeItems.groupBy { it.invoiceId }
-            .mapValues { (_, list) -> list.sumOf { it.quantity } }
-
-        return activeInvoices.groupBy { it.userId }.map { (uid, list) ->
-            var salesUsd = 0.0
-            var salesSyp = 0.0
-            var costUsd = 0.0
-            var costSyp = 0.0
-            var profitUsd = 0.0
-            var profitSyp = 0.0
-            var soldQty = 0.0
-
-            list.forEach { inv ->
-                val dayRate = effectiveInvoiceRate(inv, rateByDate, fallbackRate)
-                salesUsd += inv.totalUsd
-                salesSyp += inv.totalUsd * dayRate
-                costUsd += inv.totalCostUsd
-                costSyp += inv.totalCostUsd * dayRate
-                profitUsd += inv.totalProfitUsd
-                profitSyp += inv.totalProfitUsd * dayRate
-                soldQty += qtyByInvoiceId[inv.id] ?: 0.0
-            }
-
-            WorkerPerformanceRow(
-                userId = uid,
-                userName = list.firstOrNull()?.userName ?: "مستخدم",
-                invoiceCount = list.size,
-                soldQuantity = soldQty,
-                totalSalesUsd = salesUsd,
-                totalSalesSyp = salesSyp,
-                totalCostUsd = costUsd,
-                totalCostSyp = costSyp,
-                totalProfitUsd = profitUsd,
-                totalProfitSyp = profitSyp,
-                marginPercent = ProfitEngine.calculateProfitPercent(costUsd, salesUsd, formulaMode)
-            )
-        }.sortedByDescending { it.totalProfitUsd }
+        val ledger = CashBasisProfitEngine.buildLedger(
+            salesInvoices = allSalesInvoices,
+            salesItems = activeItems,
+            returns = returns,
+            payments = payments,
+            debts = debts,
+            rateByDate = rateByDate,
+            fallbackRate = fallbackRate
+        )
+        return CashBasisProfitEngine.calculateSellerCashProfitRows(
+            ledger = ledger,
+            activeInvoices = activeInvoices,
+            activeItems = activeItems,
+            rateByDate = rateByDate,
+            fallbackRate = fallbackRate,
+            formulaMode = formulaMode,
+            startMillis = startMillis,
+            endMillis = endMillis
+        )
     }
 
     fun calculatePeriodSummary(
@@ -319,32 +307,44 @@ object AccountingAnalyticsCalculator {
         expensesInPeriod: List<ExpenseEntity>,
         rateByDate: Map<String, Double>,
         fallbackRate: Double,
-        formulaMode: ProfitFormulaMode = ProfitFormulaMode.MARKUP_ON_COST
+        formulaMode: ProfitFormulaMode = ProfitFormulaMode.MARKUP_ON_COST,
+        allSalesInvoices: List<SalesInvoiceEntity> = invoicesInPeriod,
+        allSalesItems: List<SalesInvoiceItemEntity> = itemsForPeriodInvoices,
+        allReturns: List<com.example.data.local.entity.ReturnEntity> = emptyList(),
+        returnsInPeriod: List<com.example.data.local.entity.ReturnEntity> = allReturns,
+        allPayments: List<com.example.data.local.entity.PaymentEntity> = emptyList(),
+        allDebts: List<com.example.data.local.entity.DebtEntity> = emptyList(),
+        startMillis: Long? = null,
+        endMillis: Long? = null,
+        totalReceivablesUsd: Double? = null
     ): PeriodProfitSummary {
+        val resolvedStart = startMillis ?: 0L
+        val resolvedEnd = endMillis ?: Long.MAX_VALUE
+
         val activeInvoices = invoicesInPeriod.filter { !it.isCancelled && !it.isDeleted }
         val activeInvoiceIds = activeInvoices.map { it.id }.toSet()
-        val validItems = itemsForPeriodInvoices.filter { it.invoiceId in activeInvoiceIds }
+        val validItems = itemsForPeriodInvoices.filter { !it.isDeleted && it.invoiceId in activeInvoiceIds }
         val qtyByInvoice = validItems.groupBy { it.invoiceId }
             .mapValues { (_, list) -> list.sumOf { it.quantity } }
 
-        var salesUsd = 0.0
-        var salesSyp = 0.0
-        var costUsd = 0.0
-        var costSyp = 0.0
-        var grossProfitUsd = 0.0
-        var grossProfitSyp = 0.0
-        var totalQty = 0.0
-
-        activeInvoices.forEach { inv ->
-            val rate = effectiveInvoiceRate(inv, rateByDate, fallbackRate)
-            salesUsd += inv.totalUsd
-            salesSyp += inv.totalUsd * rate
-            costUsd += inv.totalCostUsd
-            costSyp += inv.totalCostUsd * rate
-            grossProfitUsd += inv.totalProfitUsd
-            grossProfitSyp += inv.totalProfitUsd * rate
-            totalQty += qtyByInvoice[inv.id] ?: 0.0
-        }
+        val ledger = CashBasisProfitEngine.buildLedger(
+            salesInvoices = allSalesInvoices,
+            salesItems = allSalesItems,
+            returns = allReturns,
+            payments = allPayments,
+            debts = allDebts,
+            rateByDate = rateByDate,
+            fallbackRate = fallbackRate
+        )
+        val totals = CashBasisProfitEngine.computePeriodTotals(
+            ledger = ledger,
+            salesInPeriod = activeInvoices,
+            salesItemsInPeriod = validItems,
+            returnsInPeriod = returnsInPeriod,
+            startMillis = resolvedStart,
+            endMillis = resolvedEnd,
+            fallbackRate = fallbackRate
+        )
 
         val opExpenses = expensesInPeriod.filter { !it.isOperatingLoss && !it.isDeleted }
         val losses = expensesInPeriod.filter { it.isOperatingLoss && !it.isDeleted }
@@ -354,51 +354,69 @@ object AccountingAnalyticsCalculator {
         val lossUsd = losses.sumOf { it.amountUsd }
         val lossSyp = losses.sumOf { effectiveExpenseSyp(it, rateByDate, fallbackRate) }
 
-        val netUsd = ProfitEngine.calculateMonthlyNetProfit(grossProfitUsd, opExpUsd, lossUsd)
-        val netSyp = grossProfitSyp - opExpSyp - lossSyp
-        val marginPct = ProfitEngine.calculateProfitPercent(costUsd, salesUsd, formulaMode)
+        val netUsd = ProfitEngine.calculateMonthlyNetProfit(totals.realizedGrossProfitUsd, opExpUsd, lossUsd)
+        val netSyp = totals.realizedGrossProfitSyp - opExpSyp - lossSyp
+        val marginPct = ProfitEngine.calculateProfitPercent(
+            totals.realizedCogsUsd,
+            totals.collectedFromCustomersUsd,
+            formulaMode
+        )
 
-        val dailyBreakdown = activeInvoices
-            .groupBy { NumberFormatter.todayDateKey(it.createdAt) }
-            .entries
-            .sortedByDescending { it.key }
-            .map { (dayKey, dayInvoices) ->
-                val dayRate = rateByDate[dayKey]
-                    ?: dayInvoices.firstOrNull()?.exchangeRateAtCreation?.takeIf { it > 0.0 }
-                    ?: fallbackRate
-                DailyPeriodBreakdown(
-                    dateKey = dayKey,
-                    exchangeRateForDay = dayRate,
-                    invoiceCount = dayInvoices.size,
-                    soldQuantity = dayInvoices.sumOf { qtyByInvoice[it.id] ?: 0.0 },
-                    salesUsd = dayInvoices.sumOf { it.totalUsd },
-                    salesSyp = dayInvoices.sumOf { it.totalUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate) },
-                    costUsd = dayInvoices.sumOf { it.totalCostUsd },
-                    costSyp = dayInvoices.sumOf { it.totalCostUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate) },
-                    profitUsd = dayInvoices.sumOf { it.totalProfitUsd },
-                    profitSyp = dayInvoices.sumOf { it.totalProfitUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate) }
-                )
-            }
+        val periodEvents = ledger.eventsInRange(resolvedStart, resolvedEnd)
+        val invoicesByDay = activeInvoices.groupBy { NumberFormatter.todayDateKey(it.createdAt) }
+        val eventsByDay = periodEvents.groupBy { it.dateKey }
+        val allDayKeys = (invoicesByDay.keys + eventsByDay.keys).distinct().sortedDescending()
 
-        val sellerRows = calculateSellerProfitRows(
+        val dailyBreakdown = allDayKeys.map { dayKey ->
+            val dayInvoices = invoicesByDay[dayKey].orEmpty()
+            val dayEvents = eventsByDay[dayKey].orEmpty()
+            val dayRate = rateByDate[dayKey]
+                ?: dayInvoices.firstOrNull()?.exchangeRateAtCreation?.takeIf { it > 0.0 }
+                ?: dayEvents.firstOrNull()?.effectiveRate?.takeIf { it > 0.0 }
+                ?: fallbackRate
+            DailyPeriodBreakdown(
+                dateKey = dayKey,
+                exchangeRateForDay = dayRate,
+                invoiceCount = dayInvoices.size,
+                soldQuantity = dayInvoices.sumOf { qtyByInvoice[it.id] ?: 0.0 },
+                salesUsd = dayInvoices.sumOf { it.totalUsd },
+                salesSyp = dayInvoices.sumOf { it.totalUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate) },
+                costUsd = dayEvents.sumOf { it.realizedCostUsd },
+                costSyp = dayEvents.sumOf { it.realizedCostSyp },
+                profitUsd = dayEvents.sumOf { it.realizedProfitUsd },
+                profitSyp = dayEvents.sumOf { it.realizedProfitSyp },
+                cashCollectedUsd = dayEvents.sumOf { it.cashCollectedUsd },
+                creditSalesUsd = dayInvoices.sumOf { it.remainingUsd },
+                expectedProfitUsd = dayInvoices.sumOf { ledger.invoiceStatuses[it.id]?.expectedProfitUsd ?: 0.0 }
+            )
+        }
+
+        val sellerRows = CashBasisProfitEngine.calculateSellerCashProfitRows(
+            ledger = ledger,
             activeInvoices = activeInvoices,
-            activeItems = validItems,
+            activeItems = allSalesItems,
             rateByDate = rateByDate,
             fallbackRate = fallbackRate,
-            formulaMode = formulaMode
+            formulaMode = formulaMode,
+            startMillis = startMillis,
+            endMillis = endMillis
         )
+
+        val receivablesUsd = totalReceivablesUsd ?: allDebts
+            .filter { !it.isDeleted && it.partyType == "CUSTOMER" && it.status != "SETTLED" }
+            .sumOf { it.remainingAmountUsd }
 
         return PeriodProfitSummary(
             periodTitle = periodTitle,
             dateRangeLabel = dateRangeLabel,
             invoiceCount = activeInvoices.size,
-            totalSoldQuantity = totalQty,
-            totalSalesUsd = salesUsd,
-            totalSalesSyp = salesSyp,
-            totalCostUsd = costUsd,
-            totalCostSyp = costSyp,
-            grossProfitUsd = grossProfitUsd,
-            grossProfitSyp = grossProfitSyp,
+            totalSoldQuantity = activeInvoices.sumOf { qtyByInvoice[it.id] ?: 0.0 },
+            totalSalesUsd = totals.netSalesUsd,
+            totalSalesSyp = activeInvoices.sumOf { it.totalUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate) },
+            totalCostUsd = totals.realizedCogsUsd,
+            totalCostSyp = totals.realizedCogsSyp,
+            grossProfitUsd = totals.realizedGrossProfitUsd,
+            grossProfitSyp = totals.realizedGrossProfitSyp,
             operatingExpensesUsd = opExpUsd,
             operatingExpensesSyp = opExpSyp,
             lossesUsd = lossUsd,
@@ -406,6 +424,16 @@ object AccountingAnalyticsCalculator {
             netProfitUsd = netUsd,
             netProfitSyp = netSyp,
             marginPercent = marginPct,
+            cashSalesUsd = totals.cashSalesUsd,
+            creditSalesUsd = totals.creditSalesUsd,
+            debtCollectionsUsd = totals.debtCollectionsUsd,
+            collectedFromCustomersUsd = totals.collectedFromCustomersUsd,
+            totalReceivablesUsd = receivablesUsd,
+            realizedProfitFromCashSalesUsd = totals.realizedProfitFromCashSalesUsd,
+            realizedProfitFromDebtCollectionsUsd = totals.realizedProfitFromDebtCollectionsUsd,
+            expectedProfitFromCreditUsd = totals.expectedProfitFromCreditUsd,
+            expectedProfitFromCreditSyp = totals.expectedProfitFromCreditSyp,
+            accountingGrossProfitUsd = totals.totalAccountingProfitUsd,
             dailyBreakdown = dailyBreakdown,
             sellerBreakdown = sellerRows
         )

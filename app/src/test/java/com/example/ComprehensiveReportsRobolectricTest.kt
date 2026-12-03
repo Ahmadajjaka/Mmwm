@@ -318,13 +318,19 @@ class ComprehensiveReportsRobolectricTest {
         // All 14 KPIs present
         assertEquals(14, report.kpis.size)
 
-        // True Profit math: Sales = $160, WAC COGS = $110 -> Gross Profit = $50
-        // Operating Expenses = $15 -> Realized Net Profit = $35 (Owner Withdrawal $25 MUST NOT reduce profit!)
+        // Cash-Basis True Profit math: Sales = $160 ($100 paid cash, $60 open debt -> 62.5% collected)
+        // Full invoice WAC COGS = $110 -> Realized COGS = 62.5% * $110 = $68.75 -> Realized Gross Profit = $31.25
+        // Expected deferred profit on $60 open debt = 37.5% * $50 = $18.75
+        // Operating Expenses = $15 -> Realized Net Profit = $16.25 (Owner Withdrawal $25 MUST NOT reduce profit!)
         assertEquals(160.0, report.profitBreakdown.netSalesUsd, 0.01)
-        assertEquals(110.0, report.profitBreakdown.movingWacCogsUsd, 0.01)
-        assertEquals(50.0, report.profitBreakdown.realizedGrossProfitUsd, 0.01)
+        assertEquals(100.0, report.profitBreakdown.cashSalesUsd, 0.01)
+        assertEquals(60.0, report.profitBreakdown.creditSalesUsd, 0.01)
+        assertEquals(100.0, report.profitBreakdown.totalCollectedCashUsd, 0.01)
+        assertEquals(68.75, report.profitBreakdown.movingWacCogsUsd, 0.01)
+        assertEquals(31.25, report.profitBreakdown.realizedGrossProfitUsd, 0.01)
+        assertEquals(18.75, report.profitBreakdown.expectedProfitFromUncollectedUsd, 0.01)
         assertEquals(15.0, report.profitBreakdown.operatingExpensesUsd, 0.01)
-        assertEquals(35.0, report.profitBreakdown.realizedNetProfitUsd, 0.01)
+        assertEquals(16.25, report.profitBreakdown.realizedNetProfitUsd, 0.01)
 
         // Unrealized Inventory Profit: remaining prodA (30 * $11 cost = $330, 30 * $16 retail = $480) + prodB (3 * $5 = $15, 3 * $9 = $27)
         // Total cost = $345, Total retail = $507 -> Unrealized Potential = $162
@@ -473,7 +479,8 @@ class ComprehensiveReportsRobolectricTest {
             canViewProfits = true,
             canViewCostPrice = true
         )
-        assertTrue(profitAnswer.contains("35"))
+        assertTrue(profitAnswer.contains("16.25"))
+        assertTrue(profitAnswer.contains("18.75"))
         assertTrue(profitAnswer.contains("160"))
 
         val redactedAnswer = MamoLocalAdvisorEngine.answerQuestion(

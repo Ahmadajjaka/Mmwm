@@ -85,8 +85,8 @@ fun ExchangeRateBanner(
     isTodayMissing: Boolean,
     digitStyle: DigitStyle,
     onEditRateClick: () -> Unit,
-    onOpenDailyRatesClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenDailyRatesClick: (() -> Unit)? = null
 ) {
     val ext = LocalMamoColors.current
     val bgBrush = Brush.horizontalGradient(
@@ -212,11 +212,11 @@ fun KpiMetricCard(
     title: String,
     primaryValue: String,
     secondaryValue: String,
+    modifier: Modifier = Modifier,
     trendDeltaUsd: Double? = null,
     percentBadge: String? = null,
     isPositiveGood: Boolean = true,
-    accentColor: Color = MaterialTheme.colorScheme.primary,
-    modifier: Modifier = Modifier
+    accentColor: Color = MaterialTheme.colorScheme.primary
 ) {
     val ext = LocalMamoColors.current
     Card(
@@ -346,9 +346,9 @@ fun EmptyStateView(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onAction: (() -> Unit)? = null
 ) {
     Column(
         modifier = modifier

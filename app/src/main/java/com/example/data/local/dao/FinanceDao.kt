@@ -36,6 +36,9 @@ interface FinanceDao {
     @Query("SELECT * FROM debts WHERE id = :id AND isDeleted = 0 LIMIT 1")
     suspend fun getDebtById(id: String): DebtEntity?
 
+    @Query("SELECT * FROM debts WHERE invoiceId = :invoiceId AND isDeleted = 0 ORDER BY createdAt ASC")
+    suspend fun getDebtsByInvoiceId(invoiceId: String): List<DebtEntity>
+
     @Upsert
     suspend fun insertDebt(debt: DebtEntity)
 

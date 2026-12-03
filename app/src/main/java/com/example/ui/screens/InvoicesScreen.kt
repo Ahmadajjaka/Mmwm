@@ -75,6 +75,7 @@ import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
 import com.example.data.repository.PurchaseLineInput
 import com.example.domain.engine.AccountingAnalyticsCalculator
+import com.example.domain.engine.CashBasisProfitEngine
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PaymentMethodType
@@ -147,6 +148,15 @@ fun InvoicesScreen(
     val normalizedQuery = remember(searchQuery) { NumberFormatter.normalizeArabicForSearch(searchQuery) }
     val customerById = remember(uiState.customers) { uiState.customers.associateBy { it.id } }
     val supplierById = remember(uiState.suppliers) { uiState.suppliers.associateBy { it.id } }
+    val cashLedger = remember(uiState.salesInvoices, uiState.returns, uiState.payments, uiState.debts) {
+        CashBasisProfitEngine.buildLedger(
+            salesInvoices = uiState.salesInvoices,
+            salesItems = emptyList(),
+            returns = uiState.returns,
+            payments = uiState.payments,
+            debts = uiState.debts
+        )
+    }
 
     Scaffold(
         floatingActionButton = {
@@ -351,14 +361,15 @@ fun InvoicesScreen(
                 0 -> {
                     val list = uiState.salesInvoices.filter { inv ->
                         val custPhone = inv.customerId?.let { customerById[it]?.phone }.orEmpty()
+                        val effectiveStatus = cashLedger.invoiceStatuses[inv.id]?.effectivePaymentStatus ?: inv.paymentStatus
                         val matchQ = normalizedQuery.isBlank() ||
                             inv.invoiceNumber.toString().contains(normalizedQuery) ||
                             NumberFormatter.normalizeArabicForSearch(inv.customerName).contains(normalizedQuery) ||
                             NumberFormatter.normalizeArabicForSearch(inv.userName).contains(normalizedQuery) ||
                             custPhone.contains(normalizedQuery)
                         val matchSt = when (statusFilter) {
-                            "PAID" -> inv.paymentStatus == "PAID"
-                            "DEBT" -> inv.paymentStatus != "PAID"
+                            "PAID" -> effectiveStatus == "PAID"
+                            "DEBT" -> effectiveStatus != "PAID"
                             else -> true
                         }
                         val matchDate = matchesInvoiceDate(
@@ -371,10 +382,26 @@ fun InvoicesScreen(
                         matchQ && matchSt && matchDate
                     }
                     val activeFiltered = list.filter { !it.isCancelled }
-                    val sumUsd = activeFiltered.sumOf { it.totalUsd }
-                    val sumSyp = activeFiltered.sumOf { it.totalUsd * it.exchangeRateAtCreation }
-                    val profitUsd = activeFiltered.sumOf { it.totalProfitUsd }
-                    val profitSyp = activeFiltered.sumOf { it.totalProfitUsd * it.exchangeRateAtCreation }
+                    val sumUsd = activeFiltered.sumOf { inv ->
+                        cashLedger.invoiceStatuses[inv.id]?.netInvoiceTotalUsd ?: inv.totalUsd
+                    }
+                    val sumSyp = activeFiltered.sumOf { inv ->
+                        val net = cashLedger.invoiceStatuses[inv.id]?.netInvoiceTotalUsd ?: inv.totalUsd
+                        net * inv.exchangeRateAtCreation
+                    }
+                    val collectedUsd = activeFiltered.sumOf { inv ->
+                        cashLedger.invoiceStatuses[inv.id]?.totalCollectedUsd ?: inv.paidUsd
+                    }
+                    val realizedProfitUsd = activeFiltered.sumOf { inv ->
+                        cashLedger.invoiceStatuses[inv.id]?.realizedProfitUsd ?: inv.totalProfitUsd
+                    }
+                    val realizedProfitSyp = activeFiltered.sumOf { inv ->
+                        val rp = cashLedger.invoiceStatuses[inv.id]?.realizedProfitUsd ?: inv.totalProfitUsd
+                        rp * inv.exchangeRateAtCreation
+                    }
+                    val expectedProfitUsd = activeFiltered.sumOf { inv ->
+                        cashLedger.invoiceStatuses[inv.id]?.expectedProfitUsd ?: 0.0
+                    }
 
                     if (list.isEmpty()) {
                         EmptyStateView(
@@ -393,13 +420,14 @@ fun InvoicesScreen(
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                 Text(
-                                    text = "عدد الفواتير: ${list.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(sumUsd, sumSyp, prefs.digitStyle)}",
+                                    text = "عدد الفواتير: ${list.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(sumUsd, sumSyp, prefs.digitStyle)} • المحصل: ${NumberFormatter.formatCurrency(collectedUsd, CurrencyCode.USD, prefs.digitStyle)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 if (canSeeProfit && activeFiltered.isNotEmpty()) {
                                     Text(
-                                        text = "الربح الصافي للفواتير الظاهرة: ${NumberFormatter.formatDualCurrencyExact(profitUsd, profitSyp, prefs.digitStyle)}",
+                                        text = "الربح النقدي المحقق: ${NumberFormatter.formatDualCurrencyExact(realizedProfitUsd, realizedProfitSyp, prefs.digitStyle)}" +
+                                            if (expectedProfitUsd > 0.01) " • متوقع من الديون: ${NumberFormatter.formatCurrency(expectedProfitUsd, CurrencyCode.USD, prefs.digitStyle)}" else "",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ext.profit,
                                         fontWeight = FontWeight.Bold
@@ -413,10 +441,12 @@ fun InvoicesScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(list, key = { it.id }) { inv ->
+                                val st = cashLedger.invoiceStatuses[inv.id]
+                                val effectiveStatus = st?.effectivePaymentStatus ?: inv.paymentStatus
                                 val (lbl, bg, fg) = when {
                                     inv.isCancelled -> Triple("ملغاة", ext.lossContainer, ext.loss)
-                                    inv.paymentStatus == "PAID" -> Triple("مدفوعة", ext.profitContainer, ext.profit)
-                                    inv.paymentStatus == "PARTIAL" -> Triple("جزئية", ext.warningContainer, ext.warning)
+                                    effectiveStatus == "PAID" -> Triple("مدفوعة", ext.profitContainer, ext.profit)
+                                    effectiveStatus == "PARTIAL" -> Triple("جزئية", ext.warningContainer, ext.warning)
                                     else -> Triple("دين", ext.lossContainer, ext.loss)
                                 }
                                 Card(
@@ -454,9 +484,12 @@ fun InvoicesScreen(
                                             )
                                         }
                                         if (canSeeProfit && !inv.isCancelled) {
-                                            val invProfitSyp = inv.totalProfitUsd * inv.exchangeRateAtCreation
+                                            val realized = st?.realizedProfitUsd ?: inv.totalProfitUsd
+                                            val expected = st?.expectedProfitUsd ?: 0.0
+                                            val realizedSyp = realized * inv.exchangeRateAtCreation
                                             Text(
-                                                "الربح: ${NumberFormatter.formatDualCurrencyExact(inv.totalProfitUsd, invProfitSyp, prefs.digitStyle)} (صرف اليوم: ${NumberFormatter.formatNumber(inv.exchangeRateAtCreation, 0, prefs.digitStyle)})",
+                                                "ربح محقق: ${NumberFormatter.formatDualCurrencyExact(realized, realizedSyp, prefs.digitStyle)}" +
+                                                    if (expected > 0.01) " • متوقع من الدين: ${NumberFormatter.formatCurrency(expected, CurrencyCode.USD, prefs.digitStyle)}" else "",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = ext.profit
                                             )

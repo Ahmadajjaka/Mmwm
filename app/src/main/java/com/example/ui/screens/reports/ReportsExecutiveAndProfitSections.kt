@@ -279,15 +279,24 @@ fun SalesReportSection(
     val ss = report.salesSummary
     val colors = LocalMamoColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ReportSummaryCard(title = "ملخص المبيعات للفترة (${ss.invoiceCount} فاتورة)") {
+        ReportSummaryCard(title = "ملخص المبيعات والتحصيل للفترة (${ss.invoiceCount} فاتورة)") {
             SummaryKeyValueRow("إجمالي المبيعات قبل الخصم", NumberFormatter.formatDualCurrency(ss.grossSalesUsd, report.exchangeRateUsed, digitStyle))
             SummaryKeyValueRow("الخصومات والمرتجعات", "خصم ${NumberFormatter.formatCurrency(ss.discountsUsd, CurrencyCode.USD, digitStyle)} | مرتجع ${NumberFormatter.formatCurrency(ss.returnsUsd, CurrencyCode.USD, digitStyle)}")
-            SummaryKeyValueRow("صافي المبيعات", NumberFormatter.formatDualCurrency(ss.netSalesUsd, report.exchangeRateUsed, digitStyle), highlightColor = colors.profit)
-            SummaryKeyValueRow("المبيعات النقدية المقبوضة", NumberFormatter.formatCurrency(ss.cashSalesUsd, CurrencyCode.USD, digitStyle))
-            SummaryKeyValueRow("المبيعات الآجلة (ذمم)", NumberFormatter.formatCurrency(ss.creditSalesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.warning)
-            SummaryKeyValueRow("التحصيلات من الزبائن", NumberFormatter.formatCurrency(ss.collectedFromCustomersUsd, CurrencyCode.USD, digitStyle))
+            SummaryKeyValueRow("إجمالي المبيعات (الصافي)", NumberFormatter.formatDualCurrency(ss.netSalesUsd, report.exchangeRateUsed, digitStyle), highlightColor = MaterialTheme.colorScheme.primary)
+            SummaryKeyValueRow("المبيعات النقدية", NumberFormatter.formatCurrency(ss.cashSalesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
+            SummaryKeyValueRow("المبيعات الآجلة (الديون)", NumberFormatter.formatCurrency(ss.creditSalesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.warning)
+            SummaryKeyValueRow("تحصيل ديون العملاء في الفترة", NumberFormatter.formatCurrency(ss.debtCollectionsInPeriodUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
+            SummaryKeyValueRow("إجمالي المبالغ المحصلة فعلياً", NumberFormatter.formatCurrency(ss.collectedFromCustomersUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
             if (canViewProfits) {
-                SummaryKeyValueRow("مجمل ربح المبيعات", NumberFormatter.formatDualCurrency(ss.grossProfitUsd, report.exchangeRateUsed, digitStyle), highlightColor = colors.profit)
+                SummaryKeyValueRow("الربح النقدي المحقق فعلياً", NumberFormatter.formatDualCurrency(ss.grossProfitUsd, report.exchangeRateUsed, digitStyle), highlightColor = colors.profit)
+                if (ss.realizedProfitFromDebtCollectionsUsd > 0.005) {
+                    SummaryKeyValueRow(
+                        "• منه ربح تحقق عند تحصيل الديون",
+                        NumberFormatter.formatCurrency(ss.realizedProfitFromDebtCollectionsUsd, CurrencyCode.USD, digitStyle),
+                        highlightColor = colors.profit
+                    )
+                }
+                SummaryKeyValueRow("الربح المتوقع من المبيعات غير المحصلة", NumberFormatter.formatDualCurrency(ss.expectedProfitFromCreditUsd, report.exchangeRateUsed, digitStyle), highlightColor = colors.warning)
             }
         }
 
@@ -479,35 +488,47 @@ fun TrueProfitAccountingSection(
     val pb = report.profitBreakdown
     val colors = LocalMamoColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ReportSummaryCard(title = "قائمة الدخل الدقيقة (المتوسط المرجح المتحرك WAC)") {
-            SummaryKeyValueRow("إجمالي المبيعات", NumberFormatter.formatCurrency(pb.grossSalesUsd, CurrencyCode.USD, digitStyle))
+        ReportSummaryCard(title = "قائمة الدخل والأرباح النقدية الحقيقية (الربح المحقق عند التحصيل)") {
+            SummaryKeyValueRow("إجمالي المبيعات قبل الخصم", NumberFormatter.formatCurrency(pb.grossSalesUsd, CurrencyCode.USD, digitStyle))
             SummaryKeyValueRow("(-) الخصومات الممنوحة", NumberFormatter.formatCurrency(pb.discountsUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.warning)
             SummaryKeyValueRow("(-) مرتجعات المبيعات", NumberFormatter.formatCurrency(pb.salesReturnsUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.loss)
-            SummaryKeyValueRow("(=) صافي المبيعات", NumberFormatter.formatDualCurrency(pb.netSalesUsd, report.exchangeRateUsed, digitStyle), highlightColor = MaterialTheme.colorScheme.primary)
+            SummaryKeyValueRow("(=) إجمالي المبيعات (الصافي)", NumberFormatter.formatDualCurrency(pb.netSalesUsd, report.exchangeRateUsed, digitStyle), highlightColor = MaterialTheme.colorScheme.primary)
+            SummaryKeyValueRow("• المبيعات النقدية", NumberFormatter.formatCurrency(pb.cashSalesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
+            SummaryKeyValueRow("• المبيعات الآجلة (الديون)", NumberFormatter.formatCurrency(pb.creditSalesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.warning)
+            SummaryKeyValueRow("• تحصيل ديون عملاء", NumberFormatter.formatCurrency(pb.debtCollectionsUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
+            SummaryKeyValueRow("(=) إجمالي المبالغ المحصلة فعلياً", NumberFormatter.formatCurrency(pb.totalCollectedCashUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
+            SummaryKeyValueRow("• إجمالي ديون العملاء المفتوحة", NumberFormatter.formatCurrency(pb.customerReceivablesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.warning)
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
-            SummaryKeyValueRow("(-) تكلفة البضاعة المباعة التاريخية (COGS)", NumberFormatter.formatDualCurrency(pb.movingWacCogsUsd, report.exchangeRateUsed, digitStyle), highlightColor = colors.warning)
+            SummaryKeyValueRow("(-) تكلفة البضاعة المحققة فعلياً (COGS)", NumberFormatter.formatDualCurrency(pb.movingWacCogsUsd, report.exchangeRateUsed, digitStyle), highlightColor = colors.warning)
             SummaryKeyValueRow(
-                "(=) مجمل الربح (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, digitStyle)})",
+                "(=) الربح النقدي المحقق فعلياً (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, digitStyle)})",
                 NumberFormatter.formatDualCurrency(pb.realizedGrossProfitUsd, report.exchangeRateUsed, digitStyle),
                 highlightColor = if (pb.realizedGrossProfitUsd >= 0) colors.profit else colors.loss
+            )
+            SummaryKeyValueRow(
+                "• تفصيل المحقق: مبيعات نقدية ${NumberFormatter.formatCurrency(pb.realizedProfitFromCashSalesUsd, CurrencyCode.USD, digitStyle)} | تحصيل ديون",
+                NumberFormatter.formatCurrency(pb.realizedProfitFromDebtCollectionsUsd, CurrencyCode.USD, digitStyle),
+                highlightColor = colors.profit
             )
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             SummaryKeyValueRow("(-) المصاريف التشغيلية الفعلية", NumberFormatter.formatCurrency(pb.operatingExpensesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.loss)
             SummaryKeyValueRow("(-) التالف والخسائر", NumberFormatter.formatCurrency(pb.operatingLossesUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.loss)
             SummaryKeyValueRow(
-                "(=) صافي الربح الحقيقي (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, digitStyle)})",
+                "(=) صافي الربح النقدي بعد المصاريف (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, digitStyle)})",
                 NumberFormatter.formatDualCurrency(pb.realizedNetProfitUsd, report.exchangeRateUsed, digitStyle),
                 highlightColor = if (pb.realizedNetProfitUsd >= 0) colors.profit else colors.loss
             )
         }
 
-        ReportSummaryCard(title = "فصل الربح المحقق عن غير المحقق والأصول") {
-            SummaryKeyValueRow("الربح الفعلي المحقق من المبيعات", NumberFormatter.formatCurrency(pb.realizedNetProfitUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
+        ReportSummaryCard(title = "فصل الربح النقدي المحقق عن المتوقع من الديون والأصول") {
+            SummaryKeyValueRow("الربح النقدي المحقق فعلياً (بعد المصاريف)", NumberFormatter.formatCurrency(pb.realizedNetProfitUsd, CurrencyCode.USD, digitStyle), highlightColor = colors.profit)
+            SummaryKeyValueRow("الربح المتوقع من المبيعات غير المحصلة (الديون)", NumberFormatter.formatDualCurrency(pb.expectedProfitFromUncollectedUsd, report.exchangeRateUsed, digitStyle), highlightColor = colors.warning)
+            SummaryKeyValueRow("الربح المحاسبي الدفتري للفواتير (قبل التحصيل)", NumberFormatter.formatCurrency(pb.totalAccountingGrossProfitUsd, CurrencyCode.USD, digitStyle))
             SummaryKeyValueRow("قيمة المخزون بسعر التكلفة (أصل غير مصروف)", NumberFormatter.formatCurrency(report.capitalSheet.inventoryCostValueUsd, CurrencyCode.USD, digitStyle))
             SummaryKeyValueRow("قيمة المخزون بسعر البيع المتوقع", NumberFormatter.formatCurrency(pb.unrealizedInventoryRetailValueUsd, CurrencyCode.USD, digitStyle))
             SummaryKeyValueRow("الربح الكامن غير المحقق في المستودع", NumberFormatter.formatDualCurrency(pb.unrealizedInventoryPotentialProfitUsd, report.exchangeRateUsed, digitStyle), highlightColor = ExecutiveGold)
             Text(
-                text = "ملاحظة محاسبية: البضاعة المشتراة غير المباعة تبقى أصلاً في المخزون ولا تُخصم كمصروف من صافي الربح، والسحوبات الشخصية مفصولة تماماً عن المصاريف التشغيلية.",
+                text = "ملاحظة محاسبية: الديون والمبيعات الآجلة غير المحصلة لا تدخل الصندوق ولا تُحسب كربح نقدي حقيقي؛ وعند السداد الجزئي أو الكامل يُحتسب الربح المحقق نسبياً في تاريخ التحصيل دون تكرار أي ربح مرتين. كما أن البضاعة المشتراة غير المباعة تبقى أصلاً في المخزون، والسحوبات الشخصية مفصولة عن المصاريف.",
                 fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp)

@@ -263,9 +263,25 @@ object ComprehensiveFinancialEngine {
         val activeCapital = dataset.capitalEntries.filter { !it.isDeleted }
         val activeOtherAssets = dataset.otherAssets.filter { !it.isDeleted }
 
+        val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(dataset.rateHistory, rate)
+        val ledger = CashBasisProfitEngine.buildLedger(
+            salesInvoices = activeSales,
+            salesItems = activeSalesItems,
+            returns = activeReturns,
+            payments = activePayments,
+            debts = activeDebts,
+            rateByDate = rateByDate,
+            fallbackRate = rate
+        )
+        val customerReceivablesUsd = activeDebts
+            .filter { it.partyType == "CUSTOMER" && it.status != "SETTLED" }
+            .sumOf { it.remainingAmountUsd }
+
         val periodCalc = computePeriodSlice(
             startMillis = window.startMillis,
             endMillis = window.endMillis,
+            ledger = ledger,
+            customerReceivablesUsd = customerReceivablesUsd,
             activeProducts = activeProducts,
             categoryMap = categoryMap,
             activeSales = activeSales,
@@ -283,6 +299,8 @@ object ComprehensiveFinancialEngine {
         val prevCalc = computePeriodSlice(
             startMillis = window.prevStartMillis,
             endMillis = window.prevEndMillis,
+            ledger = ledger,
+            customerReceivablesUsd = customerReceivablesUsd,
             activeProducts = activeProducts,
             categoryMap = categoryMap,
             activeSales = activeSales,
@@ -320,9 +338,6 @@ object ComprehensiveFinancialEngine {
             val unitSellUsd = CurrencyConverter.toUsd(prod.retailPrice, CurrencyCode.fromCode(prod.retailCurrency), rate)
             prod.quantity.coerceAtLeast(0.0) * unitSellUsd
         }
-        val customerReceivablesUsd = activeDebts
-            .filter { it.partyType == "CUSTOMER" && it.status != "SETTLED" }
-            .sumOf { it.remainingAmountUsd }
         val supplierPayablesUsd = activeDebts
             .filter { it.partyType == "SUPPLIER" && it.status != "SETTLED" }
             .sumOf { it.remainingAmountUsd }
@@ -344,9 +359,9 @@ object ComprehensiveFinancialEngine {
         val totalAssetsUsd = liveCashBalanceUsd + inventoryCostValueUsd + customerReceivablesUsd + otherAssetsUsd
         val netCapitalEquityUsd = totalAssetsUsd - supplierPayablesUsd
 
-        val totalLifetimeSalesProfit = activeSales.sumOf { it.totalProfitUsd }
+        val totalLifetimeRealizedProfit = ledger.events.sumOf { it.realizedProfitUsd }
         val totalLifetimeExpenses = activeExpenses.sumOf { it.amountUsd }
-        val accumulatedNetProfitUsd = totalLifetimeSalesProfit - totalLifetimeExpenses
+        val accumulatedNetProfitUsd = totalLifetimeRealizedProfit - totalLifetimeExpenses
         val cumulativeWithdrawalsUsd = activeWithdrawals.sumOf { it.amountUsd }
 
         val capitalSheet = CapitalBalanceSheet(
@@ -365,6 +380,7 @@ object ComprehensiveFinancialEngine {
         )
 
         val unrealizedProfitUsd = (unrealizedRetailValueUsd - inventoryCostValueUsd).coerceAtLeast(0.0)
+        val marginBaseUsd = periodCalc.cashReceivedUsd
         val profitBreakdown = TrueProfitBreakdown(
             grossSalesUsd = periodCalc.grossSalesUsd,
             discountsUsd = periodCalc.discountsUsd,
@@ -379,21 +395,31 @@ object ComprehensiveFinancialEngine {
             unrealizedInventoryRetailValueUsd = unrealizedRetailValueUsd,
             unrealizedInventoryPotentialProfitUsd = unrealizedProfitUsd,
             otherIncomeUsd = 0.0,
-            grossMarginPercent = if (periodCalc.netSalesUsd > 0.0) (periodCalc.grossProfitUsd / periodCalc.netSalesUsd) * 100.0 else 0.0,
-            netMarginPercent = if (periodCalc.netSalesUsd > 0.0) (periodCalc.netProfitUsd / periodCalc.netSalesUsd) * 100.0 else 0.0
+            grossMarginPercent = if (marginBaseUsd > 0.0) (periodCalc.grossProfitUsd / marginBaseUsd) * 100.0 else 0.0,
+            netMarginPercent = if (marginBaseUsd > 0.0) (periodCalc.netProfitUsd / marginBaseUsd) * 100.0 else 0.0,
+            cashSalesUsd = periodCalc.cashSalesUsd,
+            creditSalesUsd = periodCalc.creditSalesUsd,
+            debtCollectionsUsd = periodCalc.debtCollectionsUsd,
+            totalCollectedCashUsd = periodCalc.cashReceivedUsd,
+            customerReceivablesUsd = customerReceivablesUsd,
+            expectedProfitFromUncollectedUsd = periodCalc.expectedProfitFromCreditUsd,
+            realizedProfitFromCashSalesUsd = periodCalc.realizedProfitFromCashSalesUsd,
+            realizedProfitFromDebtCollectionsUsd = periodCalc.realizedProfitFromDebtCollectionsUsd,
+            totalAccountingCogsUsd = periodCalc.accountingCogsUsd,
+            totalAccountingGrossProfitUsd = periodCalc.accountingGrossProfitUsd
         )
 
         // 14 KPI Cards
         val kpis = listOf(
-            makeKpi(KpiMetricKey.TOTAL_SALES, periodCalc.netSalesUsd, prevCalc.netSalesUsd, rate, "${periodCalc.salesSummary.invoiceCount} فاتورة"),
+            makeKpi(KpiMetricKey.TOTAL_SALES, periodCalc.netSalesUsd, prevCalc.netSalesUsd, rate, "نقدي ${NumberFormatter.formatCurrency(periodCalc.cashSalesUsd, CurrencyCode.USD)} | آجل ${NumberFormatter.formatCurrency(periodCalc.creditSalesUsd, CurrencyCode.USD)}"),
             makeKpi(KpiMetricKey.TOTAL_PURCHASES, periodCalc.totalPurchasesUsd, prevCalc.totalPurchasesUsd, rate, "${periodCalc.purchaseSummary.invoiceCount} فاتورة شراء"),
-            makeKpi(KpiMetricKey.GROSS_PROFIT, periodCalc.grossProfitUsd, prevCalc.grossProfitUsd, rate, "هامش ${NumberFormatter.formatNumber(profitBreakdown.grossMarginPercent, 1)}%"),
-            makeKpi(KpiMetricKey.NET_PROFIT, periodCalc.netProfitUsd, prevCalc.netProfitUsd, rate, "بعد خصم المصاريف والخسائر"),
+            makeKpi(KpiMetricKey.GROSS_PROFIT, periodCalc.grossProfitUsd, prevCalc.grossProfitUsd, rate, "هامش محصّل ${NumberFormatter.formatNumber(profitBreakdown.grossMarginPercent, 1)}% • متوقع آجل ${NumberFormatter.formatCurrency(periodCalc.expectedProfitFromCreditUsd, CurrencyCode.USD)}"),
+            makeKpi(KpiMetricKey.NET_PROFIT, periodCalc.netProfitUsd, prevCalc.netProfitUsd, rate, "الربح النقدي المحقق بعد خصم المصاريف والخسائر"),
             makeKpi(KpiMetricKey.OPERATING_EXPENSES, periodCalc.operatingExpensesUsd + periodCalc.operatingLossesUsd, prevCalc.operatingExpensesUsd + prevCalc.operatingLossesUsd, rate, "لا يشمل السحب الشخصي"),
             makeKpi(KpiMetricKey.OWNER_WITHDRAWALS, periodCalc.withdrawalsUsd, prevCalc.withdrawalsUsd, rate, "سحوبات شخصية للمالك"),
-            makeKpi(KpiMetricKey.CASH_RECEIVED, cashFlow.cashSalesReceivedUsd + cashFlow.customerDebtCollectionsUsd, prevCalc.cashReceivedUsd, rate, "مبيعات نقدية + تحصيل ديون"),
+            makeKpi(KpiMetricKey.CASH_RECEIVED, cashFlow.cashSalesReceivedUsd + cashFlow.customerDebtCollectionsUsd, prevCalc.cashReceivedUsd, rate, "نقدي ${NumberFormatter.formatCurrency(cashFlow.cashSalesReceivedUsd, CurrencyCode.USD)} + تحصيل ${NumberFormatter.formatCurrency(cashFlow.customerDebtCollectionsUsd, CurrencyCode.USD)}"),
             makeKpi(KpiMetricKey.CASH_PAID, cashFlow.cashPurchasesPaidUsd + cashFlow.supplierDebtPaymentsUsd + cashFlow.operatingExpensesPaidUsd + cashFlow.ownerWithdrawalsUsd, prevCalc.cashPaidUsd, rate, "مشتريات + سداد + مصاريف"),
-            makeKpi(KpiMetricKey.CUSTOMER_RECEIVABLES, customerReceivablesUsd, null, rate, "ذمم مدينة مفتوحة"),
+            makeKpi(KpiMetricKey.CUSTOMER_RECEIVABLES, customerReceivablesUsd, null, rate, "ربح متوقع مؤجل: ${NumberFormatter.formatCurrency(periodCalc.expectedProfitFromCreditUsd, CurrencyCode.USD)}"),
             makeKpi(KpiMetricKey.SUPPLIER_PAYABLES, supplierPayablesUsd, null, rate, "ذمم دائنة للموردين"),
             makeKpi(KpiMetricKey.CASH_BALANCE, liveCashBalanceUsd, null, rate, "الرصيد الدفتري الحي"),
             makeKpi(KpiMetricKey.INVENTORY_VALUE, inventoryCostValueUsd, null, rate, "${activeProducts.size} صنف بالتكلفة"),
@@ -403,6 +429,7 @@ object ComprehensiveFinancialEngine {
 
         val charts = buildChartBundle(
             window = window,
+            ledger = ledger,
             activeProducts = activeProducts,
             categoryMap = categoryMap,
             activeSales = activeSales,
@@ -485,8 +512,16 @@ object ComprehensiveFinancialEngine {
         val discountsUsd: Double,
         val salesReturnsUsd: Double,
         val netSalesUsd: Double,
+        val cashSalesUsd: Double,
+        val creditSalesUsd: Double,
+        val debtCollectionsUsd: Double,
         val cogsUsd: Double,
+        val accountingCogsUsd: Double,
         val grossProfitUsd: Double,
+        val accountingGrossProfitUsd: Double,
+        val realizedProfitFromCashSalesUsd: Double,
+        val realizedProfitFromDebtCollectionsUsd: Double,
+        val expectedProfitFromCreditUsd: Double,
         val totalPurchasesUsd: Double,
         val operatingExpensesUsd: Double,
         val operatingLossesUsd: Double,
@@ -503,6 +538,8 @@ object ComprehensiveFinancialEngine {
     private fun computePeriodSlice(
         startMillis: Long,
         endMillis: Long,
+        ledger: CashProfitLedger,
+        customerReceivablesUsd: Double,
         activeProducts: List<ProductEntity>,
         categoryMap: Map<String, CategoryEntity>,
         activeSales: List<SalesInvoiceEntity>,
@@ -528,28 +565,25 @@ object ComprehensiveFinancialEngine {
         val saleReturns = periodReturns.filter { it.returnType == "SALE_RETURN" }
         val purchaseReturns = periodReturns.filter { it.returnType == "PURCHASE_RETURN" }
 
-        val grossSalesUsd = periodSales.sumOf { it.subtotalUsd }
-        val discountsUsd = periodSales.sumOf { it.discountUsd }
-        val salesReturnsUsd = saleReturns.sumOf { it.totalAmountUsd }
-        val netSalesUsd = (grossSalesUsd - discountsUsd - salesReturnsUsd).coerceAtLeast(0.0)
+        val totals = CashBasisProfitEngine.computePeriodTotals(
+            ledger = ledger,
+            salesInPeriod = periodSales,
+            salesItemsInPeriod = periodSaleItems,
+            returnsInPeriod = saleReturns,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            fallbackRate = rate
+        )
 
-        // Adjust COGS down by cost of returned goods using original invoice item unit cost when matched
-        val saleItemCostByKey = periodSaleItems.associateBy { "${it.invoiceId}:${it.productId}" }
-        val returnedCogsUsd = saleReturns.sumOf { ret ->
-            val matchedCost = saleItemCostByKey["${ret.originalInvoiceId}:${ret.productId}"]?.unitCostUsd
-                ?: ret.unitAmountUsd * 0.75
-            matchedCost * ret.quantity
-        }
-        val rawCogsUsd = periodSales.sumOf { it.totalCostUsd }
-        val cogsUsd = (rawCogsUsd - returnedCogsUsd).coerceAtLeast(0.0)
-        val grossProfitUsd = netSalesUsd - cogsUsd
-
-        val cashSalesUsd = periodSales.sumOf { it.paidUsd }
-        val creditSalesUsd = periodSales.sumOf { it.remainingUsd }
-        val debtCollectionsIn = activePayments.filter {
-            it.createdAt in startMillis..endMillis && it.direction == "IN" && !isInitialInvoicePayment(it)
-        }
-        val collectedFromCustomersUsd = cashSalesUsd + debtCollectionsIn.sumOf { it.amountUsd }
+        val grossSalesUsd = totals.grossSalesUsd
+        val discountsUsd = totals.discountsUsd
+        val salesReturnsUsd = totals.salesReturnsUsd
+        val netSalesUsd = totals.netSalesUsd
+        val cogsUsd = totals.realizedCogsUsd
+        val grossProfitUsd = totals.realizedGrossProfitUsd
+        val cashSalesUsd = totals.cashSalesUsd
+        val creditSalesUsd = totals.creditSalesUsd
+        val collectedFromCustomersUsd = totals.collectedFromCustomersUsd
 
         val productById = activeProducts.associateBy { it.id }
         val prodSalesStats = periodSaleItems.groupBy { it.productId }.map { (pid, items) ->
@@ -557,8 +591,14 @@ object ComprehensiveFinancialEngine {
             val catName = prod?.categoryId?.let { categoryMap[it]?.name } ?: "عامة"
             val qty = items.sumOf { it.quantity }
             val rev = items.sumOf { it.lineTotalUsd }
-            val cost = items.sumOf { it.unitCostUsd * it.quantity }
-            val prof = rev - cost
+            val rawCost = items.sumOf { it.unitCostUsd * it.quantity }
+            val realizedCost = items.sumOf {
+                it.unitCostUsd * it.quantity * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            }
+            val realizedProf = items.sumOf {
+                (it.lineTotalUsd - (it.unitCostUsd * it.quantity)) *
+                    CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            }
             ProductPerformanceMetric(
                 productId = pid,
                 sku = prod?.sku ?: "",
@@ -567,24 +607,29 @@ object ComprehensiveFinancialEngine {
                 unitName = items.firstOrNull()?.unitName ?: prod?.retailUnit ?: "قطعة",
                 quantityMoved = qty,
                 revenueOrCostUsd = rev,
-                costUsd = cost,
-                profitUsd = prof,
-                marginPercent = ProfitEngine.calculateProfitPercent(cost, rev, formulaMode)
+                costUsd = realizedCost,
+                profitUsd = realizedProf,
+                marginPercent = ProfitEngine.calculateProfitPercent(rawCost, rev, formulaMode)
             )
         }
         val topSelling = prodSalesStats.sortedByDescending { it.revenueOrCostUsd }.take(10)
         val leastSelling = prodSalesStats.sortedBy { it.quantityMoved }.take(10)
 
-        val bestDays = periodSales.groupBy { NumberFormatter.todayDateKey(it.createdAt) }
-            .map { (day, list) ->
-                BestDayMetric(
-                    dateKey = day,
-                    invoiceCount = list.size,
-                    totalSalesUsd = list.sumOf { it.totalUsd },
-                    totalProfitUsd = list.sumOf { it.totalProfitUsd }
-                )
-            }
-            .sortedByDescending { it.totalSalesUsd }
+        val periodEvents = ledger.eventsInRange(startMillis, endMillis)
+        val salesByDay = periodSales.groupBy { NumberFormatter.todayDateKey(it.createdAt) }
+        val eventsByDay = periodEvents.groupBy { it.dateKey }
+        val allDays = (salesByDay.keys + eventsByDay.keys).distinct()
+        val bestDays = allDays.map { day ->
+            val list = salesByDay[day].orEmpty()
+            val evList = eventsByDay[day].orEmpty()
+            BestDayMetric(
+                dateKey = day,
+                invoiceCount = list.size,
+                totalSalesUsd = list.sumOf { it.totalUsd },
+                totalProfitUsd = evList.sumOf { it.realizedProfitUsd }
+            )
+        }
+            .sortedByDescending { it.totalProfitUsd.coerceAtLeast(0.0) + it.totalSalesUsd }
             .take(10)
 
         val salesSummary = SalesReportSummary(
@@ -600,7 +645,11 @@ object ComprehensiveFinancialEngine {
             grossProfitUsd = grossProfitUsd,
             topSellingProducts = topSelling,
             leastSellingProducts = leastSelling,
-            bestDays = bestDays
+            bestDays = bestDays,
+            debtCollectionsInPeriodUsd = totals.debtCollectionsUsd,
+            expectedProfitFromCreditUsd = totals.expectedProfitFromCreditUsd,
+            realizedProfitFromCashSalesUsd = totals.realizedProfitFromCashSalesUsd,
+            realizedProfitFromDebtCollectionsUsd = totals.realizedProfitFromDebtCollectionsUsd
         )
 
         // Purchases
@@ -735,8 +784,16 @@ object ComprehensiveFinancialEngine {
             discountsUsd = discountsUsd,
             salesReturnsUsd = salesReturnsUsd,
             netSalesUsd = netSalesUsd,
+            cashSalesUsd = cashSalesUsd,
+            creditSalesUsd = creditSalesUsd,
+            debtCollectionsUsd = totals.debtCollectionsUsd,
             cogsUsd = cogsUsd,
+            accountingCogsUsd = totals.totalAccountingCogsUsd,
             grossProfitUsd = grossProfitUsd,
+            accountingGrossProfitUsd = totals.totalAccountingProfitUsd,
+            realizedProfitFromCashSalesUsd = totals.realizedProfitFromCashSalesUsd,
+            realizedProfitFromDebtCollectionsUsd = totals.realizedProfitFromDebtCollectionsUsd,
+            expectedProfitFromCreditUsd = totals.expectedProfitFromCreditUsd,
             totalPurchasesUsd = totalPurchasesUsd,
             operatingExpensesUsd = opExpUsd,
             operatingLossesUsd = opLossUsd,
@@ -850,6 +907,7 @@ object ComprehensiveFinancialEngine {
 
     private fun buildChartBundle(
         window: PeriodWindow,
+        ledger: CashProfitLedger,
         activeProducts: List<ProductEntity>,
         categoryMap: Map<String, CategoryEntity>,
         activeSales: List<SalesInvoiceEntity>,
@@ -874,6 +932,7 @@ object ComprehensiveFinancialEngine {
         val salesByMonth = activeSales.groupBy { monthFmt.format(Date(it.createdAt)) }
         val purByMonth = activePurchases.groupBy { monthFmt.format(Date(it.createdAt)) }
         val expByMonth = activeExpenses.groupBy { monthFmt.format(Date(it.expenseDateAt)) }
+        val cashEventsByMonth = ledger.events.groupBy { monthFmt.format(Date(it.timestamp)) }
 
         val salesVsPurchases = last6Months.map { mKey ->
             ChartDataPoint(
@@ -883,7 +942,7 @@ object ComprehensiveFinancialEngine {
             )
         }
         val grossVsNetProfit = last6Months.map { mKey ->
-            val gross = salesByMonth[mKey].orEmpty().sumOf { it.totalProfitUsd }
+            val gross = cashEventsByMonth[mKey].orEmpty().sumOf { it.realizedProfitUsd }
             val exp = expByMonth[mKey].orEmpty().sumOf { it.amountUsd }
             ChartDataPoint(
                 label = mKey.substringAfter('-'),
@@ -955,12 +1014,22 @@ object ComprehensiveFinancialEngine {
             add("سجّل المتجر مبيعات صافية بقيمة ${NumberFormatter.formatDualCurrency(periodCalc.netSalesUsd, rate)} في هذه الفترة.")
         }
 
+        if (periodCalc.creditSalesUsd > 0.0) {
+            add("تنبيه المبيعات الآجلة (الديون): تم بيع ${NumberFormatter.formatCurrency(periodCalc.creditSalesUsd, CurrencyCode.USD)} بالدين خلال الفترة؛ لا يُحسب غير المحصّل في الصندوق أو الربح النقدي الحقيقي حتى يسدد الزبائن.")
+        }
+        if (periodCalc.expectedProfitFromCreditUsd > 0.0) {
+            add("ربح متوقع مؤجل غير محصّل: ${NumberFormatter.formatCurrency(periodCalc.expectedProfitFromCreditUsd, CurrencyCode.USD)} ضمن ديون العملاء (${NumberFormatter.formatCurrency(capitalSheet.customerReceivablesUsd, CurrencyCode.USD)}) وسيتحول إلى ربح نقدي حقيقي فور التحصيل.")
+        }
+        if (periodCalc.debtCollectionsUsd > 0.0) {
+            add("تحصيل ديون الفترة: تم قبض ${NumberFormatter.formatCurrency(periodCalc.debtCollectionsUsd, CurrencyCode.USD)} من الزبائن، وتحقق منها ربح نقدي فعلي بقيمة ${NumberFormatter.formatCurrency(periodCalc.realizedProfitFromDebtCollectionsUsd, CurrencyCode.USD)}.")
+        }
+
         if (periodCalc.netProfitUsd > 0.0 && periodCalc.withdrawalsUsd > periodCalc.netProfitUsd) {
-            add("تنبيه سيولة: المسحوبات الشخصية (${NumberFormatter.formatCurrency(periodCalc.withdrawalsUsd, CurrencyCode.USD)}) تجاوزت صافي الربح الحقيقي للفترة (${NumberFormatter.formatCurrency(periodCalc.netProfitUsd, CurrencyCode.USD)}).")
+            add("تنبيه سيولة: المسحوبات الشخصية (${NumberFormatter.formatCurrency(periodCalc.withdrawalsUsd, CurrencyCode.USD)}) تجاوزت صافي الربح النقدي الحقيقي للفترة (${NumberFormatter.formatCurrency(periodCalc.netProfitUsd, CurrencyCode.USD)}).")
         } else if (periodCalc.netProfitUsd < 0.0) {
-            add("تحذير محاسبي: الفترة تسجّل صافي خسارة قدرها ${NumberFormatter.formatCurrency(abs(periodCalc.netProfitUsd), CurrencyCode.USD)} نتيجة تجاوز المصاريف لمجمل الربح.")
+            add("تحذير محاسبي: الفترة تسجّل صافي خسارة نقدية قدرها ${NumberFormatter.formatCurrency(abs(periodCalc.netProfitUsd), CurrencyCode.USD)} نتيجة تجاوز المصاريف للربح النقدي المحقق.")
         } else if (periodCalc.netProfitUsd > 0.0) {
-            add("صافي الربح الحقيقي للفترة إيجابي: ${NumberFormatter.formatCurrency(periodCalc.netProfitUsd, CurrencyCode.USD)} مع تغطية كاملة للمصاريف التشغيلية.")
+            add("صافي الربح النقدي الحقيقي المحقق إيجابي: ${NumberFormatter.formatCurrency(periodCalc.netProfitUsd, CurrencyCode.USD)} بعد تغطية المصاريف التشغيلية.")
         }
 
         if (lowStockCount > 0 || reorderCount > 0) {
@@ -1041,27 +1110,49 @@ object ComprehensiveFinancialEngine {
                 }
             }
             KpiMetricKey.GROSS_PROFIT, KpiMetricKey.NET_PROFIT -> {
-                val list = activeSales.filter { it.createdAt in start..end }
+                val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(dataset.rateHistory, rate)
+                val activeSalesItems = dataset.salesItems.filter { !it.isDeleted }
+                val ledger = CashBasisProfitEngine.buildLedger(
+                    salesInvoices = activeSales,
+                    salesItems = activeSalesItems,
+                    returns = activeReturns,
+                    payments = activePayments,
+                    debts = activeDebts,
+                    rateByDate = rateByDate,
+                    fallbackRate = rate
+                )
+                val cashEvents = ledger.eventsInRange(start, end)
                 val exp = activeExpenses.filter { it.expenseDateAt in start..end }
-                val gross = list.sumOf { it.totalProfitUsd }
+                val gross = cashEvents.sumOf { it.realizedProfitUsd }
                 val expSum = exp.sumOf { it.amountUsd }
                 totalUsd = if (metricKey == KpiMetricKey.GROSS_PROFIT) gross else gross - expSum
                 formulaNote = if (metricKey == KpiMetricKey.GROSS_PROFIT) {
-                    "مجمل الربح = صافي المبيعات - تكلفة البضاعة المباعة (COGS التاريخية المحفوظة في الفواتير)."
+                    "الربح النقدي المحقق = ربح المبالغ المحصّلة فعلياً فقط (نقدي + تحصيل الديون بنسبة السداد من التكلفة والربح دون احتساب الديون غير المحصلة)."
                 } else {
-                    "صافي الربح الحقيقي = مجمل الربح - المصاريف التشغيلية والخسائر (لا يشمل المسحوبات الشخصية)."
+                    "صافي الربح النقدي الحقيقي = الربح النقدي المحقق - المصاريف التشغيلية والخسائر (لا يشمل المسحوبات الشخصية ولا الديون غير المحصلة)."
                 }
-                rows = list.map { inv ->
+                rows = cashEvents.sortedByDescending { it.timestamp }.map { ev ->
+                    val title = when {
+                        ev.invoiceNumber != null && ev.isDebtCollection ->
+                            "ربح تحصيل دين فاتورة #${ev.invoiceNumber} — ${ev.partyName}"
+                        ev.invoiceNumber != null ->
+                            "ربح مبيع نقدي فاتورة #${ev.invoiceNumber} — ${ev.partyName}"
+                        else ->
+                            "تحصيل دين سابق غير مرتبط بفاتورة — ${ev.partyName}"
+                    }
+                    val badge = if (ev.isDebtCollection) {
+                        if (ev.invoiceId != null) "تحصيل دين" else "دين سابق"
+                    } else "مبيع نقدي"
                     KpiDrillDownRow(
-                        id = inv.id,
-                        title = "ربح فاتورة #${inv.invoiceNumber} — ${inv.customerName}",
-                        subtitle = "بيع: ${NumberFormatter.formatCurrency(inv.totalUsd, CurrencyCode.USD)} | تكلفة: ${NumberFormatter.formatCurrency(inv.totalCostUsd, CurrencyCode.USD)}",
-                        amountUsd = inv.totalProfitUsd,
-                        amountSyp = inv.totalProfitUsd * rate,
-                        dateLabel = NumberFormatter.formatDateTime(inv.createdAt),
-                        badge = "ربح مبيع",
-                        targetType = "SALE_INVOICE",
-                        targetId = inv.id
+                        id = ev.id,
+                        title = title,
+                        subtitle = "المحصّل: ${NumberFormatter.formatCurrency(ev.cashCollectedUsd, CurrencyCode.USD)} | تكلفة محققة: ${NumberFormatter.formatCurrency(ev.realizedCostUsd, CurrencyCode.USD)}",
+                        amountUsd = ev.realizedProfitUsd,
+                        amountSyp = ev.realizedProfitSyp,
+                        dateLabel = NumberFormatter.formatDateTime(ev.timestamp),
+                        badge = badge,
+                        targetType = if (ev.invoiceId != null) "SALE_INVOICE" else "PAYMENT",
+                        targetId = ev.invoiceId ?: ev.id
                     )
                 } + if (metricKey == KpiMetricKey.NET_PROFIT) {
                     exp.map { e ->

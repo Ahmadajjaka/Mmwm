@@ -15,6 +15,8 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.toColorInt
+import androidx.core.graphics.withTranslation
 import com.example.R
 import com.example.core.printing.MamoInvoiceArtRenderer
 import com.example.data.local.entity.MonthlyReportArchiveEntity
@@ -81,7 +83,7 @@ class ComprehensiveReportExporter @Inject constructor(
         val range = "${df.format(Date(archive.periodStartMillis))} — ${df.format(Date(archive.periodEndMillis))}"
         drawOfficialHeader(canvas, 595f, 842f, prefs, archive.title, range, 1)
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 11f; color = Color.parseColor("#0F172A")
+            typeface = cairoTypeface; textSize = 11f; color = "#0F172A".toColorInt()
         }
         drawRtlText(
             canvas,
@@ -122,10 +124,10 @@ class ComprehensiveReportExporter @Inject constructor(
         val logicalH = 842f
         val d = prefs.digitStyle
 
-        val navyColor = Color.parseColor("#1A334D")
-        val goldColor = Color.parseColor("#C89B4B")
-        val rowEvenColor = Color.parseColor("#F5F7FA")
-        val rowOddColor = Color.parseColor("#FFFFFF")
+        val navyColor = "#1A334D".toColorInt()
+        val goldColor = "#C89B4B".toColorInt()
+        val rowEvenColor = "#F5F7FA".toColorInt()
+        val rowOddColor = "#FFFFFF".toColorInt()
 
         val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface; textSize = 12f; color = navyColor; isFakeBoldText = true
@@ -134,17 +136,17 @@ class ComprehensiveReportExporter @Inject constructor(
             typeface = cairoTypeface; textSize = 9.2f; color = Color.WHITE; isFakeBoldText = true
         }
         val cellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 8.8f; color = Color.parseColor("#0F172A")
+            typeface = cairoTypeface; textSize = 8.8f; color = "#0F172A".toColorInt()
         }
         val cellBoldPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface; textSize = 8.8f; color = navyColor; isFakeBoldText = true
         }
         val subNotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 8.5f; color = Color.parseColor("#475569")
+            typeface = cairoTypeface; textSize = 8.5f; color = "#475569".toColorInt()
         }
         val navyFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navyColor; style = Paint.Style.FILL }
         val goldStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = goldColor; style = Paint.Style.STROKE; strokeWidth = 1.2f }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#CBD5E1"); style = Paint.Style.STROKE; strokeWidth = 0.7f }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = "#CBD5E1".toColorInt(); style = Paint.Style.STROKE; strokeWidth = 0.7f }
         val rowBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
         var pageNum = 1
@@ -216,23 +218,27 @@ class ComprehensiveReportExporter @Inject constructor(
         }
         drawTwoColTable("المؤشر المالي" to "القيمة بالدولار وما يعادلها بالليرة", kpiRows)
 
-        // Section 2: True Profit P&L
+        // Section 2: True Cash-Basis Profit P&L
         if (showProfits && showCosts) {
-            drawSectionTitle("2. قائمة الدخل والأرباح الحقيقية (تكلفة WAC)")
+            drawSectionTitle("2. قائمة الدخل والأرباح النقدية الحقيقية (الربح المحقق عند التحصيل)")
             val pb = report.profitBreakdown
             val plRows = listOf(
                 "إجمالي المبيعات قبل الخصم" to NumberFormatter.formatDualCurrency(pb.grossSalesUsd, report.exchangeRateUsed, d),
-                "الخصومات الممنوحة" to NumberFormatter.formatCurrency(pb.discountsUsd, CurrencyCode.USD, d),
-                "مرتجعات المبيعات" to NumberFormatter.formatCurrency(pb.salesReturnsUsd, CurrencyCode.USD, d),
-                "صافي المبيعات" to NumberFormatter.formatDualCurrency(pb.netSalesUsd, report.exchangeRateUsed, d),
-                "تكلفة البضاعة المباعة (المتوسط المرجح WAC)" to NumberFormatter.formatDualCurrency(pb.movingWacCogsUsd, report.exchangeRateUsed, d),
-                "مجمل الربح التشغيلي (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedGrossProfitUsd, report.exchangeRateUsed, d),
-                "المصاريف التشغيلية الفعلية" to NumberFormatter.formatCurrency(pb.operatingExpensesUsd, CurrencyCode.USD, d),
-                "التالف والخسائر" to NumberFormatter.formatCurrency(pb.operatingLossesUsd, CurrencyCode.USD, d),
-                "صافي الربح الحقيقي المحقق (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedNetProfitUsd, report.exchangeRateUsed, d),
+                "الخصومات ومرتجعات المبيعات" to NumberFormatter.formatCurrency(pb.discountsUsd + pb.salesReturnsUsd, CurrencyCode.USD, d),
+                "إجمالي المبيعات (الصافي)" to NumberFormatter.formatDualCurrency(pb.netSalesUsd, report.exchangeRateUsed, d),
+                "المبيعات النقدية" to NumberFormatter.formatDualCurrency(pb.cashSalesUsd, report.exchangeRateUsed, d),
+                "المبيعات الآجلة (الديون)" to NumberFormatter.formatDualCurrency(pb.creditSalesUsd, report.exchangeRateUsed, d),
+                "تحصيل ديون العملاء في الفترة" to NumberFormatter.formatDualCurrency(pb.debtCollectionsUsd, report.exchangeRateUsed, d),
+                "إجمالي المبالغ المحصلة فعلياً" to NumberFormatter.formatDualCurrency(pb.totalCollectedCashUsd, report.exchangeRateUsed, d),
+                "إجمالي ديون العملاء المفتوحة" to NumberFormatter.formatDualCurrency(pb.customerReceivablesUsd, report.exchangeRateUsed, d),
+                "الربح المتوقع من المبيعات غير المحصلة" to NumberFormatter.formatDualCurrency(pb.expectedProfitFromUncollectedUsd, report.exchangeRateUsed, d),
+                "تكلفة البضاعة المحققة فعلياً (COGS)" to NumberFormatter.formatDualCurrency(pb.movingWacCogsUsd, report.exchangeRateUsed, d),
+                "الربح النقدي المحقق فعلياً (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedGrossProfitUsd, report.exchangeRateUsed, d),
+                "المصاريف التشغيلية والتالف والخسائر" to NumberFormatter.formatCurrency(pb.operatingExpensesUsd + pb.operatingLossesUsd, CurrencyCode.USD, d),
+                "صافي الربح النقدي بعد المصاريف (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedNetProfitUsd, report.exchangeRateUsed, d),
                 "الربح الكامن غير المحقق بالمخزون" to NumberFormatter.formatDualCurrency(pb.unrealizedInventoryPotentialProfitUsd, report.exchangeRateUsed, d)
             )
-            drawTwoColTable("بند قائمة الدخل" to "المبلغ", plRows)
+            drawTwoColTable("بند قائمة الدخل النقدية" to "المبلغ", plRows)
         }
 
         // Section 3: Where did the money go (9 categories)
@@ -325,12 +331,12 @@ class ComprehensiveReportExporter @Inject constructor(
         metaLine: String,
         pageNum: Int
     ): Float {
-        val navyColor = Color.parseColor("#1A334D")
-        val goldColor = Color.parseColor("#C89B4B")
-        canvas.drawColor(Color.parseColor("#FAFBFD"))
+        val navyColor = "#1A334D".toColorInt()
+        val goldColor = "#C89B4B".toColorInt()
+        canvas.drawColor("#FAFBFD".toColorInt())
 
         val watermarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#F1F5F9")
+            color = "#F1F5F9".toColorInt()
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
@@ -388,7 +394,7 @@ class ComprehensiveReportExporter @Inject constructor(
         val afterBanner = drawRtlText(canvas, bannerTitle, bannerPaint, 290, 152f, 132f, Layout.Alignment.ALIGN_CENTER)
 
         val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 9.2f; color = Color.parseColor("#334155")
+            typeface = cairoTypeface; textSize = 9.2f; color = "#334155".toColorInt()
         }
         return drawRtlText(canvas, "$metaLine  |  صفحة $pageNum", metaPaint, 535, 30f, afterBanner + 4f, Layout.Alignment.ALIGN_CENTER) + 10f
     }
@@ -401,9 +407,9 @@ class ComprehensiveReportExporter @Inject constructor(
         periodTitle: String,
         pageNum: Int
     ): Float {
-        val navyColor = Color.parseColor("#1A334D")
-        val goldColor = Color.parseColor("#C89B4B")
-        canvas.drawColor(Color.parseColor("#FAFBFD"))
+        val navyColor = "#1A334D".toColorInt()
+        val goldColor = "#C89B4B".toColorInt()
+        canvas.drawColor("#FAFBFD".toColorInt())
         val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navyColor }
         canvas.drawRect(0f, 0f, logicalW, 38f, bar)
         val goldLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = goldColor; strokeWidth = 2f }
@@ -431,8 +437,8 @@ class ComprehensiveReportExporter @Inject constructor(
         pageNum: Int,
         drawStamp: Boolean = true
     ) {
-        val navyColor = Color.parseColor("#1A334D")
-        val goldColor = Color.parseColor("#C89B4B")
+        val navyColor = "#1A334D".toColorInt()
+        val goldColor = "#C89B4B".toColorInt()
         if (drawStamp) {
             MamoInvoiceArtRenderer.drawCurvedOfficialBlueStamp(
                 canvas = canvas,
@@ -490,6 +496,7 @@ class ComprehensiveReportExporter @Inject constructor(
         showProfits: Boolean,
         showCosts: Boolean
     ) {
+        val pb = report.profitBreakdown
         val sheet1Rows = buildList {
             report.kpis.forEach { kpi ->
                 val hiddenProfit = (kpi.keyName == "GROSS_PROFIT" || kpi.keyName == "NET_PROFIT") && !showProfits
@@ -502,6 +509,23 @@ class ComprehensiveReportExporter @Inject constructor(
                         kpi.subtitle
                     )
                 )
+            }
+            fun addSummaryRow(title: String, usd: Double, note: String = "") {
+                add(
+                    listOf(
+                        title,
+                        String.format(Locale.US, "%.2f", usd),
+                        String.format(Locale.US, "%.0f", CurrencyConverter.fromUsd(usd, CurrencyCode.SYP, report.exchangeRateUsed)),
+                        note
+                    )
+                )
+            }
+            addSummaryRow("المبيعات النقدية", pb.cashSalesUsd, "تحصيل فوري")
+            addSummaryRow("المبيعات الآجلة (الديون)", pb.creditSalesUsd, "ذمم غير محصلة عند البيع")
+            addSummaryRow("تحصيل ديون العملاء في الفترة", pb.debtCollectionsUsd, "سداد ديون سابقة")
+            addSummaryRow("إجمالي المبالغ المحصلة فعلياً", pb.totalCollectedCashUsd, "نقدي + تحصيل ديون")
+            if (showProfits) {
+                addSummaryRow("الربح المتوقع من المبيعات غير المحصلة", pb.expectedProfitFromUncollectedUsd, "مؤجل لحين السداد")
             }
         }
 
@@ -816,10 +840,9 @@ class ComprehensiveReportExporter @Inject constructor(
             .setLineSpacing(2f, 1.0f)
             .setIncludePad(false)
             .build()
-        canvas.save()
-        canvas.translate(x, y)
-        layout.draw(canvas)
-        canvas.restore()
+        canvas.withTranslation(x, y) {
+            layout.draw(this)
+        }
         return y + layout.height
     }
 }

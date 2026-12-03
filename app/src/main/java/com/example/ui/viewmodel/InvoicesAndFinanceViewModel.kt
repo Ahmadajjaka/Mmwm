@@ -343,12 +343,32 @@ class InvoicesAndFinanceViewModel @Inject constructor(
             val user = authRepository.activeSession.value?.user ?: return@launch
             val today = NumberFormatter.todayDateKey()
             val todayCashSalesUsd = uiState.value.salesInvoices
-                .filter { !it.isCancelled && NumberFormatter.todayDateKey(it.createdAt) == today }
+                .filter { !it.isCancelled && !it.isDeleted && NumberFormatter.todayDateKey(it.createdAt) == today }
                 .sumOf { it.paidUsd }
-            val todayExpensesUsd = uiState.value.expenses
-                .filter { NumberFormatter.todayDateKey(it.expenseDateAt) == today && !it.isOperatingLoss }
+            val todayDebtCollectionsUsd = uiState.value.payments
+                .filter {
+                    !it.isDeleted &&
+                        it.direction == "IN" &&
+                        !it.note.orEmpty().startsWith("دفعة فاتورة مبيع") &&
+                        NumberFormatter.todayDateKey(it.createdAt) == today
+                }
                 .sumOf { it.amountUsd }
-            val expectedUsd = (todayCashSalesUsd - todayExpensesUsd).coerceAtLeast(0.0)
+            val todayCashPurchasesUsd = uiState.value.purchaseInvoices
+                .filter { !it.isCancelled && !it.isDeleted && NumberFormatter.todayDateKey(it.createdAt) == today }
+                .sumOf { it.paidUsd }
+            val todaySupplierPaymentsUsd = uiState.value.payments
+                .filter { !it.isDeleted && it.direction == "OUT" && NumberFormatter.todayDateKey(it.createdAt) == today }
+                .sumOf { it.amountUsd }
+            val todayExpensesUsd = uiState.value.expenses
+                .filter { !it.isDeleted && NumberFormatter.todayDateKey(it.expenseDateAt) == today }
+                .sumOf { it.amountUsd }
+            val todayWithdrawalsUsd = uiState.value.withdrawals
+                .filter { !it.isDeleted && NumberFormatter.todayDateKey(it.withdrawalDateAt) == today }
+                .sumOf { it.amountUsd }
+            val expectedUsd = (
+                todayCashSalesUsd + todayDebtCollectionsUsd -
+                    todayCashPurchasesUsd - todaySupplierPaymentsUsd - todayExpensesUsd - todayWithdrawalsUsd
+                )
 
             transactionRepository.closeDailyCash(expectedUsd, actualUsd, 0.0, actualSyp, note, user.id, user.name)
                 .onSuccess { _statusMessage.value = "تم إغلاق الصندوق اليومي وحفظ المطابقة ✓" }

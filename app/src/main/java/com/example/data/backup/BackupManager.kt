@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.documentfile.provider.DocumentFile
@@ -116,7 +117,7 @@ class BackupManager @Inject constructor(
 
     fun hasValidSafPermission(uriString: String): Boolean {
         if (uriString.isBlank()) return false
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        val uri = runCatching { uriString.toUri() }.getOrNull() ?: return false
         val persisted = runCatching {
             context.contentResolver.persistedUriPermissions.any { perm ->
                 perm.uri == uri && perm.isReadPermission && perm.isWritePermission
@@ -149,7 +150,7 @@ class BackupManager @Inject constructor(
                     message = "لم يتم تحديد مجلد تخزين خارجي (SAF) بعد."
                 )
             }
-            Uri.parse(saved)
+            saved.toUri()
         }
         val folderName = extractSafFolderName(targetUri)
         val treeDoc = runCatching { DocumentFile.fromTreeUri(context, targetUri) }.getOrNull()
@@ -226,7 +227,7 @@ class BackupManager @Inject constructor(
                     val prefs = preferencesRepository.preferences.first()
                     if (prefs.safBackupTreeUri.isNotBlank()) {
                         runCatching {
-                            val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(prefs.safBackupTreeUri))
+                            val treeDoc = DocumentFile.fromTreeUri(context, prefs.safBackupTreeUri.toUri())
                             treeDoc?.createFile("application/octet-stream", safetyFile.name)?.let { doc ->
                                 context.contentResolver.openOutputStream(doc.uri)?.use { out ->
                                     safetyFile.inputStream().use { inp -> inp.copyTo(out) }
@@ -504,7 +505,7 @@ class BackupManager @Inject constructor(
                 var savedLocation = outFile.absolutePath
 
                 if (prefs.safBackupTreeUri.isNotBlank()) {
-                    val treeUri = Uri.parse(prefs.safBackupTreeUri)
+                    val treeUri = prefs.safBackupTreeUri.toUri()
                     val treeDoc = DocumentFile.fromTreeUri(context, treeUri)
                         ?: error("تعذر الوصول إلى مجلد التخزين المحدد (SAF). النسخة المحلية محفوظة في ذاكرة التطبيق.")
                     val docFile = treeDoc.createFile("application/octet-stream", fileName)
@@ -592,7 +593,7 @@ class BackupManager @Inject constructor(
 
         if (prefs.safBackupTreeUri.isNotBlank()) {
             runCatching {
-                val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(prefs.safBackupTreeUri))
+                val treeDoc = DocumentFile.fromTreeUri(context, prefs.safBackupTreeUri.toUri())
                 treeDoc?.listFiles()
                     ?.filter { it.isFile && it.name.orEmpty().endsWith(".db") }
                     ?.forEach { doc ->
@@ -630,7 +631,7 @@ class BackupManager @Inject constructor(
     suspend fun deleteLocalBackupEntry(entry: LocalBackupEntry): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (entry.isSaf) {
-                val doc = DocumentFile.fromSingleUri(context, Uri.parse(entry.uriStringOrPath))
+                val doc = DocumentFile.fromSingleUri(context, entry.uriStringOrPath.toUri())
                 require(doc != null && doc.delete()) { "تعذر حذف النسخة من مجلد SAF" }
                 // Also remove matching internal copy if present
                 val internalCopy = File(backupDirectory(), entry.name)
@@ -656,7 +657,7 @@ class BackupManager @Inject constructor(
         return if (entry.isSaf) {
             Intent(Intent.ACTION_SEND).apply {
                 type = "application/octet-stream"
-                putExtra(Intent.EXTRA_STREAM, Uri.parse(entry.uriStringOrPath))
+                putExtra(Intent.EXTRA_STREAM, entry.uriStringOrPath.toUri())
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         } else {
@@ -899,7 +900,7 @@ class BackupManager @Inject constructor(
                 val prefs = preferencesRepository.preferences.first()
                 if (prefs.safBackupTreeUri.isNotBlank()) {
                     runCatching {
-                        val treeDoc = DocumentFile.fromTreeUri(context, Uri.parse(prefs.safBackupTreeUri))
+                        val treeDoc = DocumentFile.fromTreeUri(context, prefs.safBackupTreeUri.toUri())
                         treeDoc?.createFile("application/octet-stream", safetyFile.name)?.let { doc ->
                             context.contentResolver.openOutputStream(doc.uri)?.use { out ->
                                 safetyFile.inputStream().use { inp -> inp.copyTo(out) }

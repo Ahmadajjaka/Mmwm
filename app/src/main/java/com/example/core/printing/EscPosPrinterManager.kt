@@ -22,6 +22,8 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
 import com.example.R
 import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.local.entity.SalesInvoiceItemEntity
@@ -115,15 +117,14 @@ class EscPosPrinterManager @Inject constructor(
             .build()
 
         val totalHeight = titleLayout.height + bodyLayout.height + 40
-        val bmp = Bitmap.createBitmap(width, totalHeight, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(width, totalHeight)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
-        canvas.save()
-        canvas.translate(pad.toFloat(), 12f)
-        titleLayout.draw(canvas)
-        canvas.translate(0f, titleLayout.height.toFloat() + 6f)
-        bodyLayout.draw(canvas)
-        canvas.restore()
+        canvas.withTranslation(pad.toFloat(), 12f) {
+            titleLayout.draw(this)
+            translate(0f, titleLayout.height.toFloat() + 6f)
+            bodyLayout.draw(this)
+        }
         return bmp
     }
 
@@ -194,7 +195,7 @@ class EscPosPrinterManager @Inject constructor(
         val layout = StaticLayout.Builder.obtain(msg, 0, msg.length, paint, width - 24)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .build()
-        val bmp = Bitmap.createBitmap(width, layout.height + 32, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(width, layout.height + 32)
         Canvas(bmp).apply {
             drawColor(Color.WHITE)
             translate(12f, 12f)

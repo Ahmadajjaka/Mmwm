@@ -122,7 +122,7 @@ fun WeeklyMonthlyProfitCalculatorCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "بالدولار وبالليرة السورية حسب سعر صرف كل يوم دون خلط",
+                        text = "الربح النقدي المحقق فعلياً بالدولار والليرة (دون الديون غير المحصلة)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -190,10 +190,11 @@ fun WeeklyMonthlyProfitCalculatorCard(
                 }
                 PeriodMiniSnapshotBox(
                     title = "الفترة المخصصة (${selectedSummary.dateRangeLabel}) • ${NumberFormatter.formatNumber(selectedSummary.totalSoldQuantity, 0, digits)} قطعة",
-                    costLine = "المبيعات: ${NumberFormatter.formatDualCurrencyExact(selectedSummary.totalSalesUsd, selectedSummary.totalSalesSyp, digits)} | التكلفة: ${NumberFormatter.formatDualCurrencyExact(selectedSummary.totalCostUsd, selectedSummary.totalCostSyp, digits)}",
+                    costLine = "المبيعات: ${NumberFormatter.formatDualCurrencyExact(selectedSummary.totalSalesUsd, selectedSummary.totalSalesSyp, digits)} | محصّل: ${NumberFormatter.formatCurrency(selectedSummary.collectedFromCustomersUsd, CurrencyCode.USD, digits)}",
                     profitUsd = selectedSummary.netProfitUsd,
                     profitSyp = selectedSummary.netProfitSyp,
                     digits = digits,
+                    extraLine = "متوقع من الديون: ${NumberFormatter.formatCurrency(selectedSummary.expectedProfitFromCreditUsd, CurrencyCode.USD, digits)}",
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenCustomReport() }
@@ -206,19 +207,25 @@ fun WeeklyMonthlyProfitCalculatorCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PeriodMiniSnapshotBox(
-                    title = "صافي الأسبوع (${NumberFormatter.formatNumber(weeklySummary.totalSoldQuantity, 0, digits)} قطعة)",
-                    costLine = "التكلفة: ${NumberFormatter.formatDualCurrencyExact(weeklySummary.totalCostUsd, weeklySummary.totalCostSyp, digits)}",
+                    title = "صافي نقدي الأسبوع (${NumberFormatter.formatNumber(weeklySummary.totalSoldQuantity, 0, digits)} قطعة)",
+                    costLine = "محصّل: ${NumberFormatter.formatCurrency(weeklySummary.collectedFromCustomersUsd, CurrencyCode.USD, digits)} | تكلفة: ${NumberFormatter.formatCurrency(weeklySummary.totalCostUsd, CurrencyCode.USD, digits)}",
                     profitUsd = weeklySummary.netProfitUsd,
                     profitSyp = weeklySummary.netProfitSyp,
                     digits = digits,
+                    extraLine = if (weeklySummary.expectedProfitFromCreditUsd > 0.005) {
+                        "متوقع آجل: ${NumberFormatter.formatCurrency(weeklySummary.expectedProfitFromCreditUsd, CurrencyCode.USD, digits)}"
+                    } else null,
                     modifier = Modifier.weight(1f)
                 )
                 PeriodMiniSnapshotBox(
-                    title = "صافي الشهر (${NumberFormatter.formatNumber(monthlySummary.totalSoldQuantity, 0, digits)} قطعة)",
-                    costLine = "التكلفة: ${NumberFormatter.formatDualCurrencyExact(monthlySummary.totalCostUsd, monthlySummary.totalCostSyp, digits)}",
+                    title = "صافي نقدي الشهر (${NumberFormatter.formatNumber(monthlySummary.totalSoldQuantity, 0, digits)} قطعة)",
+                    costLine = "محصّل: ${NumberFormatter.formatCurrency(monthlySummary.collectedFromCustomersUsd, CurrencyCode.USD, digits)} | تكلفة: ${NumberFormatter.formatCurrency(monthlySummary.totalCostUsd, CurrencyCode.USD, digits)}",
                     profitUsd = monthlySummary.netProfitUsd,
                     profitSyp = monthlySummary.netProfitSyp,
                     digits = digits,
+                    extraLine = if (monthlySummary.expectedProfitFromCreditUsd > 0.005) {
+                        "متوقع آجل: ${NumberFormatter.formatCurrency(monthlySummary.expectedProfitFromCreditUsd, CurrencyCode.USD, digits)}"
+                    } else null,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -312,7 +319,8 @@ private fun PeriodMiniSnapshotBox(
     profitUsd: Double,
     profitSyp: Double,
     digits: DigitStyle,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    extraLine: String? = null
 ) {
     val ext = LocalMamoColors.current
     val isPositive = profitUsd >= 0.0
@@ -349,6 +357,16 @@ private fun PeriodMiniSnapshotBox(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (!extraLine.isNullOrBlank()) {
+                Text(
+                    text = extraLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ext.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -431,7 +449,7 @@ fun PeriodProfitReportDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "صافي الربح النهائي (بالدولار وبالسوري)",
+                            text = "صافي الربح النقدي الحقيقي (بعد المصاريف)",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -455,20 +473,58 @@ fun PeriodProfitReportDialog(
                     value = "${NumberFormatter.formatNumber(summary.invoiceCount.toDouble(), 0, digits)} فاتورة • ${NumberFormatter.formatNumber(summary.totalSoldQuantity, 1, digits)} قطعة"
                 )
                 PeriodSummaryLine(
-                    label = "سعر تكلفة البضاعة المباعة",
-                    value = NumberFormatter.formatDualCurrencyExact(summary.totalCostUsd, summary.totalCostSyp, digits),
-                    valueColor = ext.warning
-                )
-                PeriodSummaryLine(
-                    label = "إجمالي المبيعات",
+                    label = "إجمالي المبيعات (الصافي)",
                     value = NumberFormatter.formatDualCurrencyExact(summary.totalSalesUsd, summary.totalSalesSyp, digits),
                     valueColor = MaterialTheme.colorScheme.primary
                 )
                 PeriodSummaryLine(
-                    label = "إجمالي الربح (قبل المصاريف)",
+                    label = "المبيعات النقدية",
+                    value = NumberFormatter.formatCurrency(summary.cashSalesUsd, CurrencyCode.USD, digits),
+                    valueColor = ext.profit
+                )
+                PeriodSummaryLine(
+                    label = "المبيعات الآجلة (الديون)",
+                    value = NumberFormatter.formatCurrency(summary.creditSalesUsd, CurrencyCode.USD, digits),
+                    valueColor = ext.warning
+                )
+                PeriodSummaryLine(
+                    label = "إجمالي ديون العملاء المفتوحة",
+                    value = NumberFormatter.formatCurrency(summary.totalReceivablesUsd, CurrencyCode.USD, digits),
+                    valueColor = ext.warning
+                )
+                PeriodSummaryLine(
+                    label = "تحصيل ديون العملاء في الفترة",
+                    value = NumberFormatter.formatCurrency(summary.debtCollectionsUsd, CurrencyCode.USD, digits),
+                    valueColor = ext.profit
+                )
+                PeriodSummaryLine(
+                    label = "إجمالي المبالغ المحصلة فعلياً",
+                    value = NumberFormatter.formatCurrency(summary.collectedFromCustomersUsd, CurrencyCode.USD, digits),
+                    valueColor = MaterialTheme.colorScheme.primary
+                )
+                PeriodSummaryLine(
+                    label = "الربح المتوقع من المبيعات غير المحصلة",
+                    value = NumberFormatter.formatDualCurrencyExact(summary.expectedProfitFromCreditUsd, summary.expectedProfitFromCreditSyp, digits),
+                    valueColor = ext.warning
+                )
+                HorizontalDivider()
+                PeriodSummaryLine(
+                    label = "تكلفة البضاعة المحققة (COGS)",
+                    value = NumberFormatter.formatDualCurrencyExact(summary.totalCostUsd, summary.totalCostSyp, digits),
+                    valueColor = ext.warning
+                )
+                PeriodSummaryLine(
+                    label = "الربح النقدي المحقق فعلياً (قبل المصاريف)",
                     value = NumberFormatter.formatDualCurrencyExact(summary.grossProfitUsd, summary.grossProfitSyp, digits),
                     valueColor = ext.profit
                 )
+                if (summary.realizedProfitFromDebtCollectionsUsd > 0.005) {
+                    PeriodSummaryLine(
+                        label = "منه ربح تحقق عند تحصيل الديون",
+                        value = NumberFormatter.formatCurrency(summary.realizedProfitFromDebtCollectionsUsd, CurrencyCode.USD, digits),
+                        valueColor = ext.profit
+                    )
+                }
                 PeriodSummaryLine(
                     label = "المصاريف التشغيلية والخسائر",
                     value = NumberFormatter.formatDualCurrencyExact(
@@ -479,14 +535,19 @@ fun PeriodProfitReportDialog(
                     valueColor = ext.loss
                 )
                 PeriodSummaryLine(
-                    label = "نسبة هامش الربح",
+                    label = "صافي الربح النقدي بعد المصاريف",
+                    value = NumberFormatter.formatDualCurrencyExact(summary.netProfitUsd, summary.netProfitSyp, digits),
+                    valueColor = if (summary.netProfitUsd >= 0) ext.profit else ext.loss
+                )
+                PeriodSummaryLine(
+                    label = "نسبة هامش الربح المحقق",
                     value = NumberFormatter.formatPercent(summary.marginPercent, digits)
                 )
 
                 if (summary.sellerBreakdown.isNotEmpty()) {
                     HorizontalDivider()
                     Text(
-                        text = "أرباح كل بائع في هذه الفترة",
+                        text = "أرباح كل بائع المحققة في هذه الفترة",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
@@ -511,7 +572,7 @@ fun PeriodProfitReportDialog(
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                     Text(
-                                        NumberFormatter.formatCurrency(seller.totalProfitUsd, CurrencyCode.USD, digits),
+                                        "محقق: ${NumberFormatter.formatCurrency(seller.totalProfitUsd, CurrencyCode.USD, digits)}",
                                         fontWeight = FontWeight.Bold,
                                         color = ext.profit
                                     )
@@ -521,7 +582,7 @@ fun PeriodProfitReportDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        "كمية: ${NumberFormatter.formatNumber(seller.soldQuantity, 1, digits)} • تكلفة: ${NumberFormatter.formatCurrency(seller.totalCostUsd, CurrencyCode.USD, digits)}",
+                                        "كمية: ${NumberFormatter.formatNumber(seller.soldQuantity, 1, digits)} • محصّل: ${NumberFormatter.formatCurrency(seller.cashCollectedUsd, CurrencyCode.USD, digits)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -530,6 +591,13 @@ fun PeriodProfitReportDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ext.profit,
                                         fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (seller.creditSalesUsd > 0.005 || seller.expectedProfitUsd > 0.005) {
+                                    Text(
+                                        "آجل: ${NumberFormatter.formatCurrency(seller.creditSalesUsd, CurrencyCode.USD, digits)} • ربح متوقع: ${NumberFormatter.formatCurrency(seller.expectedProfitUsd, CurrencyCode.USD, digits)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.warning
                                     )
                                 }
                             }
@@ -568,16 +636,23 @@ fun PeriodProfitReportDialog(
                                     )
                                 }
                                 Text(
-                                    "كمية: ${NumberFormatter.formatNumber(day.soldQuantity, 1, digits)} • التكلفة: ${NumberFormatter.formatDualCurrencyExact(day.costUsd, day.costSyp, digits)}",
+                                    "مبيعات: ${NumberFormatter.formatCurrency(day.salesUsd, CurrencyCode.USD, digits)} • محصّل: ${NumberFormatter.formatCurrency(day.cashCollectedUsd, CurrencyCode.USD, digits)} • آجل: ${NumberFormatter.formatCurrency(day.creditSalesUsd, CurrencyCode.USD, digits)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    "الربح: ${NumberFormatter.formatDualCurrencyExact(day.profitUsd, day.profitSyp, digits)}",
+                                    "الربح النقدي المحقق: ${NumberFormatter.formatDualCurrencyExact(day.profitUsd, day.profitSyp, digits)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (day.profitUsd >= 0) ext.profit else ext.loss
                                 )
+                                if (day.expectedProfitUsd > 0.005) {
+                                    Text(
+                                        "الربح المتوقع من غير المحصل: ${NumberFormatter.formatCurrency(day.expectedProfitUsd, CurrencyCode.USD, digits)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.warning
+                                    )
+                                }
                             }
                         }
                     }

@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.PendingIntent
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.export.CsvExcelHandler
@@ -14,11 +15,14 @@ import com.example.data.backup.SqliteHealthChecker
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.BackupLogEntity
 import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.DebtEntity
 import com.example.data.local.entity.ExchangeRateEntity
 import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.OwnerWithdrawalEntity
+import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.ProductPriceEntity
+import com.example.data.local.entity.ReturnEntity
 import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.local.entity.SalesInvoiceItemEntity
 import com.example.data.preferences.AppPreferences
@@ -27,6 +31,7 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.InventoryRepository
 import com.example.data.repository.TransactionRepository
 import com.example.domain.engine.AccountingAnalyticsCalculator
+import com.example.domain.engine.CashBasisProfitEngine
 import com.example.domain.engine.CurrencyConverter
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.engine.ProfitEngine
@@ -79,6 +84,11 @@ data class DashboardUiState(
     val todayProfitSyp: Double = 0.0,
     val todayProfitPercent: Double = 0.0,
     val todayProfitDeltaVsYesterday: Double = 0.0,
+    val todayCashSalesUsd: Double = 0.0,
+    val todayCreditSalesUsd: Double = 0.0,
+    val todayDebtCollectionsUsd: Double = 0.0,
+    val todayCollectedCashUsd: Double = 0.0,
+    val todayExpectedProfitUsd: Double = 0.0,
     val monthSalesUsd: Double = 0.0,
     val monthSalesSyp: Double = 0.0,
     val monthGrossProfitUsd: Double = 0.0,
@@ -92,6 +102,12 @@ data class DashboardUiState(
     val monthProfitPercent: Double = 0.0,
     val monthProfitDeltaVsLastMonth: Double = 0.0,
     val monthWithdrawalsUsd: Double = 0.0,
+    val monthCashSalesUsd: Double = 0.0,
+    val monthCreditSalesUsd: Double = 0.0,
+    val monthDebtCollectionsUsd: Double = 0.0,
+    val monthCollectedCashUsd: Double = 0.0,
+    val monthExpectedProfitUsd: Double = 0.0,
+    val totalExpectedCreditProfitUsd: Double = 0.0,
     val selectedProfitPreset: DashboardProfitPeriodPreset = DashboardProfitPeriodPreset.SEVEN_DAYS,
     val customProfitStartKey: String = "",
     val customProfitEndKey: String = "",
@@ -170,6 +186,12 @@ private data class BackupUiStreams(
     val driveAuthorized: Boolean,
     val driveBackups: List<CloudBackupItem>,
     val driveError: String?
+)
+
+private data class CashLedgerStreams(
+    val payments: List<PaymentEntity>,
+    val returns: List<ReturnEntity>,
+    val debts: List<DebtEntity>
 )
 
 private data class ProfitSelection(
@@ -283,19 +305,29 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    private val cashLedgerFlow = combine(
+        transactionRepository.payments,
+        transactionRepository.returns,
+        transactionRepository.debts
+    ) { payments, returns, debts ->
+        CashLedgerStreams(payments, returns, debts)
+    }
+
     val uiState: StateFlow<DashboardUiState> = combine(
         baseFlow,
         financeFlow,
         partyAndSelectionFlow,
-        backupStreamsFlow
-    ) { base, fin, partySel, backup ->
+        backupStreamsFlow,
+        cashLedgerFlow
+    ) { base, fin, partySel, backup, cashLedger ->
         computeDashboardState(
             base = base,
             fin = fin,
             receivablesUsd = partySel.first,
             payablesUsd = partySel.second,
             profitSelection = partySel.third,
-            backup = backup
+            backup = backup,
+            cashLedger = cashLedger
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
 
@@ -510,7 +542,7 @@ class DashboardViewModel @Inject constructor(
 
     fun inspectBackupEntry(entry: LocalBackupEntry) {
         if (entry.isSaf) {
-            inspectSafBackupUri(Uri.parse(entry.uriStringOrPath))
+            inspectSafBackupUri(entry.uriStringOrPath.toUri())
         } else {
             inspectBackupFile(File(entry.uriStringOrPath))
         }
@@ -522,7 +554,7 @@ class DashboardViewModel @Inject constructor(
 
     fun confirmRestoreInspectedBackup(inspection: BackupFileInspection) {
         if (inspection.uriOrPath.startsWith("content://")) {
-            restoreFromSafUri(Uri.parse(inspection.uriOrPath))
+            restoreFromSafUri(inspection.uriOrPath.toUri())
         } else {
             restoreLocalBackup(File(inspection.uriOrPath))
         }
@@ -768,59 +800,149 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    private fun dayStartMillis(cal: Calendar): Long = (cal.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    private fun dayEndMillis(cal: Calendar): Long = (cal.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }.timeInMillis
+
+    private fun rangeFromDateKeys(startKey: String, endKey: String): Pair<Long, Long> {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val startMs = runCatching {
+            fmt.parse(startKey)?.time?.let { t ->
+                dayStartMillis(Calendar.getInstance().apply { timeInMillis = t })
+            }
+        }.getOrNull() ?: 0L
+        val endMs = runCatching {
+            fmt.parse(endKey)?.time?.let { t ->
+                dayEndMillis(Calendar.getInstance().apply { timeInMillis = t })
+            }
+        }.getOrNull() ?: Long.MAX_VALUE
+        return startMs to endMs
+    }
+
     private fun computeDashboardState(
         base: BaseStreams,
         fin: FinanceStreams,
         receivablesUsd: Double,
         payablesUsd: Double,
         profitSelection: ProfitSelection,
-        backup: BackupUiStreams
+        backup: BackupUiStreams,
+        cashLedger: CashLedgerStreams
     ): DashboardUiState {
         val now = System.currentTimeMillis()
+        val nowCal = Calendar.getInstance().apply { timeInMillis = now }
         val todayKey = NumberFormatter.todayDateKey(now)
-        val cal = Calendar.getInstance()
-        cal.add(Calendar.DAY_OF_YEAR, -1)
-        val yesterdayKey = NumberFormatter.todayDateKey(cal.timeInMillis)
+        val todayStart = dayStartMillis(nowCal)
+        val todayEnd = dayEndMillis(nowCal)
+
+        val yesterdayCal = (nowCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+        val yesterdayKey = NumberFormatter.todayDateKey(yesterdayCal.timeInMillis)
+        val yesterdayStart = dayStartMillis(yesterdayCal)
+        val yesterdayEnd = dayEndMillis(yesterdayCal)
 
         val currentMonthKey = NumberFormatter.monthKey(now)
-        val prevMonthCal = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+        val monthStartCal = (nowCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+        val monthStart = dayStartMillis(monthStartCal)
+        val monthEndCal = (monthStartCal.clone() as Calendar).apply {
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+        }
+        val monthEnd = dayEndMillis(monthEndCal)
+
+        val prevMonthCal = (monthStartCal.clone() as Calendar).apply { add(Calendar.MONTH, -1) }
         val lastMonthKey = NumberFormatter.monthKey(prevMonthCal.timeInMillis)
+        val lastMonthStart = dayStartMillis(prevMonthCal)
+        val lastMonthEndCal = (prevMonthCal.clone() as Calendar).apply {
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+        }
+        val lastMonthEnd = dayEndMillis(lastMonthEndCal)
 
         val latestRate = fin.rateHistory.firstOrNull { it.dateKey == todayKey }?.usdToSypRate
             ?: base.rate?.usdToSypRate
             ?: 13500.0
         val isTodayMissing = fin.rateHistory.none { it.dateKey == todayKey }
         val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(fin.rateHistory, latestRate)
+        val mode = fin.prefs.profitFormulaMode
 
         val activeInvoices = base.invoices.filter { !it.isCancelled && !it.isDeleted }
-        val todayInvoices = activeInvoices.filter { NumberFormatter.todayDateKey(it.createdAt) == todayKey }
-        val yesterdayInvoices = activeInvoices.filter { NumberFormatter.todayDateKey(it.createdAt) == yesterdayKey }
-        val monthInvoices = activeInvoices.filter { NumberFormatter.monthKey(it.createdAt) == currentMonthKey }
-        val lastMonthInvoices = activeInvoices.filter { NumberFormatter.monthKey(it.createdAt) == lastMonthKey }
+        val validInvoiceIds = activeInvoices.map { it.id }.toSet()
+        val validItems = base.items.filter { !it.isDeleted && it.invoiceId in validInvoiceIds }
+        val activeReturns = cashLedger.returns.filter { !it.isDeleted }
+        val activePayments = cashLedger.payments.filter { !it.isDeleted }
+        val activeDebts = cashLedger.debts.filter { !it.isDeleted }
 
-        val todaySales = todayInvoices.sumOf { it.totalUsd }
+        val ledger = CashBasisProfitEngine.buildLedger(
+            salesInvoices = activeInvoices,
+            salesItems = validItems,
+            returns = activeReturns,
+            payments = activePayments,
+            debts = activeDebts,
+            rateByDate = rateByDate,
+            fallbackRate = latestRate
+        )
+
+        val openDebtsReceivablesUsd = activeDebts
+            .filter { it.partyType == "CUSTOMER" && it.status != "SETTLED" }
+            .sumOf { it.remainingAmountUsd }
+        val effectiveReceivablesUsd = if (receivablesUsd > 0.001) receivablesUsd else openDebtsReceivablesUsd
+
+        val todayInvoices = activeInvoices.filter { NumberFormatter.todayDateKey(it.createdAt) == todayKey }
+        val monthInvoices = activeInvoices.filter { NumberFormatter.monthKey(it.createdAt) == currentMonthKey }
+
+        val todaySaleReturns = activeReturns.filter {
+            it.returnType == "SALE_RETURN" && NumberFormatter.todayDateKey(it.createdAt) == todayKey
+        }
+        val todayTotals = CashBasisProfitEngine.computePeriodTotals(
+            ledger = ledger,
+            salesInPeriod = todayInvoices,
+            salesItemsInPeriod = validItems,
+            returnsInPeriod = todaySaleReturns,
+            startMillis = todayStart,
+            endMillis = todayEnd,
+            fallbackRate = latestRate
+        )
+        val todaySales = todayTotals.netSalesUsd
         val todaySalesSyp = todayInvoices.sumOf {
             it.totalUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
         }
-        val todayCost = todayInvoices.sumOf { it.totalCostUsd }
-        val todayProfit = todayInvoices.sumOf { it.totalProfitUsd }
-        val todayProfitSyp = todayInvoices.sumOf {
-            it.totalProfitUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
-        }
-        val todayPct = if (todayCost > 0.0) (todayProfit / todayCost) * 100.0 else 0.0
-        val yesterdayProfit = yesterdayInvoices.sumOf { it.totalProfitUsd }
+        val todayProfit = todayTotals.realizedGrossProfitUsd
+        val todayProfitSyp = todayTotals.realizedGrossProfitSyp
+        val todayPct = ProfitEngine.calculateProfitPercent(
+            todayTotals.realizedCogsUsd,
+            todayTotals.collectedFromCustomersUsd,
+            mode
+        )
+        val yesterdayProfit = ledger.eventsInRange(yesterdayStart, yesterdayEnd)
+            .sumOf { it.realizedProfitUsd }
 
-        val monthSales = monthInvoices.sumOf { it.totalUsd }
+        val monthSaleReturns = activeReturns.filter {
+            it.returnType == "SALE_RETURN" && NumberFormatter.monthKey(it.createdAt) == currentMonthKey
+        }
+        val monthTotals = CashBasisProfitEngine.computePeriodTotals(
+            ledger = ledger,
+            salesInPeriod = monthInvoices,
+            salesItemsInPeriod = validItems,
+            returnsInPeriod = monthSaleReturns,
+            startMillis = monthStart,
+            endMillis = monthEnd,
+            fallbackRate = latestRate
+        )
+        val monthSales = monthTotals.netSalesUsd
         val monthSalesSyp = monthInvoices.sumOf {
             it.totalUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
         }
-        val monthCost = monthInvoices.sumOf { it.totalCostUsd }
-        val monthGross = monthInvoices.sumOf { it.totalProfitUsd }
-        val monthGrossSyp = monthInvoices.sumOf {
-            it.totalProfitUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
-        }
+        val monthGross = monthTotals.realizedGrossProfitUsd
+        val monthGrossSyp = monthTotals.realizedGrossProfitSyp
 
-        val monthExpensesList = fin.expenses.filter { NumberFormatter.monthKey(it.expenseDateAt) == currentMonthKey }
+        val monthExpensesList = fin.expenses.filter { !it.isDeleted && NumberFormatter.monthKey(it.expenseDateAt) == currentMonthKey }
         val monthOpExpensesList = monthExpensesList.filter { !it.isOperatingLoss }
         val monthLossList = monthExpensesList.filter { it.isOperatingLoss }
         val monthOpExpenses = monthOpExpensesList.sumOf { it.amountUsd }
@@ -833,43 +955,55 @@ class DashboardViewModel @Inject constructor(
         }
         val monthNet = ProfitEngine.calculateMonthlyNetProfit(monthGross, monthOpExpenses, monthLosses)
         val monthNetSyp = monthGrossSyp - monthOpExpensesSyp - monthLossesSyp
-        val monthPct = if (monthCost > 0.0) (monthNet / monthCost) * 100.0 else 0.0
-        val lastMonthProfit = lastMonthInvoices.sumOf { it.totalProfitUsd }
+        val monthPct = if (monthTotals.realizedCogsUsd > 0.0) {
+            (monthNet / monthTotals.realizedCogsUsd) * 100.0
+        } else 0.0
+
+        val lastMonthGross = ledger.eventsInRange(lastMonthStart, lastMonthEnd)
+            .sumOf { it.realizedProfitUsd }
+        val lastMonthExpenses = fin.expenses
+            .filter { !it.isDeleted && NumberFormatter.monthKey(it.expenseDateAt) == lastMonthKey }
+            .sumOf { it.amountUsd }
+        val lastMonthProfit = lastMonthGross - lastMonthExpenses
         val monthWithdrawals = fin.withdrawals
-            .filter { NumberFormatter.monthKey(it.withdrawalDateAt) == currentMonthKey }
+            .filter { !it.isDeleted && NumberFormatter.monthKey(it.withdrawalDateAt) == currentMonthKey }
             .sumOf { it.amountUsd }
 
         val dayFmt = SimpleDateFormat("MM/dd", Locale.US)
         val invoicesByDate = activeInvoices.groupBy { NumberFormatter.todayDateKey(it.createdAt) }
+        val eventsByDate = ledger.events.groupBy { it.dateKey }
         val chart30 = (29 downTo 0).map { daysAgo ->
             val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
             val dk = NumberFormatter.todayDateKey(c.timeInMillis)
             val list = invoicesByDate[dk].orEmpty()
+            val evs = eventsByDate[dk].orEmpty()
             DailyChartPoint(
                 dateKey = dk,
                 label = dayFmt.format(Date(c.timeInMillis)),
                 salesUsd = list.sumOf { it.totalUsd },
-                profitUsd = list.sumOf { it.totalProfitUsd }
+                profitUsd = evs.sumOf { it.realizedProfitUsd }
             )
         }
         val chart7 = chart30.takeLast(7)
 
-        val validInvoiceIds = activeInvoices.map { it.id }.toSet()
-        val validItems = base.items.filter { it.invoiceId in validInvoiceIds }
         val prodMap = base.products.associateBy { it.id }
         val catMap = base.categories.associateBy { it.id }
-        val mode = fin.prefs.profitFormulaMode
 
         val productRows = validItems.groupBy { it.productId }.map { (pid, lines) ->
             val p = prodMap[pid]
             val catName = p?.let { catMap[it.categoryId]?.name } ?: "عام"
             val qty = lines.sumOf { it.quantity }
             val rev = lines.sumOf { it.lineTotalUsd }
-            val cost = lines.sumOf { it.unitCostUsd * it.quantity }
-            val profit = lines.sumOf { it.lineProfitUsd }
+            val realizedCost = lines.sumOf {
+                it.unitCostUsd * it.quantity * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            }
+            val realizedProfit = lines.sumOf {
+                it.lineProfitUsd * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            }
+            val rawCost = lines.sumOf { it.unitCostUsd * it.quantity }
             val pct = when (mode) {
-                ProfitFormulaMode.MARKUP_ON_COST -> if (cost > 0) (profit / cost) * 100.0 else 0.0
-                ProfitFormulaMode.MARGIN_ON_SALE -> if (rev > 0) (profit / rev) * 100.0 else 0.0
+                ProfitFormulaMode.MARKUP_ON_COST -> if (rawCost > 0) (lines.sumOf { it.lineProfitUsd } / rawCost) * 100.0 else 0.0
+                ProfitFormulaMode.MARGIN_ON_SALE -> if (rev > 0) (lines.sumOf { it.lineProfitUsd } / rev) * 100.0 else 0.0
             }
             ProfitAnalyticsRow(
                 key = pid,
@@ -877,8 +1011,8 @@ class DashboardViewModel @Inject constructor(
                 subtitle = catName,
                 soldQty = qty,
                 revenueUsd = rev,
-                costUsd = cost,
-                profitUsd = profit,
+                costUsd = realizedCost,
+                profitUsd = realizedProfit,
                 marginPercent = pct
             )
         }
@@ -889,17 +1023,22 @@ class DashboardViewModel @Inject constructor(
             val catName = catMap[cid]?.name ?: "أخرى"
             val qty = lines.sumOf { it.quantity }
             val rev = lines.sumOf { it.lineTotalUsd }
-            val cost = lines.sumOf { it.unitCostUsd * it.quantity }
-            val profit = lines.sumOf { it.lineProfitUsd }
-            val pct = if (cost > 0) (profit / cost) * 100.0 else 0.0
+            val realizedCost = lines.sumOf {
+                it.unitCostUsd * it.quantity * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            }
+            val realizedProfit = lines.sumOf {
+                it.lineProfitUsd * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            }
+            val rawCost = lines.sumOf { it.unitCostUsd * it.quantity }
+            val pct = if (rawCost > 0) (lines.sumOf { it.lineProfitUsd } / rawCost) * 100.0 else 0.0
             ProfitAnalyticsRow(
                 key = cid,
                 title = catName,
                 subtitle = "${lines.map { it.productId }.distinct().size} صنف",
                 soldQty = qty,
                 revenueUsd = rev,
-                costUsd = cost,
-                profitUsd = profit,
+                costUsd = realizedCost,
+                profitUsd = realizedProfit,
                 marginPercent = pct
             )
         }.sortedByDescending { it.profitUsd }
@@ -920,13 +1059,21 @@ class DashboardViewModel @Inject constructor(
             activeItems = validItems,
             rateByDate = rateByDate,
             fallbackRate = latestRate,
-            formulaMode = mode
+            formulaMode = mode,
+            payments = activePayments,
+            returns = activeReturns,
+            debts = activeDebts,
+            allSalesInvoices = activeInvoices
         )
 
         val weekKeys = AccountingAnalyticsCalculator.lastSevenDaysKeys(now)
         val weekStartKey = weekKeys.minOrNull() ?: todayKey
+        val (weekStartMs, weekEndMs) = rangeFromDateKeys(weekStartKey, todayKey)
         val weekInvoices = activeInvoices.filter { NumberFormatter.todayDateKey(it.createdAt) in weekKeys }
         val weekExpenses = fin.expenses.filter { NumberFormatter.todayDateKey(it.expenseDateAt) in weekKeys }
+        val weekSaleReturns = activeReturns.filter {
+            it.returnType == "SALE_RETURN" && NumberFormatter.todayDateKey(it.createdAt) in weekKeys
+        }
         val weeklySummary = AccountingAnalyticsCalculator.calculatePeriodSummary(
             periodTitle = "تقرير أرباح وتكلفة الأسبوع",
             dateRangeLabel = "من $weekStartKey إلى $todayKey",
@@ -935,7 +1082,16 @@ class DashboardViewModel @Inject constructor(
             expensesInPeriod = weekExpenses,
             rateByDate = rateByDate,
             fallbackRate = latestRate,
-            formulaMode = mode
+            formulaMode = mode,
+            allSalesInvoices = activeInvoices,
+            allSalesItems = validItems,
+            allReturns = activeReturns,
+            returnsInPeriod = weekSaleReturns,
+            allPayments = activePayments,
+            allDebts = activeDebts,
+            startMillis = weekStartMs,
+            endMillis = weekEndMs,
+            totalReceivablesUsd = effectiveReceivablesUsd
         )
 
         val monthlySummary = AccountingAnalyticsCalculator.calculatePeriodSummary(
@@ -946,7 +1102,16 @@ class DashboardViewModel @Inject constructor(
             expensesInPeriod = monthExpensesList,
             rateByDate = rateByDate,
             fallbackRate = latestRate,
-            formulaMode = mode
+            formulaMode = mode,
+            allSalesInvoices = activeInvoices,
+            allSalesItems = validItems,
+            allReturns = activeReturns,
+            returnsInPeriod = monthSaleReturns,
+            allPayments = activePayments,
+            allDebts = activeDebts,
+            startMillis = monthStart,
+            endMillis = monthEnd,
+            totalReceivablesUsd = effectiveReceivablesUsd
         )
 
         val selectedPeriodSummary = when (profitSelection.preset) {
@@ -955,6 +1120,7 @@ class DashboardViewModel @Inject constructor(
             DashboardProfitPeriodPreset.CUSTOM -> {
                 val startKey = profitSelection.customStartKey.ifBlank { weekStartKey }
                 val endKey = profitSelection.customEndKey.ifBlank { todayKey }
+                val (cStartMs, cEndMs) = rangeFromDateKeys(startKey, endKey)
                 val customInvoices = activeInvoices.filter {
                     val dk = NumberFormatter.todayDateKey(it.createdAt)
                     dk in startKey..endKey
@@ -962,6 +1128,10 @@ class DashboardViewModel @Inject constructor(
                 val customExpenses = fin.expenses.filter {
                     val dk = NumberFormatter.todayDateKey(it.expenseDateAt)
                     dk in startKey..endKey
+                }
+                val customReturns = activeReturns.filter {
+                    val dk = NumberFormatter.todayDateKey(it.createdAt)
+                    it.returnType == "SALE_RETURN" && dk in startKey..endKey
                 }
                 AccountingAnalyticsCalculator.calculatePeriodSummary(
                     periodTitle = "تقرير أرباح وتكلفة الفترة المخصصة",
@@ -971,7 +1141,16 @@ class DashboardViewModel @Inject constructor(
                     expensesInPeriod = customExpenses,
                     rateByDate = rateByDate,
                     fallbackRate = latestRate,
-                    formulaMode = mode
+                    formulaMode = mode,
+                    allSalesInvoices = activeInvoices,
+                    allSalesItems = validItems,
+                    allReturns = activeReturns,
+                    returnsInPeriod = customReturns,
+                    allPayments = activePayments,
+                    allDebts = activeDebts,
+                    startMillis = cStartMs,
+                    endMillis = cEndMs,
+                    totalReceivablesUsd = effectiveReceivablesUsd
                 )
             }
         }
@@ -1020,6 +1199,11 @@ class DashboardViewModel @Inject constructor(
             todayProfitSyp = todayProfitSyp,
             todayProfitPercent = todayPct,
             todayProfitDeltaVsYesterday = todayProfit - yesterdayProfit,
+            todayCashSalesUsd = todayTotals.cashSalesUsd,
+            todayCreditSalesUsd = todayTotals.creditSalesUsd,
+            todayDebtCollectionsUsd = todayTotals.debtCollectionsUsd,
+            todayCollectedCashUsd = todayTotals.collectedFromCustomersUsd,
+            todayExpectedProfitUsd = todayTotals.expectedProfitFromCreditUsd,
             monthSalesUsd = monthSales,
             monthSalesSyp = monthSalesSyp,
             monthGrossProfitUsd = monthGross,
@@ -1033,13 +1217,19 @@ class DashboardViewModel @Inject constructor(
             monthProfitPercent = monthPct,
             monthProfitDeltaVsLastMonth = monthNet - lastMonthProfit,
             monthWithdrawalsUsd = monthWithdrawals,
+            monthCashSalesUsd = monthTotals.cashSalesUsd,
+            monthCreditSalesUsd = monthTotals.creditSalesUsd,
+            monthDebtCollectionsUsd = monthTotals.debtCollectionsUsd,
+            monthCollectedCashUsd = monthTotals.collectedFromCustomersUsd,
+            monthExpectedProfitUsd = monthTotals.expectedProfitFromCreditUsd,
+            totalExpectedCreditProfitUsd = ledger.totalOpenExpectedProfitUsd,
             selectedProfitPreset = profitSelection.preset,
             customProfitStartKey = profitSelection.customStartKey,
             customProfitEndKey = profitSelection.customEndKey,
             selectedPeriodSummary = selectedPeriodSummary,
             weeklyProfitSummary = weeklySummary,
             monthlyProfitSummary = monthlySummary,
-            totalReceivablesUsd = receivablesUsd,
+            totalReceivablesUsd = effectiveReceivablesUsd,
             totalPayablesUsd = payablesUsd,
             chart7Days = chart7,
             chart30Days = chart30,

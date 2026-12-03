@@ -8,6 +8,9 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.toColorInt
+import androidx.core.graphics.withRotation
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -22,8 +25,8 @@ object MamoInvoiceArtRenderer {
         left: Float,
         top: Float,
         size: Float,
-        navyColor: Int = Color.parseColor("#1A334D"),
-        goldColor: Int = Color.parseColor("#C89B4B")
+        navyColor: Int = "#1A334D".toColorInt(),
+        goldColor: Int = "#C89B4B".toColorInt()
     ) {
         val navyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = navyColor
@@ -94,7 +97,7 @@ object MamoInvoiceArtRenderer {
         val jawCenterY = wStartY - size * 0.015f
         canvas.drawCircle(jawCenterX, jawCenterY, size * 0.078f, navyPaint)
         val cutoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FAFBFD")
+            color = "#FAFBFD".toColorInt()
             style = Paint.Style.FILL
         }
         val jawCut = Path().apply {
@@ -113,11 +116,10 @@ object MamoInvoiceArtRenderer {
         val hEndY = top + size * 0.34f
         canvas.drawLine(hStartX, hStartY, hEndX, hEndY, toolShaftPaint)
         // Hammer head (angled block + claw)
-        canvas.save()
-        canvas.rotate(42f, hEndX, hEndY)
-        val headRect = RectF(hEndX - size * 0.04f, hEndY - size * 0.07f, hEndX + size * 0.13f, hEndY + size * 0.03f)
-        canvas.drawRoundRect(headRect, size * 0.02f, size * 0.02f, navyPaint)
-        canvas.restore()
+        canvas.withRotation(42f, hEndX, hEndY) {
+            val headRect = RectF(hEndX - size * 0.04f, hEndY - size * 0.07f, hEndX + size * 0.13f, hEndY + size * 0.03f)
+            drawRoundRect(headRect, size * 0.02f, size * 0.02f, navyPaint)
+        }
 
         // Bold "MAMO" wordmark below house
         val wordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -139,7 +141,7 @@ object MamoInvoiceArtRenderer {
         subtitle: String,
         address: String,
         cairoTypeface: Typeface,
-        stampColor: Int = Color.parseColor("#1E40AF")
+        stampColor: Int = "#1E40AF".toColorInt()
     ) {
         val ringOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = stampColor
@@ -242,7 +244,7 @@ object MamoInvoiceArtRenderer {
         canvas.drawText(subtitle, cx, cy + radius * 0.32f, subPaint)
     }
 
-    fun drawInkSignature(canvas: Canvas, left: Float, top: Float, width: Float, height: Float, inkColor: Int = Color.parseColor("#1D4ED8")) {
+    fun drawInkSignature(canvas: Canvas, left: Float, top: Float, width: Float, height: Float, inkColor: Int = "#1D4ED8".toColorInt()) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = inkColor
             style = Paint.Style.STROKE
@@ -278,7 +280,7 @@ object MamoInvoiceArtRenderer {
     }
 
     fun renderLogoBitmap(sizePx: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(sizePx, sizePx)
         val c = Canvas(bmp)
         drawMamoHouseLogo(c, 0f, 0f, sizePx.toFloat())
         return bmp
@@ -291,7 +293,7 @@ object MamoInvoiceArtRenderer {
         address: String,
         cairoTypeface: Typeface
     ): Bitmap {
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(sizePx, sizePx)
         val c = Canvas(bmp)
         drawCurvedOfficialBlueStamp(
             canvas = c,

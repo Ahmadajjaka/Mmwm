@@ -15,6 +15,8 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.toColorInt
+import androidx.core.graphics.withTranslation
 import com.example.R
 import com.example.data.local.entity.DebtEntity
 import com.example.data.local.entity.PurchaseInvoiceEntity
@@ -65,13 +67,13 @@ class PdfInvoiceGenerator @Inject constructor(
         val scale = pageWidth.toFloat() / logicalW
         val logicalH = (pageHeight.toFloat() / scale).coerceAtLeast(700f)
 
-        val navyColor = Color.parseColor("#1A334D")
-        val goldColor = Color.parseColor("#C89B4B")
-        val softGoldColor = Color.parseColor("#EED484")
-        val slatePillColor = Color.parseColor("#DDE3EC")
-        val paperBgColor = Color.parseColor("#FAFBFD")
-        val stampBlue = Color.parseColor("#1E40AF")
-        val redCancel = Color.parseColor("#B91C1C")
+        val navyColor = "#1A334D".toColorInt()
+        val goldColor = "#C89B4B".toColorInt()
+        val softGoldColor = "#EED484".toColorInt()
+        val slatePillColor = "#DDE3EC".toColorInt()
+        val paperBgColor = "#FAFBFD".toColorInt()
+        val stampBlue = "#1E40AF".toColorInt()
+        val redCancel = "#B91C1C".toColorInt()
 
         var pageNum = 1
         var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
@@ -82,7 +84,7 @@ class PdfInvoiceGenerator @Inject constructor(
             c.save()
             c.scale(scale, scale)
             val watermarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#F1F5F9")
+                color = "#F1F5F9".toColorInt()
                 style = Paint.Style.STROKE
                 strokeWidth = 3f
             }
@@ -214,13 +216,13 @@ class PdfInvoiceGenerator @Inject constructor(
         val valuePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface
             textSize = 10f
-            color = Color.parseColor("#0F172A")
+            color = "#0F172A".toColorInt()
             isFakeBoldText = true
         }
         val smallPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface
             textSize = 9.5f
-            color = Color.parseColor("#0F172A")
+            color = "#0F172A".toColorInt()
         }
 
         // Right Column Metadata (x = 310..567)
@@ -279,9 +281,9 @@ class PdfInvoiceGenerator @Inject constructor(
             "رقم الهاتف:" to (customerPhone?.takeIf { it.isNotBlank() } ?: "—"),
             "العنوان:" to (customerAddress?.takeIf { it.isNotBlank() } ?: "—")
         )
-        val buyerFrameFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F8FAFC") }
+        val buyerFrameFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = "#F8FAFC".toColorInt() }
         val buyerFrameBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#CBD5E1")
+            color = "#CBD5E1".toColorInt()
             style = Paint.Style.STROKE
             strokeWidth = 0.8f
         }
@@ -328,16 +330,16 @@ class PdfInvoiceGenerator @Inject constructor(
         val cellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface
             textSize = 9.8f
-            color = Color.parseColor("#0F172A")
+            color = "#0F172A".toColorInt()
         }
         val cellBoldPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface
             textSize = 9.8f
-            color = Color.parseColor("#0F172A")
+            color = "#0F172A".toColorInt()
             isFakeBoldText = true
         }
         val rowWhitePaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
-        val rowAltPaint = Paint().apply { color = Color.parseColor("#F8FAFC"); style = Paint.Style.FILL }
+        val rowAltPaint = Paint().apply { color = "#F8FAFC".toColorInt(); style = Paint.Style.FILL }
         val gridPaint = Paint().apply { color = navyColor; style = Paint.Style.STROKE; strokeWidth = 0.8f }
 
         items.forEachIndexed { idx, item ->
@@ -442,7 +444,7 @@ class PdfInvoiceGenerator @Inject constructor(
         val totValPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface; textSize = 10.5f; color = navyColor; isFakeBoldText = true
         }
-        val goldRowPaint = Paint().apply { color = Color.parseColor("#E8C973"); style = Paint.Style.FILL }
+        val goldRowPaint = Paint().apply { color = "#E8C973".toColorInt(); style = Paint.Style.FILL }
 
         var ty = y
         totalsRows.forEach { (lbl, valStr, isHighlight) ->
@@ -587,10 +589,10 @@ class PdfInvoiceGenerator @Inject constructor(
         val canvas = page.canvas
         var y = 36f
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 18f; color = Color.parseColor("#1A334D"); isFakeBoldText = true
+            typeface = cairoTypeface; textSize = 18f; color = "#1A334D".toColorInt(); isFakeBoldText = true
         }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 11.5f; color = Color.parseColor("#0F172A")
+            typeface = cairoTypeface; textSize = 11.5f; color = "#0F172A".toColorInt()
         }
 
         y = drawRtlText(canvas, "${prefs.storeName} - فاتورة شراء #${invoice.invoiceNumber}", titlePaint, pageWidth - 72, 36f, y, Layout.Alignment.ALIGN_CENTER)
@@ -650,10 +652,10 @@ class PdfInvoiceGenerator @Inject constructor(
         val canvas = page.canvas
         var y = 36f
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 18f; color = Color.parseColor("#1A334D"); isFakeBoldText = true
+            typeface = cairoTypeface; textSize = 18f; color = "#1A334D".toColorInt(); isFakeBoldText = true
         }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 11.5f; color = Color.parseColor("#0F172A")
+            typeface = cairoTypeface; textSize = 11.5f; color = "#0F172A".toColorInt()
         }
 
         val roleLabel = if (isCustomer) "كشف حساب زبون" else "كشف حساب مورّد"
@@ -696,10 +698,10 @@ class PdfInvoiceGenerator @Inject constructor(
         var canvas = page.canvas
         var y = 36f
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 17f; color = Color.parseColor("#1A334D"); isFakeBoldText = true
+            typeface = cairoTypeface; textSize = 17f; color = "#1A334D".toColorInt(); isFakeBoldText = true
         }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface; textSize = 11f; color = Color.parseColor("#0F172A")
+            typeface = cairoTypeface; textSize = 11f; color = "#0F172A".toColorInt()
         }
 
         y = drawRtlText(canvas, "${prefs.storeName} - $title", titlePaint, pageWidth - 72, 36f, y, Layout.Alignment.ALIGN_CENTER)
@@ -749,10 +751,9 @@ class PdfInvoiceGenerator @Inject constructor(
             .setLineSpacing(2f, 1.0f)
             .setIncludePad(false)
             .build()
-        canvas.save()
-        canvas.translate(x, y)
-        layout.draw(canvas)
-        canvas.restore()
+        canvas.withTranslation(x, y) {
+            layout.draw(this)
+        }
         return y + layout.height
     }
 }

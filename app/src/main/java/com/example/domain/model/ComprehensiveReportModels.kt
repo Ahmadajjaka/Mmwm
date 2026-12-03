@@ -13,8 +13,8 @@ enum class ReportPeriodMode(val labelAr: String) {
 enum class KpiMetricKey(val titleAr: String, val iconKey: String) {
     TOTAL_SALES("إجمالي المبيعات", "sales"),
     TOTAL_PURCHASES("إجمالي المشتريات", "purchases"),
-    GROSS_PROFIT("الأرباح الإجمالية", "gross"),
-    NET_PROFIT("صافي الربح الحقيقي", "net"),
+    GROSS_PROFIT("الربح النقدي المحقق", "gross"),
+    NET_PROFIT("صافي الربح النقدي الحقيقي", "net"),
     OPERATING_EXPENSES("المصاريف التشغيلية", "expenses"),
     OWNER_WITHDRAWALS("السحوبات الشخصية", "withdrawals"),
     CASH_RECEIVED("المقبوضات النقدية", "cash_in"),
@@ -96,7 +96,11 @@ data class SalesReportSummary(
     val grossProfitUsd: Double,
     val topSellingProducts: List<ProductPerformanceMetric>,
     val leastSellingProducts: List<ProductPerformanceMetric>,
-    val bestDays: List<BestDayMetric>
+    val bestDays: List<BestDayMetric>,
+    val debtCollectionsInPeriodUsd: Double = 0.0,
+    val expectedProfitFromCreditUsd: Double = 0.0,
+    val realizedProfitFromCashSalesUsd: Double = 0.0,
+    val realizedProfitFromDebtCollectionsUsd: Double = 0.0
 )
 
 @Serializable
@@ -139,7 +143,17 @@ data class TrueProfitBreakdown(
     val unrealizedInventoryPotentialProfitUsd: Double,
     val otherIncomeUsd: Double,
     val grossMarginPercent: Double,
-    val netMarginPercent: Double
+    val netMarginPercent: Double,
+    val cashSalesUsd: Double = 0.0,
+    val creditSalesUsd: Double = 0.0,
+    val debtCollectionsUsd: Double = 0.0,
+    val totalCollectedCashUsd: Double = 0.0,
+    val customerReceivablesUsd: Double = 0.0,
+    val expectedProfitFromUncollectedUsd: Double = 0.0,
+    val realizedProfitFromCashSalesUsd: Double = 0.0,
+    val realizedProfitFromDebtCollectionsUsd: Double = 0.0,
+    val totalAccountingCogsUsd: Double = movingWacCogsUsd,
+    val totalAccountingGrossProfitUsd: Double = realizedGrossProfitUsd
 )
 
 object MoneyOutflowCategories {
