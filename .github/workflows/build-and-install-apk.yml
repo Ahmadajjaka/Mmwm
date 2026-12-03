@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Generate Keystore and Build APK
+    name: Build MAMO APK and Verify Signing
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -34,11 +34,13 @@ jobs:
           packages: 'platform-tools'
           accept-android-sdk-licenses: true
 
-      # 4. Install only required SDK packages
+      # 4. Install SDK packages
       - name: Install SDK Packages
         run: |
           set -euo pipefail
+
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
           sdkmanager \
             "platform-tools" \
             "platforms;android-36" \
@@ -68,8 +70,10 @@ jobs:
               -dname "CN=MAMO Android,O=MAMO,C=US"
 
             echo "generated=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Download the keystore artifact and save its Base64 content as ANDROID_DEBUG_KEYSTORE_BASE64."
+            echo "::warning::A new keystore was generated. Save its Base64 content as GitHub Secret."
           fi
+
+          test -s debug.keystore
 
           keytool -list -v \
             -keystore debug.keystore \
@@ -80,6 +84,7 @@ jobs:
       - name: Install Stable Debug Keystore
         run: |
           set -euo pipefail
+
           mkdir -p "$HOME/.android"
           cp debug.keystore "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
@@ -89,6 +94,7 @@ jobs:
         if: steps.key.outputs.generated == 'true'
         run: |
           set -euo pipefail
+
           mkdir -p keystore-setup
 
           cp debug.keystore \
@@ -102,7 +108,7 @@ jobs:
           cp fingerprints.txt \
             keystore-setup/KEYSTORE-FINGERPRINTS.txt
 
-      # 8. Upload keystore artifact
+      # 8. Upload keystore setup
       - name: Upload Keystore Setup
         if: steps.key.outputs.generated == 'true'
         uses: actions/upload-artifact@v4
@@ -110,6 +116,7 @@ jobs:
           name: MAMO-DEBUG-KEYSTORE-SETUP
           path: keystore-setup/
           retention-days: 30
+          compression-level: 0
 
       # 9. Setup Gradle
       - name: Setup Gradle
@@ -117,7 +124,7 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      # 10. Prepare environment file if needed
+      # 10. Prepare environment
       - name: Prepare Environment
         run: |
           if [ ! -f .env ] && [ -f .env.example ]; then
@@ -139,15 +146,18 @@ jobs:
         run: |
           gradle :app:assembleDebug --no-daemon --stacktrace
 
-      # 14. Verify APK and compare fingerprints
+      # 14. Verify APK signature and fingerprints
       - name: Verify APK and Print SHA Fingerprints
         run: |
           set -euo pipefail
 
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
 
-          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          test -s "$APK"
+
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK_DIR"
+
           BUILD_TOOLS="$SDK_DIR/build-tools/36.0.0"
 
           test -x "$BUILD_TOOLS/apksigner"
@@ -157,27 +167,45 @@ jobs:
             --print-certs \
             "$APK" | tee apk-signature.txt
 
-          # Extract SHA-1 and SHA-256 from APK signer
-          APK_SHA1=$(grep -i "Signer #1 certificate SHA-1 digest" apk-signature.txt | head -1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')
-          APK_SHA256=$(grep -i "Signer #1 certificate SHA-256 digest" apk-signature.txt | head -1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')
+          APK_SHA1=$(
+            grep -i "Signer #1 certificate SHA-1 digest" apk-signature.txt \
+            | head -1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]'
+          )
 
-          # Extract SHA-1 and SHA-256 from keystore
-          KEY_SHA1=$(keytool -list -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey | grep -i "SHA1:" | head -1 | awk '{print $2}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          APK_SHA256=$(
+            grep -i "Signer #1 certificate SHA-256 digest" apk-signature.txt \
+            | head -1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]'
+          )
 
-          KEY_SHA256=$(keytool -list -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey | grep -i "SHA256:" | head -1 | awk '{print $2}' | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          KEY_SHA1=$(
+            keytool -list -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+            | grep -i "SHA1:" | head -1 \
+            | awk '{print $2}' | tr -d ':' | tr '[:lower:]' '[:upper:]'
+          )
+
+          KEY_SHA256=$(
+            keytool -list -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+            | grep -i "SHA256:" | head -1 \
+            | awk '{print $2}' | tr -d ':' | tr '[:lower:]' '[:upper:]'
+          )
 
           echo "APK SHA-1: $APK_SHA1"
           echo "KEY SHA-1: $KEY_SHA1"
           echo "APK SHA-256: $APK_SHA256"
           echo "KEY SHA-256: $KEY_SHA256"
 
-          # Verify same signing certificate
+          if [ -z "$APK_SHA1" ] || [ -z "$APK_SHA256" ] || \
+             [ -z "$KEY_SHA1" ] || [ -z "$KEY_SHA256" ]; then
+            echo "::error::Could not extract signing fingerprints."
+            exit 1
+          fi
+
           if [ "$APK_SHA1" != "$KEY_SHA1" ]; then
             echo "::error::APK SHA-1 does not match the keystore!"
             exit 1
@@ -205,19 +233,49 @@ jobs:
 
           echo "APK signature verified successfully."
 
-      # 15. Upload APK
+      # 15. Test APK integrity
+      - name: Test APK Integrity
+        run: |
+          set -euo pipefail
+
+          APK="dist/MAMO-Accounting.apk"
+
+          test -s "$APK"
+
+          echo "Testing APK ZIP integrity..."
+          unzip -t "$APK"
+
+          echo "Calculating APK SHA-256..."
+          sha256sum "$APK" | tee dist/APK-SHA256.txt
+
+          echo "APK integrity test passed."
+
+      # 16. Upload APK artifact without compression
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MAMO-ACCOUNTING-APK
           path: dist/
           retention-days: 30
+          compression-level: 0
 
-      # 16. Publish release
-      - name: Publish Release
-        if: github.event_name == 'push'
+      # 17. Publish direct APK release
+      - name: Publish Direct APK Release
+        if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: apk-build-${{ github.run_number }}
+          tag_name: mamo-apk-${{ github.run_number }}
           name: MAMO APK Build ${{ github.run_number }}
-          files: dist/MAMO-Accounting.apk
+          body: |
+            MAMO Accounting Android APK
+
+            Build: ${{ github.run_number }}
+
+            APK signature verification: PASSED
+            APK integrity test: PASSED
+            Stable Debug Keystore: VERIFIED
+          files: |
+            dist/MAMO-Accounting.apk
+            dist/APK-SHA256.txt
+            dist/SHA-FINGERPRINTS.txt
+          fail_on_unmatched_files: true
