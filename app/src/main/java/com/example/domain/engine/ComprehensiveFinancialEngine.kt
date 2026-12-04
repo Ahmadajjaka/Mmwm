@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.data.local.dao.InventorySummaryStatsRow
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
 import com.example.data.local.entity.CategoryEntity
@@ -60,7 +61,9 @@ data class FinancialDatasetInput(
     val otherAssets: List<OtherAssetEntity>,
     val rateHistory: List<ExchangeRateEntity>,
     val currentExchangeRate: Double,
-    val stagnantDaysThreshold: Int = 30
+    val stagnantDaysThreshold: Int = 30,
+    val inventorySummaryOverride: InventorySummaryStatsRow? = null,
+    val categoryValuationOverride: Map<String, Double>? = null
 )
 
 data class PeriodWindow(
@@ -329,12 +332,13 @@ object ComprehensiveFinancialEngine {
             rate = rate
         )
 
-        // Live Assets, Liabilities, Capital Balance Sheet
-        val inventoryCostValueUsd = activeProducts.sumOf { prod ->
+        // Live Assets, Liabilities, Capital Balance Sheet (uses SQL aggregate override if provided for 50k+ scale)
+        val summaryOverride = dataset.inventorySummaryOverride
+        val inventoryCostValueUsd = summaryOverride?.totalCostUsd ?: activeProducts.sumOf { prod ->
             val unitCostUsd = CurrencyConverter.toUsd(prod.purchasePrice, CurrencyCode.fromCode(prod.purchaseCurrency), rate)
             prod.quantity.coerceAtLeast(0.0) * unitCostUsd
         }
-        val unrealizedRetailValueUsd = activeProducts.sumOf { prod ->
+        val unrealizedRetailValueUsd = summaryOverride?.totalRetailUsd ?: activeProducts.sumOf { prod ->
             val unitSellUsd = CurrencyConverter.toUsd(prod.retailPrice, CurrencyCode.fromCode(prod.retailCurrency), rate)
             prod.quantity.coerceAtLeast(0.0) * unitSellUsd
         }
@@ -409,7 +413,7 @@ object ComprehensiveFinancialEngine {
             totalAccountingGrossProfitUsd = periodCalc.accountingGrossProfitUsd
         )
 
-        // 14 KPI Cards
+        val activeProductsCount = summaryOverride?.totalCount ?: activeProducts.size
         val kpis = listOf(
             makeKpi(KpiMetricKey.TOTAL_SALES, periodCalc.netSalesUsd, prevCalc.netSalesUsd, rate, "نقدي ${NumberFormatter.formatCurrency(periodCalc.cashSalesUsd, CurrencyCode.USD)} | آجل ${NumberFormatter.formatCurrency(periodCalc.creditSalesUsd, CurrencyCode.USD)}"),
             makeKpi(KpiMetricKey.TOTAL_PURCHASES, periodCalc.totalPurchasesUsd, prevCalc.totalPurchasesUsd, rate, "${periodCalc.purchaseSummary.invoiceCount} فاتورة شراء"),
@@ -422,7 +426,7 @@ object ComprehensiveFinancialEngine {
             makeKpi(KpiMetricKey.CUSTOMER_RECEIVABLES, customerReceivablesUsd, null, rate, "ربح متوقع مؤجل: ${NumberFormatter.formatCurrency(periodCalc.expectedProfitFromCreditUsd, CurrencyCode.USD)}"),
             makeKpi(KpiMetricKey.SUPPLIER_PAYABLES, supplierPayablesUsd, null, rate, "ذمم دائنة للموردين"),
             makeKpi(KpiMetricKey.CASH_BALANCE, liveCashBalanceUsd, null, rate, "الرصيد الدفتري الحي"),
-            makeKpi(KpiMetricKey.INVENTORY_VALUE, inventoryCostValueUsd, null, rate, "${activeProducts.size} صنف بالتكلفة"),
+            makeKpi(KpiMetricKey.INVENTORY_VALUE, inventoryCostValueUsd, null, rate, "$activeProductsCount صنف بالتكلفة"),
             makeKpi(KpiMetricKey.TOTAL_CAPITAL, netCapitalEquityUsd, null, rate, "الأصول - الالتزامات"),
             makeKpi(KpiMetricKey.RETURNS_AND_DISCOUNTS, periodCalc.salesReturnsUsd + periodCalc.discountsUsd, prevCalc.salesReturnsUsd + prevCalc.discountsUsd, rate, "خصومات ومرتجعات الفترة")
         )
@@ -440,13 +444,14 @@ object ComprehensiveFinancialEngine {
             cashFlow = cashFlow,
             customerReceivablesUsd = customerReceivablesUsd,
             supplierPayablesUsd = supplierPayablesUsd,
-            rate = rate
+            rate = rate,
+            categoryValuationOverride = dataset.categoryValuationOverride
         )
 
-        val lowStockCount = activeProducts.count { it.quantity <= 0.0 }
-        val reorderCount = activeProducts.count { it.quantity > 0.0 && it.quantity <= it.minAlertQuantity }
+        val lowStockCount = summaryOverride?.outOfStockCount ?: activeProducts.count { it.quantity <= 0.0 }
+        val reorderCount = summaryOverride?.lowStockCount ?: activeProducts.count { it.quantity > 0.0 && it.quantity <= it.minAlertQuantity }
         val stagnantThresholdMillis = System.currentTimeMillis() - dataset.stagnantDaysThreshold * 86_400_000L
-        val stagnantCount = activeProducts.count { prod ->
+        val stagnantCount = summaryOverride?.stagnantCount ?: activeProducts.count { prod ->
             prod.quantity > 0.0 && (prod.lastSoldAt == null || prod.lastSoldAt < stagnantThresholdMillis)
         }
 
@@ -482,7 +487,7 @@ object ComprehensiveFinancialEngine {
             lowStockProductsCount = lowStockCount,
             reorderAlertProductsCount = reorderCount,
             stagnantProductsCount = stagnantCount,
-            totalProductsCount = activeProducts.size
+            totalProductsCount = activeProductsCount
         )
     }
 
@@ -918,7 +923,8 @@ object ComprehensiveFinancialEngine {
         cashFlow: CashFlowStatement,
         customerReceivablesUsd: Double,
         supplierPayablesUsd: Double,
-        rate: Double
+        rate: Double,
+        categoryValuationOverride: Map<String, Double>? = null
     ): ComprehensiveChartBundle {
         // Group last 6 months trend
         val cal = Calendar.getInstance()
@@ -965,15 +971,22 @@ object ComprehensiveFinancialEngine {
             ChartDataPoint("صافي الصندوق", cashFlow.closingCashUsd.coerceAtLeast(0.0), 0.0)
         )
 
-        val inventoryByCategory = activeProducts.groupBy { it.categoryId }
-            .map { (cid, prods) ->
+        val inventoryByCategory = if (categoryValuationOverride != null) {
+            categoryValuationOverride.map { (cid, valUsd) ->
                 val catName = categoryMap[cid]?.name ?: "أخرى"
-                val valUsd = prods.sumOf { prod ->
-                    val cost = CurrencyConverter.toUsd(prod.purchasePrice, CurrencyCode.fromCode(prod.purchaseCurrency), rate)
-                    prod.quantity.coerceAtLeast(0.0) * cost
-                }
                 ChartDataPoint(label = catName, primaryValue = valUsd)
             }.sortedByDescending { it.primaryValue }
+        } else {
+            activeProducts.groupBy { it.categoryId }
+                .map { (cid, prods) ->
+                    val catName = categoryMap[cid]?.name ?: "أخرى"
+                    val valUsd = prods.sumOf { prod ->
+                        val cost = CurrencyConverter.toUsd(prod.purchasePrice, CurrencyCode.fromCode(prod.purchaseCurrency), rate)
+                        prod.quantity.coerceAtLeast(0.0) * cost
+                    }
+                    ChartDataPoint(label = catName, primaryValue = valUsd)
+                }.sortedByDescending { it.primaryValue }
+        }
 
         val topProductsSales = periodCalc.salesSummary.topSellingProducts.take(6).map {
             ChartDataPoint(label = it.productName.take(14), primaryValue = it.revenueOrCostUsd, secondaryValue = it.profitUsd)
@@ -1282,20 +1295,23 @@ object ComprehensiveFinancialEngine {
                 rows = recentIn + recentOut
             }
             KpiMetricKey.INVENTORY_VALUE -> {
+                val summary = dataset.inventorySummaryOverride
                 val scored = activeProducts.map { p ->
                     val unitCost = CurrencyConverter.toUsd(p.purchasePrice, CurrencyCode.fromCode(p.purchaseCurrency), rate)
                     p to (p.quantity.coerceAtLeast(0.0) * unitCost)
                 }.sortedByDescending { it.second }
-                totalUsd = scored.sumOf { it.second }
+                totalUsd = summary?.totalCostUsd ?: scored.sumOf { it.second }
                 formulaNote = "قيمة المخزون الحالي بسعر التكلفة = مجموع (الكمية المتوفرة × المتوسط المرجح للتكلفة)."
                 rows = scored.take(60).map { (p, valUsd) ->
                     KpiDrillDownRow(p.id, p.name, "الكمية: ${NumberFormatter.formatNumber(p.quantity, 1)} ${p.retailUnit} | الرمز: ${p.sku}", valUsd, valUsd * rate, NumberFormatter.formatDateTime(p.updatedAt), p.retailUnit, "PRODUCT", p.id)
                 }
             }
             KpiMetricKey.TOTAL_CAPITAL -> {
-                val invVal = activeProducts.sumOf { p ->
+                val summary = dataset.inventorySummaryOverride
+                val invVal = summary?.totalCostUsd ?: activeProducts.sumOf { p ->
                     p.quantity.coerceAtLeast(0.0) * CurrencyConverter.toUsd(p.purchasePrice, CurrencyCode.fromCode(p.purchaseCurrency), rate)
                 }
+                val invCount = summary?.totalCount ?: activeProducts.size
                 val cash = computeCumulativeCashUpTo(Long.MAX_VALUE, activeSales, activePurchases, activePayments, activeExpenses, activeWithdrawals, activeCapital)
                 val recv = activeDebts.filter { it.partyType == "CUSTOMER" && it.status != "SETTLED" }.sumOf { it.remainingAmountUsd }
                 val pay = activeDebts.filter { it.partyType == "SUPPLIER" && it.status != "SETTLED" }.sumOf { it.remainingAmountUsd }
@@ -1304,7 +1320,7 @@ object ComprehensiveFinancialEngine {
                 formulaNote = "صافي رأس المال (حقوق الملكية) = (الصندوق + المخزون + ديون الزبائن + الأصول الأخرى) - ديون الموردين."
                 rows = listOf(
                     KpiDrillDownRow("cash", "رصيد الصندوق النقدي", "أصل متداول", cash, cash * rate, "مباشر", "أصل"),
-                    KpiDrillDownRow("inv", "قيمة البضاعة بالمستودع", "${activeProducts.size} صنف بالتكلفة", invVal, invVal * rate, "مباشر", "أصل"),
+                    KpiDrillDownRow("inv", "قيمة البضاعة بالمستودع", "$invCount صنف بالتكلفة", invVal, invVal * rate, "مباشر", "أصل"),
                     KpiDrillDownRow("recv", "ديون الزبائن لنا", "ذمم مدينة", recv, recv * rate, "مباشر", "أصل"),
                     KpiDrillDownRow("oth", "الأصول والمعدات الأخرى", "${activeOtherAssets.size} بند", oth, oth * rate, "مباشر", "أصل"),
                     KpiDrillDownRow("pay", "(-) ديون الموردين علينا", "التزامات", -pay, -pay * rate, "مباشر", "التزام")

@@ -35,12 +35,19 @@ import com.example.domain.model.PrinterConnectionType
 import com.example.domain.model.WorkerPermissions
 import com.google.firebase.auth.FirebaseUser
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -53,6 +60,8 @@ data class BackofficeUiState(
     val customers: List<CustomerEntity> = emptyList(),
     val suppliers: List<SupplierEntity> = emptyList(),
     val products: List<ProductEntity> = emptyList(),
+    val inventoryCostValueUsd: Double = 0.0,
+    val activeProductsCount: Int = 0,
     val debts: List<DebtEntity> = emptyList(),
     val payments: List<PaymentEntity> = emptyList(),
     val expenses: List<ExpenseEntity> = emptyList(),
@@ -66,6 +75,7 @@ data class BackofficeUiState(
     val currentExchangeRate: Double = 13500.0
 )
 
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class InvoicesAndFinanceViewModel @Inject constructor(
     private val transactionRepository: TransactionRepository,
@@ -85,14 +95,34 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     private val _selectedSaleItems = MutableStateFlow<List<SalesInvoiceItemEntity>>(emptyList())
     val selectedSaleItems: StateFlow<List<SalesInvoiceItemEntity>> = _selectedSaleItems.asStateFlow()
 
+    private val _purchaseProductQuery = MutableStateFlow("")
+    val purchasePickerProducts: StateFlow<List<ProductEntity>> = _purchaseProductQuery
+        .debounce { if (it.isBlank()) 0L else 180L }
+        .flatMapLatest { q ->
+            inventoryRepository.observeProductsPaged(
+                query = q,
+                categoryId = null,
+                onlyInStock = false,
+                limit = 30
+            )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val rateAndInventorySummaryFlow = inventoryRepository.latestRate.flatMapLatest { rate ->
+        val rateVal = rate?.usdToSypRate ?: 13500.0
+        inventoryRepository.observeInventorySummaryStats(rateVal, 0L).map { summary ->
+            rateVal to summary
+        }
+    }
+
     private val invoicesFlow = combine(
         transactionRepository.salesInvoices,
         transactionRepository.purchaseInvoices,
         transactionRepository.returns,
-        inventoryRepository.products,
-        inventoryRepository.latestRate
-    ) { sales, pur, rets, prods, rate ->
-        Triple(sales to pur, rets to prods, rate?.usdToSypRate ?: 13500.0)
+        rateAndInventorySummaryFlow
+    ) { sales, pur, rets, rateAndSummary ->
+        arrayOf<Any?>(sales, pur, rets, rateAndSummary.first, rateAndSummary.second)
     }
 
     private val partyDebtFlow = combine(
@@ -115,18 +145,22 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         Triple(w to cap, close to notifs, auditUsers)
     }
 
+    @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<BackofficeUiState> = combine(
         invoicesFlow,
         partyDebtFlow,
         ledgerAdminFlow
     ) { inv, party, admin ->
         val unread = admin.second.second.count { !it.isRead }
+        val invSummary = inv[4] as com.example.data.local.dao.InventorySummaryStatsRow
         BackofficeUiState(
-            salesInvoices = inv.first.first,
-            purchaseInvoices = inv.first.second,
-            returns = inv.second.first,
-            products = inv.second.second,
-            currentExchangeRate = inv.third,
+            salesInvoices = inv[0] as List<SalesInvoiceEntity>,
+            purchaseInvoices = inv[1] as List<PurchaseInvoiceEntity>,
+            returns = inv[2] as List<ReturnEntity>,
+            products = emptyList(),
+            inventoryCostValueUsd = invSummary.totalCostUsd,
+            activeProductsCount = invSummary.totalCount,
+            currentExchangeRate = inv[3] as Double,
             customers = party.first.first,
             suppliers = party.first.second,
             debts = party.second.first,
@@ -140,10 +174,11 @@ class InvoicesAndFinanceViewModel @Inject constructor(
             auditLogs = admin.third.first,
             users = admin.third.second
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BackofficeUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BackofficeUiState())
 
     fun clearMessage() { _statusMessage.value = null }
     fun clearPdf() { _pdfToShare.value = null }
+    fun setPurchaseProductQuery(query: String) { _purchaseProductQuery.value = query }
 
     fun loadSaleItems(invoiceId: String) {
         viewModelScope.launch {

@@ -106,6 +106,7 @@ import com.example.ui.viewmodel.ComprehensiveReportsViewModel
 import com.example.ui.viewmodel.DashboardViewModel
 import com.example.ui.viewmodel.InventoryViewModel
 import com.example.ui.viewmodel.InvoicesAndFinanceViewModel
+import com.example.ui.viewmodel.JsonPortabilityViewModel
 import com.example.ui.viewmodel.PosViewModel
 import com.example.ui.viewmodel.SessionViewModel
 import com.google.firebase.auth.FirebaseUser
@@ -266,7 +267,7 @@ private fun MainAppShell(
     val bulkImportVm: BulkImportViewModel = hiltViewModel()
     val posVm: PosViewModel = hiltViewModel()
     val backofficeVm: InvoicesAndFinanceViewModel = hiltViewModel()
-    val reportsVm: ComprehensiveReportsViewModel = hiltViewModel()
+    val portabilityVm: JsonPortabilityViewModel = hiltViewModel()
 
     val dashState by dashVm.uiState.collectAsStateWithLifecycle()
     val dashBusy by dashVm.isBusy.collectAsStateWithLifecycle()
@@ -278,18 +279,19 @@ private fun MainAppShell(
     val posSubmitting by posVm.isSubmitting.collectAsStateWithLifecycle()
     val backofficeState by backofficeVm.uiState.collectAsStateWithLifecycle()
     val selectedSaleItems by backofficeVm.selectedSaleItems.collectAsStateWithLifecycle()
-    val inspectedJsonBundle by reportsVm.inspectedJsonBundle.collectAsStateWithLifecycle()
-    val reportsState by reportsVm.uiState.collectAsStateWithLifecycle()
+    val purchasePickerProducts by backofficeVm.purchasePickerProducts.collectAsStateWithLifecycle()
+    val inspectedJsonBundle by portabilityVm.inspectedJsonBundle.collectAsStateWithLifecycle()
+    val portabilityBusy by portabilityVm.isBusy.collectAsStateWithLifecycle()
 
     val dashMsg by dashVm.statusMessage.collectAsStateWithLifecycle()
     val invMsg by invVm.statusMessage.collectAsStateWithLifecycle()
     val posMsg by posVm.statusMessage.collectAsStateWithLifecycle()
     val backofficeMsg by backofficeVm.statusMessage.collectAsStateWithLifecycle()
-    val reportsMsg by reportsVm.statusMessage.collectAsStateWithLifecycle()
+    val portabilityMsg by portabilityVm.statusMessage.collectAsStateWithLifecycle()
     val sessionErr by sessionViewModel.errorMessage.collectAsStateWithLifecycle()
     val sessionMsg by sessionViewModel.statusMessage.collectAsStateWithLifecycle()
     val sessionBusy by sessionViewModel.isBusy.collectAsStateWithLifecycle()
-    val reportsShareableFile by reportsVm.shareableFile.collectAsStateWithLifecycle()
+    val portabilityShareableFile by portabilityVm.shareableFile.collectAsStateWithLifecycle()
 
     val posPdf by posVm.generatedPdfFile.collectAsStateWithLifecycle()
     val backofficePdf by backofficeVm.pdfToShare.collectAsStateWithLifecycle()
@@ -328,10 +330,10 @@ private fun MainAppShell(
             backofficeVm.clearMessage()
         }
     }
-    LaunchedEffect(reportsMsg) {
-        reportsMsg?.let {
+    LaunchedEffect(portabilityMsg) {
+        portabilityMsg?.let {
             snackbarHostState.showSnackbar(it)
-            reportsVm.clearStatusMessage()
+            portabilityVm.clearStatusMessage()
         }
     }
     LaunchedEffect(sessionErr) {
@@ -366,9 +368,9 @@ private fun MainAppShell(
     var reportsOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
     var showQuickSaleDialog by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(reportsShareableFile, moreSubScreen) {
+    LaunchedEffect(portabilityShareableFile, moreSubScreen) {
         if (moreSubScreen == MoreSubScreen.BACKUP_RESTORE) {
-            val share = reportsShareableFile ?: return@LaunchedEffect
+            val share = portabilityShareableFile ?: return@LaunchedEffect
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = share.mimeType
@@ -376,7 +378,7 @@ private fun MainAppShell(
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, "مشاركة نسخة JSON"))
-            reportsVm.clearShareableFile()
+            portabilityVm.clearShareableFile()
         }
     }
 
@@ -389,14 +391,17 @@ private fun MainAppShell(
     if (selectedTab == MainTab.MORE && moreSubScreen != MoreSubScreen.MENU) {
         Box(modifier = Modifier.fillMaxSize()) {
             when (moreSubScreen) {
-                MoreSubScreen.COMPREHENSIVE_REPORTS -> ComprehensiveReportsScreen(
-                    viewModel = reportsVm,
-                    onNavigateBack = {
-                        moreSubScreen = MoreSubScreen.MENU
-                        selectedTab = reportsOriginTab
-                        reportsOriginTab = MainTab.MORE
-                    }
-                )
+                MoreSubScreen.COMPREHENSIVE_REPORTS -> {
+                    val reportsVm: ComprehensiveReportsViewModel = hiltViewModel()
+                    ComprehensiveReportsScreen(
+                        viewModel = reportsVm,
+                        onNavigateBack = {
+                            moreSubScreen = MoreSubScreen.MENU
+                            selectedTab = reportsOriginTab
+                            reportsOriginTab = MainTab.MORE
+                        }
+                    )
+                }
                 MoreSubScreen.PARTIES_DEBTS -> PartiesAndDebtsScreen(
                     uiState = backofficeState,
                     prefs = prefs,
@@ -444,7 +449,7 @@ private fun MainAppShell(
                     dashboardState = dashState,
                     prefs = prefs,
                     firebaseUser = firebaseUser,
-                    isBusy = dashBusy || reportsState.isBusy || sessionBusy,
+                    isBusy = dashBusy || portabilityBusy || sessionBusy,
                     backupManager = backupManager,
                     pendingDriveConsent = pendingDriveConsent,
                     onBack = { moreSubScreen = MoreSubScreen.MENU },
@@ -479,12 +484,12 @@ private fun MainAppShell(
                     onDriveConsentResult = { token, err -> dashVm.onDriveConsentResult(token, err) },
                     onExportDatabaseSafFile = { dashVm.exportDatabaseToSafFile(it) },
                     inspectedJsonBundle = inspectedJsonBundle,
-                    signingFingerprints = reportsVm.appSigningFingerprints,
-                    onExportJsonSaf = { reportsVm.exportDatabaseJsonToSaf(it) },
-                    onShareJsonFile = { reportsVm.shareDatabaseJson() },
-                    onInspectJsonUri = { reportsVm.inspectJsonFile(it) },
-                    onConfirmJsonImport = { reportsVm.confirmJsonImport(it) },
-                    onClearJsonInspection = { reportsVm.clearInspectedJsonBundle() }
+                    signingFingerprints = portabilityVm.appSigningFingerprints,
+                    onExportJsonSaf = { portabilityVm.exportDatabaseJsonToSaf(it) },
+                    onShareJsonFile = { portabilityVm.shareDatabaseJson() },
+                    onInspectJsonUri = { portabilityVm.inspectJsonFile(it) },
+                    onConfirmJsonImport = { portabilityVm.confirmJsonImport(it) },
+                    onClearJsonInspection = { portabilityVm.clearInspectedJsonBundle() }
                 )
                 MoreSubScreen.RESTORE_DATABASE -> RestoreDatabaseScreen(
                     dashboardState = dashState,
@@ -758,7 +763,8 @@ private fun MainAppShell(
                                 bulkImportOriginTab = MainTab.INVENTORY
                                 selectedTab = MainTab.MORE
                                 moreSubScreen = MoreSubScreen.BULK_IMPORT
-                            }
+                            },
+                            onLoadMoreProducts = { invVm.loadMoreProducts() }
                         )
                         MainTab.POS -> PosScreen(
                             uiState = posState,
@@ -779,7 +785,8 @@ private fun MainAppShell(
                             onPaidAmountChange = { posVm.setPaidAmountText(it) },
                             onDiscountChange = { posVm.setDiscountText(it) },
                             onNotesChange = { posVm.setNotes(it) },
-                            onCompleteSale = { action, ctx -> posVm.completeSale(action, ctx) }
+                            onCompleteSale = { action, ctx -> posVm.completeSale(action, ctx) },
+                            onLoadMoreProducts = { posVm.loadMorePosProducts() }
                         )
                         MainTab.INVOICES -> InvoicesScreen(
                             uiState = backofficeState,
@@ -797,7 +804,9 @@ private fun MainAppShell(
                             },
                             onProcessReturn = { isSale, invId, pid, qty, reason ->
                                 backofficeVm.processReturn(isSale, invId, pid, qty, reason)
-                            }
+                            },
+                            purchasePickerProducts = purchasePickerProducts,
+                            onSearchPurchaseProducts = { backofficeVm.setPurchaseProductQuery(it) }
                         )
                         MainTab.MORE -> MoreMenuScreen(
                             session = session,
@@ -839,7 +848,11 @@ private fun MainAppShell(
                     contextForPrint = ctx,
                     onCompleted = { showQuickSaleDialog = false }
                 )
-            }
+            },
+            onQuickSaleCategoryChange = { posVm.setQuickSaleCategory(it) },
+            onQuickSaleSearchChange = { posVm.setQuickSaleProductQuery(it) },
+            onLoadMoreQuickSaleTools = { posVm.loadMoreQuickSaleTools() },
+            onRepriceQuickCart = { items, mode, curr, cb -> posVm.repriceQuickCartItems(items, mode, curr, cb) }
         )
     }
 

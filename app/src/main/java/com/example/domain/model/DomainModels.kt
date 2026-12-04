@@ -283,9 +283,21 @@ enum class HardwareCategorySpec(
 }
 
 object SupportedProductUnits {
-    val ALL: List<String> = listOf(
-        "قطعة", "كرتون", "دستة", "متر", "كيلو", "لتر", "طقم", "علبة"
+    val RETAIL_UNITS: List<String> = listOf(
+        "قطعة", "حبة", "متر", "سم", "مم", "كيلو", "غرام",
+        "لتر", "مل", "علبة", "قرص", "سيخ", "لوح", "ماسورة",
+        "زوج", "بطاقة", "عصا", "مغلف", "قنينة", "عبوة",
+        "باكيت", "كيس", "ربطة صغيرة"
     )
+
+    val WHOLESALE_UNITS: List<String> = listOf(
+        "كرتون", "صندوق", "سطل", "غالون", "برميل", "شوال",
+        "دبة", "تنكة", "دستة", "طرد", "باليت", "ربطة",
+        "حزمة", "لفة", "رول", "طقم", "طن", "قنطار",
+        "قفص", "سحارة", "كيس كبير"
+    )
+
+    val ALL: List<String> = (RETAIL_UNITS + WHOLESALE_UNITS).distinct()
 }
 
 enum class BulkImportMode(val labelAr: String, val descriptionAr: String) {

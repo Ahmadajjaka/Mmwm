@@ -53,7 +53,11 @@ data class CategoryEntity(
         Index("sku"),
         Index("barcode"),
         Index("defaultSupplierId"),
-        Index("isDeleted")
+        Index("isDeleted"),
+        Index(name = "idx_products_deleted_name", value = ["isDeleted", "name"]),
+        Index(name = "idx_products_deleted_cat_name", value = ["isDeleted", "categoryId", "name"]),
+        Index(name = "idx_products_deleted_qty", value = ["isDeleted", "quantity"]),
+        Index(name = "idx_products_deleted_last_sold", value = ["isDeleted", "lastSoldAt"])
     ]
 )
 data class ProductEntity(
@@ -94,7 +98,11 @@ data class ProductEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("productId"), Index("createdAt")]
+    indices = [
+        Index("productId"),
+        Index("createdAt"),
+        Index(name = "idx_product_prices_deleted_prod_created", value = ["isDeleted", "productId", "createdAt"])
+    ]
 )
 data class ProductPriceEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),

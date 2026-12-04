@@ -371,13 +371,17 @@ fun CashLedgerAndExpensesScreen(
                 0 -> {
                     val receivables = uiState.customers.sumOf { it.currentBalanceUsd }
                     val payables = uiState.suppliers.sumOf { it.currentBalanceUsd }
-                    val inventoryValueUsd = uiState.products.sumOf { p ->
-                        val c = com.example.domain.engine.CurrencyConverter.toUsd(
-                            p.purchasePrice,
-                            CurrencyCode.fromCode(p.purchaseCurrency),
-                            uiState.currentExchangeRate
-                        )
-                        c * p.quantity
+                    val inventoryValueUsd = if (uiState.products.isEmpty()) {
+                        uiState.inventoryCostValueUsd
+                    } else {
+                        uiState.products.sumOf { p ->
+                            val c = com.example.domain.engine.CurrencyConverter.toUsd(
+                                p.purchasePrice,
+                                CurrencyCode.fromCode(p.purchaseCurrency),
+                                uiState.currentExchangeRate
+                            )
+                            c * p.quantity
+                        }
                     }
                     val totalCapital = uiState.capitalEntries.sumOf {
                         if (it.entryType == "REDUCTION") -it.amountUsd else it.amountUsd

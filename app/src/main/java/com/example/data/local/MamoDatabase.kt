@@ -74,7 +74,7 @@ import com.example.data.local.entity.UserEntity
         OtherAssetEntity::class,
         MonthlyReportArchiveEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MamoDatabase : RoomDatabase() {
@@ -220,6 +220,19 @@ abstract class MamoDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_monthly_report_archives_periodMode ON monthly_report_archives(periodMode)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_monthly_report_archives_createdAt ON monthly_report_archives(createdAt)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_monthly_report_archives_isDeleted ON monthly_report_archives(isDeleted)")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_products_deleted_name ON products(isDeleted, name)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_products_deleted_cat_name ON products(isDeleted, categoryId, name)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_products_deleted_qty ON products(isDeleted, quantity)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_products_deleted_last_sold ON products(isDeleted, lastSoldAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_product_prices_deleted_prod_created ON product_prices(isDeleted, productId, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_invoices_active_created ON sales_invoices(isDeleted, isCancelled, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_items_deleted_invoice ON sales_invoice_items(isDeleted, invoiceId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_items_deleted_product ON sales_invoice_items(isDeleted, productId)")
             }
         }
     }

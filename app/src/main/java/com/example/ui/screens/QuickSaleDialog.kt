@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,13 +54,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -93,6 +102,10 @@ fun QuickSaleDialog(
     isSubmitting: Boolean,
     onDismiss: () -> Unit,
     onOpenFullPos: () -> Unit,
+    onQuickSaleCategoryChange: (String?) -> Unit = {},
+    onQuickSaleSearchChange: (String) -> Unit = {},
+    onLoadMoreQuickSaleTools: () -> Unit = {},
+    onRepriceQuickCart: ((List<SaleCartItem>, SalePriceMode, CurrencyCode, (List<SaleCartItem>) -> Unit) -> Unit)? = null,
     onSubmitCartSale: (
         cartItems: List<SaleCartItem>,
         saleMode: SalePriceMode,
@@ -111,21 +124,37 @@ fun QuickSaleDialog(
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
-    val availableProducts = remember(uiState.products) {
-        uiState.products.filter { it.quantity > 0.0 }
+
+    val inMemoryFallbackMode = uiState.products.isNotEmpty() && uiState.quickSaleTools.isEmpty() && uiState.inStockTotalCount == 0
+    val availableProductsFallback = remember(uiState.products, inMemoryFallbackMode) {
+        if (inMemoryFallbackMode) uiState.products.filter { it.quantity > 0.0 } else emptyList()
+    }
+    val effectiveInStockCount = if (inMemoryFallbackMode) availableProductsFallback.size else uiState.inStockTotalCount
+    val effectiveCategoryCounts = remember(inMemoryFallbackMode, availableProductsFallback, uiState.inStockCategoryCounts) {
+        if (inMemoryFallbackMode) {
+            availableProductsFallback.groupingBy { it.categoryId }.eachCount()
+        } else {
+            uiState.inStockCategoryCounts
+        }
     }
 
     var categoryQuery by remember { mutableStateOf("") }
+    var productQueryLocal by remember(uiState.quickSaleProductQuery) { mutableStateOf(uiState.quickSaleProductQuery) }
     val matchingCategories = remember(uiState.categories, categoryQuery) {
         if (categoryQuery.isBlank()) uiState.categories
         else uiState.categories.filter { it.name.contains(categoryQuery.trim(), ignoreCase = true) }
     }
 
-    var selectedCategoryId by remember(uiState.categories, availableProducts) {
-        val firstNonEmpty = uiState.categories.firstOrNull { cat ->
-            availableProducts.any { it.categoryId == cat.id }
-        }?.id ?: uiState.categories.firstOrNull()?.id
-        mutableStateOf<String?>(firstNonEmpty)
+    var selectedCategoryId by remember {
+        mutableStateOf(
+            if (inMemoryFallbackMode) {
+                uiState.categories.firstOrNull { cat ->
+                    availableProductsFallback.any { it.categoryId == cat.id }
+                }?.id ?: uiState.categories.firstOrNull()?.id
+            } else {
+                uiState.quickSaleCategoryId
+            }
+        )
     }
 
     val activeCategoryId = if (categoryQuery.isNotBlank()) {
@@ -135,13 +164,42 @@ fun QuickSaleDialog(
         selectedCategoryId
     }
 
-    val categoryTools = remember(availableProducts, activeCategoryId, categoryQuery, matchingCategories) {
-        when {
-            categoryQuery.isNotBlank() && matchingCategories.isEmpty() -> emptyList()
-            activeCategoryId != null -> availableProducts.filter { it.categoryId == activeCategoryId }
-            else -> availableProducts
+    LaunchedEffect(activeCategoryId, inMemoryFallbackMode) {
+        if (!inMemoryFallbackMode && activeCategoryId != uiState.quickSaleCategoryId) {
+            onQuickSaleCategoryChange(activeCategoryId)
         }
     }
+
+    val categoryTools = remember(
+        inMemoryFallbackMode,
+        availableProductsFallback,
+        uiState.quickSaleTools,
+        activeCategoryId,
+        categoryQuery,
+        matchingCategories,
+        productQueryLocal
+    ) {
+        if (inMemoryFallbackMode) {
+            val q = productQueryLocal.trim()
+            val byCat = when {
+                categoryQuery.isNotBlank() && matchingCategories.isEmpty() -> emptyList()
+                activeCategoryId != null -> availableProductsFallback.filter { it.categoryId == activeCategoryId }
+                else -> availableProductsFallback
+            }
+            if (q.isBlank()) byCat
+            else byCat.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.sku.contains(q, ignoreCase = true) ||
+                    (it.barcode?.contains(q, ignoreCase = true) == true)
+            }
+        } else {
+            if (categoryQuery.isNotBlank() && matchingCategories.isEmpty()) emptyList()
+            else uiState.quickSaleTools
+        }
+    }
+    val categoryToolsTotal = if (inMemoryFallbackMode) categoryTools.size else uiState.quickSaleToolsTotalCount
+    val hasMoreTools = !inMemoryFallbackMode && uiState.hasMoreQuickSaleTools && !(categoryQuery.isNotBlank() && matchingCategories.isEmpty())
+    val hasAnyStock = effectiveInStockCount > 0 || categoryTools.isNotEmpty()
 
     val activeCategoryName = remember(uiState.categories, activeCategoryId, categoryQuery, matchingCategories) {
         when {
@@ -211,17 +269,25 @@ fun QuickSaleDialog(
 
     fun updateSaleModeAndReprice(newMode: SalePriceMode) {
         saleMode = newMode
-        val prodById = uiState.products.associateBy { it.id }
-        for (i in cartItems.indices) {
-            val item = cartItems[i]
-            val p = prodById[item.productId] ?: continue
-            val isWholesale = newMode == SalePriceMode.WHOLESALE
-            cartItems[i] = item.copy(
-                unitPrice = priceInCurrency(p, newMode, currency),
-                priceCurrency = currency,
-                unitName = if (isWholesale) p.wholesaleUnit else p.retailUnit,
-                isWholesale = isWholesale
-            )
+        if (cartItems.isEmpty()) return
+        if (onRepriceQuickCart != null) {
+            onRepriceQuickCart(cartItems.toList(), newMode, currency) { repriced ->
+                cartItems.clear()
+                cartItems.addAll(repriced)
+            }
+        } else {
+            val prodById = (uiState.products + categoryTools).associateBy { it.id }
+            for (i in cartItems.indices) {
+                val item = cartItems[i]
+                val p = prodById[item.productId] ?: continue
+                val isWholesale = newMode == SalePriceMode.WHOLESALE
+                cartItems[i] = item.copy(
+                    unitPrice = priceInCurrency(p, newMode, currency),
+                    priceCurrency = currency,
+                    unitName = if (isWholesale) p.wholesaleUnit else p.retailUnit,
+                    isWholesale = isWholesale
+                )
+            }
         }
     }
 
@@ -308,72 +374,109 @@ fun QuickSaleDialog(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (availableProducts.isEmpty()) {
+                    if (!hasAnyStock) {
                         Text(
                             "لا توجد أدوات أو أصناف متوفرة في المخزون حالياً. أضف أصنافاً من تبويب المخزون أولاً.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error
                         )
                     } else {
-                        // 1. Category Input + Category Chips
+                        // 1. Category Input + Category Chips + Quick Product Search
                         Text(
-                            "١) اختر أو اكتب اسم التصنيف",
+                            "١) اختر أو اكتب اسم التصنيف أو ابحث عن الصنف",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        OutlinedTextField(
-                            value = categoryQuery,
-                            onValueChange = { q ->
-                                categoryQuery = q
-                                if (q.isNotBlank()) {
-                                    val firstMatch = uiState.categories.firstOrNull {
-                                        it.name.contains(q.trim(), ignoreCase = true)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = categoryQuery,
+                                onValueChange = { q ->
+                                    categoryQuery = q
+                                    if (q.isNotBlank()) {
+                                        val firstMatch = uiState.categories.firstOrNull {
+                                            it.name.contains(q.trim(), ignoreCase = true)
+                                        }
+                                        if (firstMatch != null) {
+                                            selectedCategoryId = firstMatch.id
+                                            onQuickSaleCategoryChange(firstMatch.id)
+                                        }
                                     }
-                                    if (firstMatch != null) {
-                                        selectedCategoryId = firstMatch.id
+                                },
+                                label = { Text("اسم التصنيف...") },
+                                placeholder = { Text("عدد يدوية، كهرباء...") },
+                                leadingIcon = { Icon(Icons.Filled.Category, contentDescription = null) },
+                                trailingIcon = {
+                                    if (categoryQuery.isNotEmpty()) {
+                                        IconButton(onClick = { categoryQuery = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "مسح")
+                                        }
                                     }
-                                }
-                            },
-                            label = { Text("اكتب اسم التصنيف...") },
-                            placeholder = { Text("مثال: عدد يدوية، كهربائيات، سباكة...") },
-                            leadingIcon = { Icon(Icons.Filled.Category, contentDescription = null) },
-                            trailingIcon = {
-                                if (categoryQuery.isNotEmpty()) {
-                                    IconButton(onClick = { categoryQuery = "" }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "مسح")
+                                },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_sale_category_input")
+                            )
+
+                            OutlinedTextField(
+                                value = productQueryLocal,
+                                onValueChange = { q ->
+                                    productQueryLocal = q
+                                    onQuickSaleSearchChange(q)
+                                },
+                                label = { Text("بحث بالاسم/SKU...") },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (productQueryLocal.isNotEmpty()) {
+                                        IconButton(onClick = {
+                                            productQueryLocal = ""
+                                            onQuickSaleSearchChange("")
+                                        }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "مسح")
+                                        }
                                     }
-                                }
-                            },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("quick_sale_category_input")
-                        )
+                                },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_sale_product_search_input")
+                            )
+                        }
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (categoryQuery.isBlank()) {
                                 item {
                                     FilterChip(
                                         selected = activeCategoryId == null,
-                                        onClick = { selectedCategoryId = null },
-                                        label = { Text("الكل (${availableProducts.size})") },
+                                        onClick = {
+                                            selectedCategoryId = null
+                                            onQuickSaleCategoryChange(null)
+                                        },
+                                        label = { Text("الكل ($effectiveInStockCount)") },
                                         modifier = Modifier.testTag("quick_sale_category_all")
                                     )
                                 }
                             }
                             items(matchingCategories, key = { it.id }) { cat ->
-                                val countInCat = availableProducts.count { it.categoryId == cat.id }
+                                val countInCat = effectiveCategoryCounts[cat.id] ?: 0
                                 FilterChip(
                                     selected = activeCategoryId == cat.id,
-                                    onClick = { selectedCategoryId = cat.id },
+                                    onClick = {
+                                        selectedCategoryId = cat.id
+                                        onQuickSaleCategoryChange(cat.id)
+                                    },
                                     label = { Text("${cat.name} ($countInCat)") },
                                     modifier = Modifier.testTag("quick_sale_category_${cat.id}")
                                 )
                             }
                         }
 
-                        // 2. All Tools in Selected Category
+                        // 2. Virtualized Tools in Selected Category (LazyColumn for 50k+ scalability)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -395,7 +498,7 @@ fun QuickSaleDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        "${categoryTools.size} متوفر",
+                                        "$categoryToolsTotal متوفر",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -407,70 +510,67 @@ fun QuickSaleDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                } else if (categoryTools.size <= 12 && !hasMoreTools) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        categoryTools.forEach { prod ->
+                                            QuickSaleToolItemCard(
+                                                prod = prod,
+                                                inCartQty = cartItems.firstOrNull { it.productId == prod.id }?.quantity ?: 0.0,
+                                                dispPrice = priceInCurrency(prod, saleMode, currency),
+                                                saleMode = saleMode,
+                                                currency = currency,
+                                                prefs = prefs,
+                                                ext = ext,
+                                                onClick = { addOrIncrementTool(prod) }
+                                            )
+                                        }
+                                    }
                                 } else {
-                                    categoryTools.forEach { prod ->
-                                        val inCartQty = cartItems.firstOrNull { it.productId == prod.id }?.quantity ?: 0.0
-                                        val dispPrice = priceInCurrency(prod, saleMode, currency)
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (inCartQty > 0.0) ext.profitContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (inCartQty > 0.0) ext.profit else MaterialTheme.colorScheme.outlineVariant
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { addOrIncrementTool(prod) }
-                                                .testTag("quick_sale_tool_${prod.id}")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        prod.name,
-                                                        fontWeight = FontWeight.Bold,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 0, prefs.digitStyle)} ${if (saleMode == SalePriceMode.WHOLESALE) prod.wholesaleUnit else prod.retailUnit} • ${NumberFormatter.formatCurrency(dispPrice, currency, prefs.digitStyle)}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                Spacer(Modifier.width(8.dp))
-                                                if (inCartQty > 0.0) {
-                                                    Surface(shape = RoundedCornerShape(50), color = ext.profit) {
-                                                        Text(
-                                                            "مدرج × ${NumberFormatter.formatNumber(inCartQty, 0, prefs.digitStyle)}",
-                                                            color = Color.White,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                } else {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Icon(
-                                                            Icons.Filled.AddCircle,
-                                                            contentDescription = "إدراج",
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text(
-                                                            "إدراج",
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    }
+                                    val toolsListState = rememberLazyListState()
+                                    val shouldLoadMoreTools by remember(categoryTools.size, hasMoreTools) {
+                                        derivedStateOf {
+                                            if (!hasMoreTools) false
+                                            else {
+                                                val lastVisible = toolsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                                lastVisible >= (categoryTools.size - 5).coerceAtLeast(0)
+                                            }
+                                        }
+                                    }
+                                    LaunchedEffect(toolsListState, hasMoreTools, categoryTools.size) {
+                                        snapshotFlow { shouldLoadMoreTools }
+                                            .distinctUntilChanged()
+                                            .filter { it }
+                                            .collect { onLoadMoreQuickSaleTools() }
+                                    }
+
+                                    LazyColumn(
+                                        state = toolsListState,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 240.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        items(categoryTools, key = { it.id }) { prod ->
+                                            QuickSaleToolItemCard(
+                                                prod = prod,
+                                                inCartQty = cartItems.firstOrNull { it.productId == prod.id }?.quantity ?: 0.0,
+                                                dispPrice = priceInCurrency(prod, saleMode, currency),
+                                                saleMode = saleMode,
+                                                currency = currency,
+                                                prefs = prefs,
+                                                ext = ext,
+                                                onClick = { addOrIncrementTool(prod) }
+                                            )
+                                        }
+                                        if (hasMoreTools) {
+                                            item(key = "quick_sale_load_more") {
+                                                OutlinedButton(
+                                                    onClick = onLoadMoreQuickSaleTools,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("quick_sale_load_more_btn")
+                                                ) {
+                                                    Text("عرض المزيد (${categoryTools.size} من $categoryToolsTotal)")
                                                 }
                                             }
                                         }
@@ -781,7 +881,7 @@ fun QuickSaleDialog(
                 }
 
                 // Bottom Action Bar
-                if (availableProducts.isNotEmpty()) {
+                if (hasAnyStock) {
                     HorizontalDivider()
                     Row(
                         modifier = Modifier
@@ -911,5 +1011,81 @@ fun QuickSaleDialog(
                 TextButton(onClick = { editingCartItem = null }) { Text("إلغاء") }
             }
         )
+    }
+}
+
+@Composable
+private fun QuickSaleToolItemCard(
+    prod: ProductEntity,
+    inCartQty: Double,
+    dispPrice: Double,
+    saleMode: SalePriceMode,
+    currency: CurrencyCode,
+    prefs: AppPreferences,
+    ext: com.example.ui.theme.MamoExtendedColors,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (inCartQty > 0.0) ext.profitContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (inCartQty > 0.0) ext.profit else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("quick_sale_tool_${prod.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    prod.name,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 0, prefs.digitStyle)} ${if (saleMode == SalePriceMode.WHOLESALE) prod.wholesaleUnit else prod.retailUnit} • ${NumberFormatter.formatCurrency(dispPrice, currency, prefs.digitStyle)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (inCartQty > 0.0) {
+                Surface(shape = RoundedCornerShape(50), color = ext.profit) {
+                    Text(
+                        "مدرج × ${NumberFormatter.formatNumber(inCartQty, 0, prefs.digitStyle)}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.AddCircle,
+                        contentDescription = "إدراج",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "إدراج",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
     }
 }

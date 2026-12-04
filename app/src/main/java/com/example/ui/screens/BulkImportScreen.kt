@@ -189,7 +189,7 @@ fun BulkImportScreen(
                             Text("القوالب الرسمية واختيار الملف (XLSX / CSV UTF-8)", fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            "التصنيفات المدعومة: ELE (كهربائية)، SAN (صحية)، BLD (بناء)، GEN (عامة). الوحدات: قطعة، كرتون، دستة، متر، كيلو، لتر، طقم، علبة.",
+                            "التصنيفات المدعومة: ELE (كهربائية)، SAN (صحية)، BLD (بناء)، GEN (عامة). الوحدات: قطعة، كرتون، سطل، غالون، برميل، شوال، دستة، متر، كيلو، لتر، طقم، علبة أو أي وحدة مخصصة.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -857,22 +857,57 @@ object SpreadsheetEngine {
     }
 
     fun normalizeProductUnit(raw: String?): String? {
-        val clean = normalizeArabicNameKey(raw.orEmpty())
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return "قطعة"
+        if (trimmed.length > 32) return null
+        val clean = normalizeArabicNameKey(trimmed)
         if (clean.isBlank()) return "قطعة"
         return when (clean) {
-            "قطعه", "قطعة", "حبه", "حبة", "pcs", "pc", "piece" -> "قطعة"
-            "كرتون", "كرتونه", "كرتونة", "box", "carton" -> "كرتون"
+            "قطعه", "قطعة", "pcs", "pc", "piece", "ea", "each" -> "قطعة"
+            "حبه", "حبة", "unit" -> "حبة"
+            "كرتون", "كرتونه", "كرتونة", "box", "carton", "ctn" -> "كرتون"
+            "صندوق", "case", "crate_box" -> "صندوق"
+            "سطل", "بستله", "بستلة", "جردل", "bucket", "pail" -> "سطل"
+            "غالون", "جالون", "gallon", "gal" -> "غالون"
+            "برميل", "براميل", "barrel", "drum" -> "برميل"
+            "شوال", "شواله", "شوالة", "خيشه", "خيشة", "sack" -> "شوال"
+            "دبه", "دبة", "بيدون", "جركن", "jerrycan", "canister" -> "دبة"
+            "تنكه", "تنكة", "تنك", "tin", "can" -> "تنكة"
             "دسته", "دستة", "درزن", "dozen", "doz" -> "دستة"
-            "متر", "م", "meter", "metre" -> "متر"
+            "طرد", "parcel", "package" -> "طرد"
+            "باليت", "طبليه", "طبلية", "pallet" -> "باليت"
+            "ربطه", "ربطة", "bundle" -> "ربطة"
+            "ربطه صغيره", "ربطة صغيرة" -> "ربطة صغيرة"
+            "حزمه", "حزمة", "bale" -> "حزمة"
+            "لفه", "لفة", "coil" -> "لفة"
+            "رول", "بكره", "بكرة", "roll" -> "رول"
+            "متر", "م", "meter", "metre", "m" -> "متر"
+            "سم", "سنتيمتر", "cm" -> "سم"
+            "مم", "مليمتر", "mm" -> "مم"
             "كيلو", "كيلوغرام", "كجم", "كغ", "kg" -> "كيلو"
-            "لتر", "ليتر", "ل", "liter", "litre" -> "لتر"
+            "غرام", "غ", "جم", "g", "gram" -> "غرام"
+            "طن", "ton", "tonne" -> "طن"
+            "قنطار" -> "قنطار"
+            "قفص", "سحاره", "سحارة", "crate" -> "قفص"
+            "لتر", "ليتر", "ل", "liter", "litre", "l" -> "لتر"
+            "مل", "مليلتر", "ml" -> "مل"
             "طقم", "اطقم", "set", "kit" -> "طقم"
             "علبه", "علبة", "pack", "pkg" -> "علبة"
-            else -> if (clean in SupportedProductUnits.ALL.map { normalizeArabicNameKey(it) }) {
-                SupportedProductUnits.ALL.first { normalizeArabicNameKey(it) == clean }
-            } else {
-                null
-            }
+            "قرص", "ديسك", "disc", "disk" -> "قرص"
+            "سيخ", "قضيب", "rod", "bar" -> "سيخ"
+            "لوح", "الواح", "sheet", "board" -> "لوح"
+            "ماسوره", "ماسورة", "مواسير", "انبوب", "pipe" -> "ماسورة"
+            "زوج", "جوز", "pair" -> "زوج"
+            "بطاقه", "بطاقة", "card" -> "بطاقة"
+            "عصا", "stick" -> "عصا"
+            "مغلف", "ظرف", "envelope" -> "مغلف"
+            "قنينه", "قنينة", "زجاجه", "زجاجة", "bottle" -> "قنينة"
+            "عبوه", "عبوة", "container" -> "عبوة"
+            "باكيت", "packet" -> "باكيت"
+            "كيس", "bag", "pouch" -> "كيس"
+            "كيس كبير", "big bag", "jumbo bag" -> "كيس كبير"
+            else -> SupportedProductUnits.ALL.firstOrNull { normalizeArabicNameKey(it) == clean }
+                ?: trimmed
         }
     }
 

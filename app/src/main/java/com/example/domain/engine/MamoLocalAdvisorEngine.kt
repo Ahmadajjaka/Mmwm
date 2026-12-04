@@ -7,6 +7,23 @@ import com.example.domain.model.DigitStyle
 import com.example.domain.model.StocktakeDraftRow
 import kotlin.math.abs
 
+data class AdvisorInventoryAlertItem(
+    val productName: String,
+    val quantity: Double,
+    val minAlertQuantity: Double,
+    val baseUnit: String
+)
+
+data class AdvisorInventorySnapshot(
+    val totalProductsCount: Int = 0,
+    val outOfStockCount: Int = 0,
+    val lowStockCount: Int = 0,
+    val stagnantCount: Int = 0,
+    val outOfStockTop: List<AdvisorInventoryAlertItem> = emptyList(),
+    val lowStockTop: List<AdvisorInventoryAlertItem> = emptyList(),
+    val stagnantTop: List<AdvisorInventoryAlertItem> = emptyList()
+)
+
 /**
  * المستشار المحاسبي المحلي الذكي (MAMO Local Smart Advisor)
  * يعمل محلياً 100% بالاعتماد على بيانات SQLite الحقيقية دون أي اتصال خارجي أو Gemini API.
@@ -26,6 +43,58 @@ object MamoLocalAdvisorEngine {
         question: String,
         report: ComprehensiveFinancialReport,
         stocktakeRows: List<StocktakeDraftRow>,
+        digitStyle: DigitStyle = DigitStyle.ENGLISH,
+        canViewProfits: Boolean = true,
+        canViewCostPrice: Boolean = true
+    ): String {
+        val outTop = ArrayList<AdvisorInventoryAlertItem>(5)
+        val lowTop = ArrayList<AdvisorInventoryAlertItem>(5)
+        val stagTop = ArrayList<AdvisorInventoryAlertItem>(5)
+        var outCount = 0
+        var lowCount = 0
+        var stagCount = 0
+        for (row in stocktakeRows) {
+            if (row.isOutOfStock) {
+                outCount++
+                if (outTop.size < 5) {
+                    outTop.add(AdvisorInventoryAlertItem(row.productName, row.systemQty, row.minAlertQuantity, row.baseUnit))
+                }
+            } else if (row.isLowStock) {
+                lowCount++
+                if (lowTop.size < 5) {
+                    lowTop.add(AdvisorInventoryAlertItem(row.productName, row.systemQty, row.minAlertQuantity, row.baseUnit))
+                }
+            }
+            if (row.isSlowMoving && row.systemQty > 0.0) {
+                stagCount++
+                if (stagTop.size < 5) {
+                    stagTop.add(AdvisorInventoryAlertItem(row.productName, row.systemQty, row.minAlertQuantity, row.baseUnit))
+                }
+            }
+        }
+        val snapshot = AdvisorInventorySnapshot(
+            totalProductsCount = report.totalProductsCount.coerceAtLeast(stocktakeRows.size),
+            outOfStockCount = outCount,
+            lowStockCount = lowCount,
+            stagnantCount = stagCount.coerceAtLeast(report.stagnantProductsCount),
+            outOfStockTop = outTop,
+            lowStockTop = lowTop,
+            stagnantTop = stagTop
+        )
+        return answerQuestion(
+            question = question,
+            report = report,
+            inventorySnapshot = snapshot,
+            digitStyle = digitStyle,
+            canViewProfits = canViewProfits,
+            canViewCostPrice = canViewCostPrice
+        )
+    }
+
+    fun answerQuestion(
+        question: String,
+        report: ComprehensiveFinancialReport,
+        inventorySnapshot: AdvisorInventorySnapshot,
         digitStyle: DigitStyle = DigitStyle.ENGLISH,
         canViewProfits: Boolean = true,
         canViewCostPrice: Boolean = true
@@ -94,11 +163,29 @@ object MamoLocalAdvisorEngine {
             }.trim()
         }
 
-        // 3) الأصناف الأعلى مبيعاً والأقل مبيعاً والراكدة
+        // 3) تنبيهات النفاد وحد الطلب والجرد (تُفحص قبل بنود الأصناف العامة حتى لا تتداخل مع كلمة "الأصناف")
+        if (q.contains("نفاد") || q.contains("نقص") || q.contains("عجز") || q.contains("حد الطلب") || q.contains("جرد") || q.contains("طلبي")) {
+            return buildString {
+                appendLine("موقف الجرد وتنبيهات المخزون:")
+                appendLine("• إجمالي الأصناف النشطة: ${inventorySnapshot.totalProductsCount} صنف")
+                appendLine("• أصناف نافدة تماماً (الكمية ≤ 0): ${inventorySnapshot.outOfStockCount} صنف")
+                inventorySnapshot.outOfStockTop.forEach {
+                    appendLine("  - ${it.productName} (${it.baseUnit} — حد الطلب: ${fmtNum(it.minAlertQuantity)})")
+                }
+                appendLine("• أصناف وصلت لحد إعادة الطلب: ${inventorySnapshot.lowStockCount} صنف")
+                inventorySnapshot.lowStockTop.forEach {
+                    appendLine("  - ${it.productName}: متبقي ${fmtNum(it.quantity)} ${it.baseUnit} من أصل حد ${fmtNum(it.minAlertQuantity)}")
+                }
+                if (canViewCostPrice) {
+                    appendLine("• قيمة المخزون الإجمالية بالتكلفة: ${fmtDual(bs.inventoryCostValueUsd)}")
+                }
+            }.trim()
+        }
+
+        // 4) الأصناف الأعلى مبيعاً والأقل مبيعاً والراكدة
         if (q.contains("راكد") || q.contains("مبيع") || q.contains("اصناف") || q.contains("منتج") || q.contains("بطيء")) {
             val top = ss.topSellingProducts.take(5)
             val least = ss.leastSellingProducts.take(4)
-            val stagnant = stocktakeRows.filter { it.isSlowMoving && it.systemQty > 0.0 }.take(5)
             return buildString {
                 appendLine("تحليل حركة الأصناف (${report.periodTitle}):")
                 if (top.isEmpty()) {
@@ -116,30 +203,9 @@ object MamoLocalAdvisorEngine {
                         appendLine("  - ${p.productName}: ${fmtNum(p.quantityMoved)} ${p.unitName} (${fmtUsd(p.revenueOrCostUsd)})")
                     }
                 }
-                appendLine("• إجمالي الأصناف الراكدة (لم تُبع منذ +30 يوماً): ${report.stagnantProductsCount} صنف")
-                stagnant.forEach { s ->
-                    appendLine("  - ${s.productName} | متاح: ${fmtNum(s.systemQty)} ${s.baseUnit}")
-                }
-            }.trim()
-        }
-
-        // 4) تنبيهات النفاد وحد الطلب والجرد
-        if (q.contains("نفاد") || q.contains("نقص") || q.contains("عجز") || q.contains("حد الطلب") || q.contains("جرد") || q.contains("طلبي")) {
-            val outOfStock = stocktakeRows.filter { it.isOutOfStock }
-            val lowStock = stocktakeRows.filter { !it.isOutOfStock && it.isLowStock }
-            return buildString {
-                appendLine("موقف الجرد وتنبيهات المخزون:")
-                appendLine("• إجمالي الأصناف النشطة: ${report.totalProductsCount} صنف")
-                appendLine("• أصناف نافدة تماماً (الكمية ≤ 0): ${outOfStock.size} صنف")
-                outOfStock.take(5).forEach {
-                    appendLine("  - ${it.productName} (حد الطلب: ${fmtNum(it.minAlertQuantity)})")
-                }
-                appendLine("• أصناف وصلت لحد إعادة الطلب: ${lowStock.size} صنف")
-                lowStock.take(5).forEach {
-                    appendLine("  - ${it.productName}: متبقي ${fmtNum(it.systemQty)} من أصل حد ${fmtNum(it.minAlertQuantity)}")
-                }
-                if (canViewCostPrice) {
-                    appendLine("• قيمة المخزون الإجمالية بالتكلفة: ${fmtDual(bs.inventoryCostValueUsd)}")
+                appendLine("• إجمالي الأصناف الراكدة (لم تُبع منذ +30 يوماً): ${inventorySnapshot.stagnantCount} صنف")
+                inventorySnapshot.stagnantTop.forEach { s ->
+                    appendLine("  - ${s.productName} | متاح: ${fmtNum(s.quantity)} ${s.baseUnit}")
                 }
             }.trim()
         }

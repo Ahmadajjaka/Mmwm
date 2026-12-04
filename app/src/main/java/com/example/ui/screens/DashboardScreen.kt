@@ -555,7 +555,9 @@ fun DashboardScreen(
         }
 
         // 5) شريط تنبيه الأصناف منخفضة المخزون
-        if (uiState.lowStockProducts.isNotEmpty()) {
+        val alertLowTotal = uiState.lowStockTotalCount + uiState.outOfStockTotalCount
+        val alertLowCount = if (alertLowTotal > 0) alertLowTotal else uiState.lowStockProducts.size
+        if (alertLowCount > 0) {
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -587,7 +589,7 @@ fun DashboardScreen(
                         }
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = "لديك ${NumberFormatter.formatNumber(uiState.lowStockProducts.size.toDouble(), 0, prefs.digitStyle)} أصناف منخفضة المخزون يجب إعادة طلبها",
+                            text = "لديك ${NumberFormatter.formatNumber(alertLowCount.toDouble(), 0, prefs.digitStyle)} أصناف منخفضة المخزون يجب إعادة طلبها",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
                             color = ext.forestGreen,

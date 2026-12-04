@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -407,11 +410,133 @@ private fun LegendDot(color: Color, label: String) {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+fun LazyListScope.localSmartAdvisorItems(
+    report: ComprehensiveFinancialReport,
+    messages: List<AdvisorChatMessage>,
+    isAdvisorThinking: Boolean,
+    input: String,
+    onInputChange: (String) -> Unit,
+    onSendQuestion: (String) -> Unit
+) {
+    item(key = "advisor_header_and_insights") {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = ExecutiveCharcoal,
+                border = BorderStroke(1.dp, ExecutiveGold.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Psychology, contentDescription = null, tint = ExecutiveGold)
+                        Text("المستشار المحاسبي المحلي الذكي", color = ExecutiveGoldSoft, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Filled.OfflineBolt, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                        Text(
+                            "يعمل 100% محلياً من قاعدة SQLite دون إنترنت أو Gemini API",
+                            color = Color(0xFF4ADE80),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            if (report.smartInsights.isNotEmpty()) {
+                ReportSummaryCard(title = "مؤشرات ذكية مستخلصة تلقائياً") {
+                    report.smartInsights.forEach { insight ->
+                        Text("• $insight", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+
+            Text("أسئلة سريعة مقترحة:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MamoLocalAdvisorEngine.suggestedQuestions.forEachIndexed { idx, q ->
+                    FilterChip(
+                        selected = false,
+                        enabled = !isAdvisorThinking,
+                        onClick = { onSendQuestion(q) },
+                        label = { Text(q, fontSize = 11.sp) },
+                        modifier = Modifier.testTag("advisor_quick_q_$idx")
+                    )
+                }
+            }
+        }
+    }
+
+    items(items = messages, key = { it.id }) { msg ->
+        val align = if (msg.isUser) Alignment.End else Alignment.Start
+        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = align) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (msg.isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, if (msg.isUser) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else ExecutiveGold.copy(alpha = 0.35f)),
+                modifier = Modifier.widthIn(max = 520.dp)
+            ) {
+                Text(
+                    text = msg.text,
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+    }
+
+    if (isAdvisorThinking) {
+        item(key = "advisor_thinking_indicator") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "جاري تحليل البيانات المحاسبية والمخزون في الخلفية...",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
+    item(key = "advisor_input_bar") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = onInputChange,
+                placeholder = { Text("اسأل المستشار عن الأرباح، الكاش، الديون، الراكد...") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("advisor_question_input")
+            )
+            Button(
+                enabled = !isAdvisorThinking && input.isNotBlank(),
+                onClick = {
+                    if (input.isNotBlank()) {
+                        onSendQuestion(input)
+                        onInputChange("")
+                    }
+                },
+                modifier = Modifier.testTag("advisor_send_btn")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال السؤال")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LocalSmartAdvisorSection(
     report: ComprehensiveFinancialReport,
     messages: List<AdvisorChatMessage>,
-    onSendQuestion: (String) -> Unit
+    onSendQuestion: (String) -> Unit,
+    isAdvisorThinking: Boolean = false
 ) {
     var input by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -451,6 +576,7 @@ fun LocalSmartAdvisorSection(
             MamoLocalAdvisorEngine.suggestedQuestions.forEachIndexed { idx, q ->
                 FilterChip(
                     selected = false,
+                    enabled = !isAdvisorThinking,
                     onClick = { onSendQuestion(q) },
                     label = { Text(q, fontSize = 11.sp) },
                     modifier = Modifier.testTag("advisor_quick_q_$idx")
@@ -479,6 +605,10 @@ fun LocalSmartAdvisorSection(
             }
         }
 
+        if (isAdvisorThinking) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -494,6 +624,7 @@ fun LocalSmartAdvisorSection(
                     .testTag("advisor_question_input")
             )
             Button(
+                enabled = !isAdvisorThinking && input.isNotBlank(),
                 onClick = {
                     if (input.isNotBlank()) {
                         onSendQuestion(input)

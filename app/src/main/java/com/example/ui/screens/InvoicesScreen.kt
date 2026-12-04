@@ -126,7 +126,9 @@ fun InvoicesScreen(
     onSharePurchasePdf: (PurchaseInvoiceEntity) -> Unit,
     onCancelSaleInvoice: (String) -> Unit,
     onCreatePurchase: (List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?) -> Unit,
-    onProcessReturn: (Boolean, String, String, Double, String?) -> Unit
+    onProcessReturn: (Boolean, String, String, Double, String?) -> Unit,
+    purchasePickerProducts: List<ProductEntity> = emptyList(),
+    onSearchPurchaseProducts: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -695,9 +697,16 @@ fun InvoicesScreen(
     }
 
     if (showNewPurchase) {
+        val pickerProducts = if (purchasePickerProducts.isNotEmpty() || uiState.products.isEmpty()) {
+            purchasePickerProducts
+        } else {
+            uiState.products
+        }
         NewPurchaseInvoiceDialog(
-            products = uiState.products,
+            products = pickerProducts,
+            activeProductsCount = if (uiState.activeProductsCount > 0 || uiState.products.isEmpty()) uiState.activeProductsCount else uiState.products.size,
             suppliers = uiState.suppliers,
+            onSearchProducts = onSearchPurchaseProducts,
             onConfirm = { lines, supId, supName, curr, method, paid, disc, notes ->
                 onCreatePurchase(lines, supId, supName, curr, method, paid, disc, notes)
                 showNewPurchase = false
@@ -749,12 +758,15 @@ fun InvoicesScreen(
 @Composable
 private fun NewPurchaseInvoiceDialog(
     products: List<ProductEntity>,
+    activeProductsCount: Int,
     suppliers: List<SupplierEntity>,
+    onSearchProducts: (String) -> Unit,
     onConfirm: (List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedProdId by remember { mutableStateOf(products.firstOrNull()?.id.orEmpty()) }
-    var prodExpanded by remember { mutableStateOf(false) }
+    var selectedProdName by remember { mutableStateOf(products.firstOrNull()?.name.orEmpty()) }
+    var productSearch by remember { mutableStateOf("") }
     var selectedSupId by remember { mutableStateOf<String?>(suppliers.firstOrNull()?.id) }
     var supExpanded by remember { mutableStateOf(false) }
     var qtyText by remember { mutableStateOf("10") }
@@ -763,13 +775,14 @@ private fun NewPurchaseInvoiceDialog(
     var method by remember { mutableStateOf(PaymentMethodType.CASH) }
     var paidText by remember { mutableStateOf("0") }
     val lines = remember { mutableStateListOf<PurchaseLineInput>() }
+    val lineProductNames = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("فاتورة شراء جديدة") },
         text = {
             Column(
-                modifier = Modifier.height(380.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier.height(420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ExposedDropdownMenuBox(expanded = supExpanded, onExpandedChange = { supExpanded = it }) {
@@ -790,22 +803,51 @@ private fun NewPurchaseInvoiceDialog(
                     }
                 }
 
-                if (products.isNotEmpty()) {
-                    ExposedDropdownMenuBox(expanded = prodExpanded, onExpandedChange = { prodExpanded = it }) {
-                        val pName = products.firstOrNull { it.id == selectedProdId }?.name ?: "اختر الصنف"
-                        OutlinedTextField(
-                            value = pName,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("الصنف") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = prodExpanded) },
-                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
-                        )
-                        ExposedDropdownMenu(expanded = prodExpanded, onDismissRequest = { prodExpanded = false }) {
-                            products.forEach { p ->
-                                DropdownMenuItem(text = { Text(p.name) }, onClick = { selectedProdId = p.id; prodExpanded = false })
+                if (activeProductsCount > 0 || products.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = productSearch,
+                        onValueChange = { q ->
+                            productSearch = q
+                            onSearchProducts(q)
+                        },
+                        label = { Text("بحث عن صنف لإضافته (الاسم / SKU)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("purchase_product_search_input")
+                    )
+
+                    if (products.isEmpty()) {
+                        Text("لا توجد أصناف مطابقة للبحث.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().height(128.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(products, key = { it.id }) { p ->
+                                val isSelected = selectedProdId == p.id
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedProdId = p.id
+                                            selectedProdName = p.name
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(p.name, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                                        Text(p.sku, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                             }
                         }
+                    }
+
+                    if (selectedProdName.isNotBlank()) {
+                        Text("الصنف المختار: $selectedProdName", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
 
                     CurrencySwitchRow(selected = curr, onSelect = { curr = it })
@@ -830,6 +872,7 @@ private fun NewPurchaseInvoiceDialog(
                             val q = qtyText.toDoubleOrNull() ?: 0.0
                             val c = costText.toDoubleOrNull() ?: 0.0
                             if (selectedProdId.isNotBlank() && q > 0) {
+                                lineProductNames[selectedProdId] = selectedProdName.ifBlank { selectedProdId }
                                 lines += PurchaseLineInput(selectedProdId, q, c, curr)
                             }
                         },
@@ -840,7 +883,7 @@ private fun NewPurchaseInvoiceDialog(
                 }
 
                 lines.forEach { l ->
-                    val name = products.firstOrNull { it.id == l.productId }?.name ?: ""
+                    val name = lineProductNames[l.productId] ?: products.firstOrNull { it.id == l.productId }?.name.orEmpty()
                     Text("• $name: ${l.quantity} × ${l.unitCostOriginal} ${l.costCurrency.symbolAr}", style = MaterialTheme.typography.bodySmall)
                 }
 

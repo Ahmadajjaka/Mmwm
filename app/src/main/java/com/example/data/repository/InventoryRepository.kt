@@ -3,9 +3,12 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.core.export.SpreadsheetEngine
 import com.example.data.local.MamoDatabase
+import com.example.data.local.dao.CategoryProductCountRow
+import com.example.data.local.dao.CategoryValuationRow
 import com.example.data.local.dao.ExchangeRateDao
 import com.example.data.local.dao.FinanceDao
 import com.example.data.local.dao.InventoryDao
+import com.example.data.local.dao.InventorySummaryStatsRow
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BackupLogEntity
@@ -59,6 +62,10 @@ class InventoryRepository @Inject constructor(
 ) {
     val categories: Flow<List<CategoryEntity>> = inventoryDao.observeCategories()
     val products: Flow<List<ProductEntity>> = inventoryDao.observeProducts()
+    val activeProductCount: Flow<Int> = inventoryDao.observeActiveProductCount()
+    val inStockProductCount: Flow<Int> = inventoryDao.observeInStockProductCount()
+    val categoryProductCounts: Flow<List<CategoryProductCountRow>> = inventoryDao.observeCategoryProductCounts()
+    val inStockCategoryProductCounts: Flow<List<CategoryProductCountRow>> = inventoryDao.observeInStockCategoryProductCounts()
     val latestRate: Flow<ExchangeRateEntity?> = exchangeRateDao.observeLatestRate()
     val rateHistory: Flow<List<ExchangeRateEntity>> = exchangeRateDao.observeRateHistory()
     val allPriceHistory: Flow<List<ProductPriceEntity>> = inventoryDao.observeAllPriceHistory()
@@ -66,6 +73,104 @@ class InventoryRepository @Inject constructor(
 
     fun observeProductMovements(productId: String): Flow<List<StockMovementEntity>> =
         inventoryDao.observeMovementsForProduct(productId)
+
+    fun observeProductsPaged(
+        query: String,
+        categoryId: String?,
+        onlyInStock: Boolean,
+        stockFilter: String = "ALL",
+        stagnantCutoff: Long = 0L,
+        limit: Int = 50
+    ): Flow<List<ProductEntity>> = inventoryDao.observeProductsPaged(
+        query = query.trim(),
+        categoryId = categoryId,
+        onlyInStock = if (onlyInStock) 1 else 0,
+        stockFilter = stockFilter,
+        stagnantCutoff = stagnantCutoff,
+        limit = limit
+    )
+
+    fun observeFilteredProductsCount(
+        query: String,
+        categoryId: String?,
+        onlyInStock: Boolean,
+        stockFilter: String = "ALL",
+        stagnantCutoff: Long = 0L
+    ): Flow<Int> = inventoryDao.observeFilteredProductsCount(
+        query = query.trim(),
+        categoryId = categoryId,
+        onlyInStock = if (onlyInStock) 1 else 0,
+        stockFilter = stockFilter,
+        stagnantCutoff = stagnantCutoff
+    )
+
+    suspend fun getProductsPagedOnce(
+        query: String,
+        categoryId: String? = null,
+        onlyInStock: Boolean = false,
+        stockFilter: String = "ALL",
+        stagnantCutoff: Long = 0L,
+        limit: Int = 50,
+        offset: Int = 0
+    ): List<ProductEntity> = withContext(Dispatchers.IO) {
+        inventoryDao.getProductsPagedOnce(
+            query = query.trim(),
+            categoryId = categoryId,
+            onlyInStock = if (onlyInStock) 1 else 0,
+            stockFilter = stockFilter,
+            stagnantCutoff = stagnantCutoff,
+            limit = limit,
+            offset = offset
+        )
+    }
+
+    suspend fun getProductsByIds(ids: List<String>): List<ProductEntity> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) emptyList()
+        else ids.distinct().chunked(500).flatMap { inventoryDao.getProductsByIds(it) }
+    }
+
+    suspend fun getProductByBarcodeOrSku(code: String): ProductEntity? = withContext(Dispatchers.IO) {
+        val clean = code.trim()
+        if (clean.isEmpty()) null else inventoryDao.getProductByBarcodeOrSku(clean)
+    }
+
+    fun observeInventorySummaryStats(rate: Double, stagnantCutoff: Long): Flow<InventorySummaryStatsRow> =
+        inventoryDao.observeInventorySummaryStats(rate.coerceAtLeast(1.0), stagnantCutoff)
+
+    suspend fun getInventorySummaryStatsOnce(rate: Double, stagnantCutoff: Long): InventorySummaryStatsRow =
+        withContext(Dispatchers.IO) {
+            inventoryDao.getInventorySummaryStatsOnce(rate.coerceAtLeast(1.0), stagnantCutoff)
+        }
+
+    fun observeOutOfStockPreview(limit: Int = 20): Flow<List<ProductEntity>> =
+        inventoryDao.observeOutOfStockPreview(limit)
+
+    fun observeLowStockPreview(limit: Int = 20): Flow<List<ProductEntity>> =
+        inventoryDao.observeLowStockPreview(limit)
+
+    fun observeStagnantPreview(stagnantCutoff: Long, limit: Int = 20): Flow<List<ProductEntity>> =
+        inventoryDao.observeStagnantPreview(stagnantCutoff, limit)
+
+    suspend fun getOutOfStockPreviewOnce(limit: Int = 5): List<ProductEntity> =
+        withContext(Dispatchers.IO) { inventoryDao.getOutOfStockPreviewOnce(limit) }
+
+    suspend fun getLowStockPreviewOnce(limit: Int = 5): List<ProductEntity> =
+        withContext(Dispatchers.IO) { inventoryDao.getLowStockPreviewOnce(limit) }
+
+    suspend fun getStagnantPreviewOnce(stagnantCutoff: Long, limit: Int = 5): List<ProductEntity> =
+        withContext(Dispatchers.IO) { inventoryDao.getStagnantPreviewOnce(stagnantCutoff, limit) }
+
+    suspend fun getAllReorderProductsOnce(): List<ProductEntity> =
+        withContext(Dispatchers.IO) { inventoryDao.getAllReorderProductsOnce() }
+
+    suspend fun getProductsChunk(limit: Int, offset: Int): List<ProductEntity> =
+        withContext(Dispatchers.IO) { inventoryDao.getProductsChunk(limit, offset) }
+
+    fun observeInventoryValueByCategory(rate: Double): Flow<List<CategoryValuationRow>> =
+        inventoryDao.observeInventoryValueByCategory(rate.coerceAtLeast(1.0))
+
+    suspend fun getTopInventoryValueProductsOnce(rate: Double, limit: Int = 60): List<ProductEntity> =
+        withContext(Dispatchers.IO) { inventoryDao.getTopInventoryValueProductsOnce(rate.coerceAtLeast(1.0), limit) }
 
     suspend fun getCurrentRateOrDefault(): Double {
         val today = NumberFormatter.todayDateKey()
@@ -85,74 +190,93 @@ class InventoryRepository @Inject constructor(
         userId: String,
         userName: String,
         dateKey: String = NumberFormatter.todayDateKey()
-    ): Result<ExchangeRateEntity> = runCatching {
-        require(usdToSypRate > 0.0) { "سعر الصرف يجب أن يكون أكبر من صفر" }
-        val now = System.currentTimeMillis()
-        val todayKey = NumberFormatter.todayDateKey(now)
-        val cleanNote = note?.trim()?.takeIf { it.isNotBlank() }
+    ): Result<ExchangeRateEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(usdToSypRate > 0.0) { "سعر الصرف يجب أن يكون أكبر من صفر" }
+            val now = System.currentTimeMillis()
+            val todayKey = NumberFormatter.todayDateKey(now)
+            val cleanNote = note?.trim()?.takeIf { it.isNotBlank() }
 
-        db.withTransaction {
-            val existingForDate = exchangeRateDao.getRateForDate(dateKey)
-            val entry = if (existingForDate != null) {
-                existingForDate.copy(
-                    usdToSypRate = usdToSypRate,
-                    note = cleanNote ?: existingForDate.note,
-                    updatedAt = now
-                )
-            } else {
-                ExchangeRateEntity(
-                    dateKey = dateKey,
-                    usdToSypRate = usdToSypRate,
-                    note = cleanNote,
-                    createdAt = now,
-                    updatedAt = now,
-                    createdBy = userId
-                )
-            }
-            exchangeRateDao.insertRate(entry)
+            db.withTransaction {
+                val existingForDate = exchangeRateDao.getRateForDate(dateKey)
+                val entry = if (existingForDate != null) {
+                    existingForDate.copy(
+                        usdToSypRate = usdToSypRate,
+                        note = cleanNote ?: existingForDate.note,
+                        updatedAt = now
+                    )
+                } else {
+                    ExchangeRateEntity(
+                        dateKey = dateKey,
+                        usdToSypRate = usdToSypRate,
+                        note = cleanNote,
+                        createdAt = now,
+                        updatedAt = now,
+                        createdBy = userId
+                    )
+                }
+                exchangeRateDao.insertRate(entry)
 
-            // Snapshot today's active product prices only on todayKey so past days stay completely isolated
-            if (dateKey == todayKey) {
-                val activeProducts = inventoryDao.getProductsOnce()
-                activeProducts.forEach { product ->
-                    val latestHist = inventoryDao.getLatestPriceHistoryForProduct(product.id)
-                    val sameDaySameRate = latestHist != null &&
-                        NumberFormatter.todayDateKey(latestHist.createdAt) == todayKey &&
-                        abs(latestHist.exchangeRateAtChange - usdToSypRate) < 0.01 &&
-                        abs(latestHist.retailPrice - product.retailPrice) < 0.0001
-                    if (!sameDaySameRate) {
-                        inventoryDao.insertPriceHistory(
-                            ProductPriceEntity(
-                                productId = product.id,
-                                purchasePrice = product.purchasePrice,
-                                purchaseCurrency = product.purchaseCurrency,
-                                wholesalePrice = product.wholesalePrice,
-                                wholesaleCurrency = product.wholesaleCurrency,
-                                retailPrice = product.retailPrice,
-                                retailCurrency = product.retailCurrency,
-                                exchangeRateAtChange = usdToSypRate,
-                                reason = "اعتماد سعر صرف اليوم ($dateKey)",
-                                createdAt = now,
-                                updatedAt = now,
-                                createdBy = userId
-                            )
-                        )
+                // Batch snapshot today's active product prices without N+1 queries (scales to 50,000+ items)
+                if (dateKey == todayKey) {
+                    val latestByProduct = inventoryDao.getLatestPriceHistoriesPerProductOnce()
+                        .associateBy { it.productId }
+                    val chunkSize = 2000
+                    var offset = 0
+                    val priceSnapshots = ArrayList<ProductPriceEntity>(2000)
+                    while (true) {
+                        val productChunk = inventoryDao.getProductsChunk(chunkSize, offset)
+                        if (productChunk.isEmpty()) break
+                        for (product in productChunk) {
+                            val latestHist = latestByProduct[product.id]
+                            val sameDaySameRate = latestHist != null &&
+                                NumberFormatter.todayDateKey(latestHist.createdAt) == todayKey &&
+                                abs(latestHist.exchangeRateAtChange - usdToSypRate) < 0.01 &&
+                                abs(latestHist.retailPrice - product.retailPrice) < 0.0001
+                            if (!sameDaySameRate) {
+                                priceSnapshots.add(
+                                    ProductPriceEntity(
+                                        productId = product.id,
+                                        purchasePrice = product.purchasePrice,
+                                        purchaseCurrency = product.purchaseCurrency,
+                                        wholesalePrice = product.wholesalePrice,
+                                        wholesaleCurrency = product.wholesaleCurrency,
+                                        retailPrice = product.retailPrice,
+                                        retailCurrency = product.retailCurrency,
+                                        exchangeRateAtChange = usdToSypRate,
+                                        reason = "اعتماد سعر صرف اليوم ($dateKey)",
+                                        createdAt = now,
+                                        updatedAt = now,
+                                        createdBy = userId
+                                    )
+                                )
+                            }
+                        }
+                        if (priceSnapshots.size >= 500) {
+                            priceSnapshots.chunked(500).forEach { inventoryDao.insertPriceHistories(it) }
+                            priceSnapshots.clear()
+                        }
+                        if (productChunk.size < chunkSize) break
+                        offset += productChunk.size
+                    }
+                    if (priceSnapshots.isNotEmpty()) {
+                        priceSnapshots.chunked(500).forEach { inventoryDao.insertPriceHistories(it) }
                     }
                 }
-            }
 
-            systemDao.insertAuditLog(
-                AuditLogEntity(
-                    userId = userId,
-                    userName = userName,
-                    actionType = "UPDATE_EXCHANGE_RATE",
-                    entityType = "exchange_rates",
-                    entityId = entry.id,
-                    details = "اعتماد سعر صرف يوم $dateKey: $usdToSypRate ل.س",
-                    createdBy = userId
+                systemDao.insertAuditLog(
+                    AuditLogEntity(
+                        userId = userId,
+                        userName = userName,
+                        actionType = "UPDATE_EXCHANGE_RATE",
+                        entityType = "exchange_rates",
+                        entityId = entry.id,
+                        details = "اعتماد سعر صرف يوم $dateKey: $usdToSypRate ل.س",
+                        createdBy = userId
+                    )
                 )
-            )
-            entry
+                entry
+            }
         }
     }
 
@@ -398,13 +522,13 @@ class InventoryRepository @Inject constructor(
                 errors.add("تصنيف غير معروف «$rawCat» (المدعوم: ELE كهربائية، SAN صحية، BLD بناء، GEN عامة)")
             }
 
-            // Resolve unit (8 supported units)
+            // Resolve unit (preset retail/wholesale units or custom unit up to 32 chars)
             val normalizedUnit = SpreadsheetEngine.normalizeProductUnit(rawUnit)
             val finalUnit = if (normalizedUnit != null) {
                 normalizedUnit
             } else {
-                errors.add("وحدة غير مدعومة «$rawUnit» (المدعومة: ${SupportedProductUnits.ALL.joinToString("، ")})")
-                rawUnit
+                errors.add("اسم الوحدة طويل جداً «$rawUnit» (الحد الأقصى 32 حرفاً)")
+                rawUnit.take(32)
             }
 
             // Numeric fields validation
@@ -1006,11 +1130,11 @@ class InventoryRepository @Inject constructor(
     suspend fun previewBatchReprice(
         categoryId: String?,
         percentageDelta: Double
-    ): List<RepricePreviewItem> {
-        val list = if (categoryId == null) inventoryDao.getProductsOnce()
-        else inventoryDao.getProductsByCategoryOnce(categoryId)
+    ): List<RepricePreviewItem> = withContext(Dispatchers.IO) {
+        val list = if (categoryId == null) inventoryDao.getProductsPagedOnce("", null, 0, "ALL", 0L, 500, 0)
+        else inventoryDao.getProductsByCategoryOnce(categoryId).take(500)
         val factor = 1.0 + (percentageDelta / 100.0)
-        return list.map { p ->
+        list.map { p ->
             RepricePreviewItem(
                 productId = p.id,
                 name = p.name,
@@ -1028,25 +1152,28 @@ class InventoryRepository @Inject constructor(
         percentageDelta: Double,
         userId: String,
         userName: String
-    ): Result<Int> = runCatching {
-        val items = if (categoryId == null) inventoryDao.getProductsOnce()
-        else inventoryDao.getProductsByCategoryOnce(categoryId)
-        require(items.isNotEmpty()) { "لا توجد أصناف لإعادة تسعيرها" }
-        val factor = 1.0 + (percentageDelta / 100.0)
-        val rate = getCurrentRateOrDefault()
-        val now = System.currentTimeMillis()
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val items = if (categoryId == null) inventoryDao.getProductsOnce()
+            else inventoryDao.getProductsByCategoryOnce(categoryId)
+            require(items.isNotEmpty()) { "لا توجد أصناف لإعادة تسعيرها" }
+            val factor = 1.0 + (percentageDelta / 100.0)
+            val rate = getCurrentRateOrDefault()
+            val now = System.currentTimeMillis()
 
-        db.withTransaction {
-            items.forEach { p ->
+            val updatedList = ArrayList<ProductEntity>(items.size)
+            val priceHistoryList = ArrayList<ProductPriceEntity>(items.size)
+            for (p in items) {
                 val newRetail = (p.retailPrice * factor).coerceAtLeast(0.0)
                 val newWholesale = (p.wholesalePrice * factor).coerceAtLeast(0.0)
-                val updated = p.copy(
-                    retailPrice = newRetail,
-                    wholesalePrice = newWholesale,
-                    updatedAt = now
+                updatedList.add(
+                    p.copy(
+                        retailPrice = newRetail,
+                        wholesalePrice = newWholesale,
+                        updatedAt = now
+                    )
                 )
-                inventoryDao.updateProduct(updated)
-                inventoryDao.insertPriceHistory(
+                priceHistoryList.add(
                     ProductPriceEntity(
                         productId = p.id,
                         purchasePrice = p.purchasePrice,
@@ -1057,23 +1184,34 @@ class InventoryRepository @Inject constructor(
                         retailCurrency = p.retailCurrency,
                         exchangeRateAtChange = rate,
                         reason = "إعادة تسعير جماعية (${percentageDelta}%)",
+                        createdAt = now,
+                        updatedAt = now,
                         createdBy = userId
                     )
                 )
             }
-            systemDao.insertAuditLog(
-                AuditLogEntity(
-                    userId = userId,
-                    userName = userName,
-                    actionType = "BATCH_REPRICE",
-                    entityType = "products",
-                    entityId = categoryId,
-                    details = "إعادة تسعير ${items.size} صنف بنسبة $percentageDelta%",
-                    createdBy = userId
+
+            db.withTransaction {
+                updatedList.chunked(500).forEach { chunk ->
+                    inventoryDao.updateProducts(chunk)
+                }
+                priceHistoryList.chunked(500).forEach { chunk ->
+                    inventoryDao.insertPriceHistories(chunk)
+                }
+                systemDao.insertAuditLog(
+                    AuditLogEntity(
+                        userId = userId,
+                        userName = userName,
+                        actionType = "BATCH_REPRICE",
+                        entityType = "products",
+                        entityId = categoryId,
+                        details = "إعادة تسعير ${items.size} صنف بنسبة $percentageDelta%",
+                        createdBy = userId
+                    )
                 )
-            )
+            }
+            items.size
         }
-        items.size
     }
 
     /**

@@ -288,7 +288,8 @@ data class StocktakeDraftRow(
     val differenceValueUsd: Double,
     val isLowStock: Boolean,
     val isOutOfStock: Boolean,
-    val isSlowMoving: Boolean
+    val isSlowMoving: Boolean,
+    val wholesaleUnit: String = "كرتون"
 )
 
 @Serializable

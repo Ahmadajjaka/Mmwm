@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,11 +62,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.local.entity.CategoryEntity
@@ -85,6 +92,7 @@ import com.example.domain.engine.NumberFormatter
 import com.example.domain.engine.ProfitEngine
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.StockStatus
+import com.example.domain.model.SupportedProductUnits
 import com.example.domain.model.UserRole
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.CurrencySwitchRow
@@ -93,6 +101,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.InventoryUiState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import java.util.UUID
 
 @Composable
@@ -113,7 +123,8 @@ fun InventoryScreen(
     onApplyReprice: (String?, Double) -> Unit,
     onRecordStocktake: (String, Double, String?) -> Unit,
     observeMovements: (String) -> Flow<List<StockMovementEntity>>,
-    onOpenBulkImport: (() -> Unit)? = null
+    onOpenBulkImport: (() -> Unit)? = null,
+    onLoadMoreProducts: () -> Unit = {}
 ) {
     val canSeeCost = session.role == UserRole.ADMIN || session.permissions.canViewCostPrice
     val canEditPrices = session.role == UserRole.ADMIN || session.permissions.canEditPrices
@@ -223,20 +234,32 @@ fun InventoryScreen(
                 }
             }
 
+            val totalAllCount = if (uiState.totalProductsCount > 0 || uiState.products.isEmpty()) {
+                uiState.totalProductsCount
+            } else {
+                uiState.products.size
+            }
+            val categoryNameById = remember(uiState.categories) {
+                uiState.categories.associate { it.id to it.name }
+            }
+
             // Category Chips
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     FilterChip(
                         selected = uiState.selectedCategoryId == null,
                         onClick = { onSelectCategory(null) },
-                        label = { Text("الكل (${uiState.products.size})") }
+                        label = { Text("الكل ($totalAllCount)") }
                     )
                 }
-                items(uiState.categories) { cat ->
+                items(uiState.categories, key = { it.id }) { cat ->
+                    val catCount = uiState.categoryCounts[cat.id]
                     FilterChip(
                         selected = uiState.selectedCategoryId == cat.id,
                         onClick = { onSelectCategory(cat.id) },
-                        label = { Text(cat.name) }
+                        label = {
+                            Text(if (catCount != null) "${cat.name} ($catCount)" else cat.name)
+                        }
                     )
                 }
             }
@@ -287,14 +310,32 @@ fun InventoryScreen(
                     )
                 }
             } else {
+                val listState = rememberLazyListState()
+                val shouldLoadMore by remember(uiState.filteredProducts.size, uiState.hasMoreProducts) {
+                    derivedStateOf {
+                        if (!uiState.hasMoreProducts) false
+                        else {
+                            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            lastVisible >= (uiState.filteredProducts.size - 6).coerceAtLeast(0)
+                        }
+                    }
+                }
+                LaunchedEffect(listState, uiState.hasMoreProducts, uiState.filteredProducts.size) {
+                    snapshotFlow { shouldLoadMore }
+                        .distinctUntilChanged()
+                        .filter { it }
+                        .collect { onLoadMoreProducts() }
+                }
+
                 LazyColumn(
+                    state = listState,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 84.dp)
                 ) {
                     items(uiState.filteredProducts, key = { it.id }) { prod ->
                         ProductInventoryCard(
                             product = prod,
-                            categoryName = uiState.categories.firstOrNull { it.id == prod.categoryId }?.name ?: "عام",
+                            categoryName = categoryNameById[prod.categoryId] ?: "عام",
                             rate = uiState.currentExchangeRate,
                             prefs = prefs,
                             canSeeCost = canSeeCost,
@@ -304,6 +345,29 @@ fun InventoryScreen(
                             onStocktake = { stocktakeProduct = prod },
                             onShowMovements = { movementsProduct = prod }
                         )
+                    }
+                    if (uiState.filteredTotalCount > 0) {
+                        item(key = "inventory_pagination_footer") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "عرض ${uiState.filteredProducts.size} من أصل ${uiState.filteredTotalCount} صنف",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (uiState.hasMoreProducts) {
+                                    OutlinedButton(
+                                        onClick = onLoadMoreProducts,
+                                        modifier = Modifier.testTag("inventory_load_more_btn")
+                                    ) {
+                                        Text("عرض المزيد (+50)")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -640,13 +704,29 @@ private fun ProductEditorDialog(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = retailUnit, onValueChange = { retailUnit = it }, label = { Text("وحدة المفرق") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = wholesaleUnit, onValueChange = { wholesaleUnit = it }, label = { Text("وحدة الجملة") }, modifier = Modifier.weight(1f))
+                    UnitSelectorField(
+                        label = "وحدة المفرق",
+                        value = retailUnit,
+                        presetUnits = SupportedProductUnits.RETAIL_UNITS,
+                        secondaryPresetUnits = SupportedProductUnits.WHOLESALE_UNITS,
+                        testTagPrefix = "product_retail_unit",
+                        onValueChange = { retailUnit = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                    UnitSelectorField(
+                        label = "وحدة الجملة",
+                        value = wholesaleUnit,
+                        presetUnits = SupportedProductUnits.WHOLESALE_UNITS,
+                        secondaryPresetUnits = SupportedProductUnits.RETAIL_UNITS,
+                        testTagPrefix = "product_wholesale_unit",
+                        onValueChange = { wholesaleUnit = it },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 OutlinedTextField(
                     value = unitsPerWholesale,
                     onValueChange = { unitsPerWholesale = it },
-                    label = { Text("عدد القطع في وحدة الجملة") },
+                    label = { Text("عدد ($retailUnit) في ($wholesaleUnit)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -792,15 +872,48 @@ private fun MultiAddProductsDialog(
 ) {
     val defaultCatId = categories.firstOrNull()?.id.orEmpty()
     val rows = remember { mutableStateListOf(Triple("", "1.0", "1.5")) }
+    var defaultRetailUnit by remember { mutableStateOf("قطعة") }
+    var defaultWholesaleUnit by remember { mutableStateOf("كرتون") }
+    var defaultUnitsPerWholesale by remember { mutableStateOf("12") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("إضافة متعددة سريعة (بالدولار)") },
         text = {
             Column(
-                modifier = Modifier.height(340.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier.height(380.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Text("الوحدات الافتراضية للدفعة (أو اكتب وحدة مخصصة):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UnitSelectorField(
+                        label = "مفرق",
+                        value = defaultRetailUnit,
+                        presetUnits = SupportedProductUnits.RETAIL_UNITS,
+                        secondaryPresetUnits = SupportedProductUnits.WHOLESALE_UNITS,
+                        testTagPrefix = "multi_retail_unit",
+                        onValueChange = { defaultRetailUnit = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                    UnitSelectorField(
+                        label = "جملة",
+                        value = defaultWholesaleUnit,
+                        presetUnits = SupportedProductUnits.WHOLESALE_UNITS,
+                        secondaryPresetUnits = SupportedProductUnits.RETAIL_UNITS,
+                        testTagPrefix = "multi_wholesale_unit",
+                        onValueChange = { defaultWholesaleUnit = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = defaultUnitsPerWholesale,
+                    onValueChange = { defaultUnitsPerWholesale = it },
+                    label = { Text("عدد المفرق في وحدة الجملة") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                HorizontalDivider()
                 rows.forEachIndexed { idx, row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
@@ -832,6 +945,9 @@ private fun MultiAddProductsDialog(
         },
         confirmButton = {
             Button(onClick = {
+                val rUnit = defaultRetailUnit.trim().ifBlank { "قطعة" }
+                val wUnit = defaultWholesaleUnit.trim().ifBlank { "كرتون" }
+                val upw = defaultUnitsPerWholesale.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0
                 val list = rows.filter { it.first.isNotBlank() }.mapIndexed { i, r ->
                     val cost = r.second.toDoubleOrNull() ?: 0.0
                     val sell = r.third.toDoubleOrNull() ?: cost
@@ -839,6 +955,9 @@ private fun MultiAddProductsDialog(
                         name = r.first.trim(),
                         sku = "BULK-${System.currentTimeMillis()}-$i",
                         categoryId = defaultCatId,
+                        retailUnit = rUnit,
+                        wholesaleUnit = wUnit,
+                        unitsPerWholesale = upw,
                         purchasePrice = cost,
                         wholesalePrice = sell,
                         retailPrice = sell,
@@ -851,6 +970,71 @@ private fun MultiAddProductsDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun UnitSelectorField(
+    label: String,
+    value: String,
+    presetUnits: List<String>,
+    secondaryPresetUnits: List<String>,
+    testTagPrefix: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val allOrdered = remember(presetUnits, secondaryPresetUnits) {
+        (presetUnits + secondaryPresetUnits).distinct()
+    }
+    val filteredUnits = remember(value, allOrdered) {
+        val q = value.trim()
+        if (q.isEmpty() || q in allOrdered) allOrdered
+        else allOrdered.filter { it.contains(q, ignoreCase = true) }.ifEmpty { allOrdered }
+    }
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        modifier = modifier
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { typed ->
+                if (typed.length <= 32) {
+                    onValueChange(typed)
+                }
+            },
+            label = { Text(label) },
+            placeholder = { Text("اختر أو اكتب وحدة") },
+            singleLine = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryEditable)
+                .fillMaxWidth()
+                .testTag("${testTagPrefix}_input")
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("اختر وحدة جاهزة أو اكتب أي وحدة مخصصة", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) },
+                onClick = { expanded = false }
+            )
+            HorizontalDivider()
+            filteredUnits.forEach { unit ->
+                DropdownMenuItem(
+                    text = { Text(unit) },
+                    onClick = {
+                        onValueChange(unit)
+                        expanded = false
+                    },
+                    modifier = Modifier.testTag("${testTagPrefix}_option_$unit")
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

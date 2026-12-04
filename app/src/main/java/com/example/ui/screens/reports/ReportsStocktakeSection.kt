@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -59,214 +62,135 @@ import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.StocktakeFilter
 import kotlin.math.abs
 
+private val DEFAULT_STOCKTAKE_UNITS = listOf(
+    "قطعة", "كرتون", "دستة", "سطل", "غالون", "برميل", "شوال", "متر"
+)
+
 @OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun WarehouseStocktakeSection(
+fun LazyListScope.warehouseStocktakeItems(
     report: ComprehensiveFinancialReport,
     rows: List<StocktakeDraftRow>,
+    filteredCount: Int,
+    hasMoreRows: Boolean,
     sessions: List<StocktakeSessionEntity>,
     activeFilter: StocktakeFilter,
     query: String,
     digitStyle: DigitStyle,
     canViewCostPrice: Boolean,
-    isAdmin: Boolean,
     onFilterChange: (StocktakeFilter) -> Unit,
     onQueryChange: (String) -> Unit,
     onCountChange: (String, String) -> Unit,
     onUnitChange: (String, String) -> Unit,
     onResetInputs: () -> Unit,
-    onSaveSession: (title: String, applyReconciliation: Boolean, note: String?) -> Unit,
+    onRequestFinishStocktake: () -> Unit,
+    onLoadMoreRows: () -> Unit,
     onOpenSessionDetails: (StocktakeSessionEntity) -> Unit
 ) {
-    val colors = LocalMamoColors.current
-    var showConfirmModal by remember { mutableStateOf(false) }
-
-    val filteredRows = remember(rows, activeFilter, query) {
-        val q = query.trim().lowercase()
-        rows.filter { row ->
-            val matchFilter = when (activeFilter) {
-                StocktakeFilter.ALL -> true
-                StocktakeFilter.LOW_OR_OUT -> row.isOutOfStock || row.isLowStock
-                StocktakeFilter.REORDER -> row.isLowStock || row.isOutOfStock
-                StocktakeFilter.SLOW_MOVING -> row.isSlowMoving
-                StocktakeFilter.VARIANCES -> abs(row.differenceQty) > 0.0001
-            }
-            val matchQuery = q.isBlank() ||
-                row.productName.lowercase().contains(q) ||
-                row.sku.lowercase().contains(q) ||
-                row.barcode.orEmpty().lowercase().contains(q)
-            matchFilter && matchQuery
+    item(key = "stocktake_header_summary") {
+        val colors = LocalMamoColors.current
+        val varianceRows = remember(rows) { rows.filter { abs(it.differenceQty) > 0.0001 } }
+        val totalShortageUsd = remember(varianceRows) {
+            varianceRows.filter { it.differenceValueUsd < 0 }.sumOf { abs(it.differenceValueUsd) }
         }
-    }
-
-    val varianceRows = remember(rows) { rows.filter { abs(it.differenceQty) > 0.0001 } }
-    val totalShortageUsd = remember(varianceRows) {
-        varianceRows.filter { it.differenceValueUsd < 0 }.sumOf { abs(it.differenceValueUsd) }
-    }
-    val totalSurplusUsd = remember(varianceRows) {
-        varianceRows.filter { it.differenceValueUsd > 0 }.sumOf { it.differenceValueUsd }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ReportSummaryCard(title = "الجرد الشامل للمستودع وتقييم المخزون") {
-            SummaryKeyValueRow("إجمالي الأصناف النشطة", "${report.totalProductsCount} صنف")
-            SummaryKeyValueRow("أصناف نافدة (الكمية ≤ 0)", "${report.lowStockProductsCount} صنف", if (report.lowStockProductsCount > 0) colors.loss else colors.profit)
-            SummaryKeyValueRow("أصناف وصلت لحد الطلب", "${report.reorderAlertProductsCount} صنف", if (report.reorderAlertProductsCount > 0) colors.warning else colors.profit)
-            SummaryKeyValueRow("أصناف راكدة (+30 يوم دون بيع)", "${report.stagnantProductsCount} صنف")
-            if (canViewCostPrice) {
-                SummaryKeyValueRow("قيمة المخزون بالتكلفة", NumberFormatter.formatDualCurrency(report.capitalSheet.inventoryCostValueUsd, report.exchangeRateUsed, digitStyle), ExecutiveGold)
-            }
-            SummaryKeyValueRow("فروقات الجرد الحالية (${varianceRows.size} صنف)", "عجز: ${NumberFormatter.formatCurrency(totalShortageUsd, CurrencyCode.USD, digitStyle)} | زيادة: ${NumberFormatter.formatCurrency(totalSurplusUsd, CurrencyCode.USD, digitStyle)}")
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { showConfirmModal = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("stocktake_finish_btn")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("إنهاء وحفظ الجرد")
-                }
-                OutlinedButton(
-                    onClick = onResetInputs,
-                    modifier = Modifier.testTag("stocktake_reset_btn")
-                ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "إعادة ضبط الجرد")
-                }
-            }
+        val totalSurplusUsd = remember(varianceRows) {
+            varianceRows.filter { it.differenceValueUsd > 0 }.sumOf { it.differenceValueUsd }
         }
-
-        // Search + Filters
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            placeholder = { Text("ابحث بالاسم، رمز الصنف SKU، أو الباركود") },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("stocktake_search_input")
-        )
-
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            StocktakeFilter.entries.forEach { f ->
-                FilterChip(
-                    selected = activeFilter == f,
-                    onClick = { onFilterChange(f) },
-                    label = { Text(f.labelAr, fontSize = 11.5.sp) },
-                    modifier = Modifier.testTag("stocktake_filter_${f.name}")
-                )
-            }
-        }
-
-        // SKU Stocktake Rows
-        if (filteredRows.isEmpty()) {
-            ReportSummaryCard(title = "نتائج الجرد") {
-                Text("لا توجد أصناف مطابقة للفلتر أو البحث المحدد.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            filteredRows.take(150).forEach { row ->
-                val diffColor = when {
-                    row.differenceQty < -0.0001 -> colors.loss
-                    row.differenceQty > 0.0001 -> colors.profit
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ReportSummaryCard(title = "الجرد الشامل للمستودع وتقييم المخزون") {
+                SummaryKeyValueRow("إجمالي الأصناف النشطة", "${report.totalProductsCount} صنف")
+                SummaryKeyValueRow("أصناف نافدة (الكمية ≤ 0)", "${report.lowStockProductsCount} صنف", if (report.lowStockProductsCount > 0) colors.loss else colors.profit)
+                SummaryKeyValueRow("أصناف وصلت لحد الطلب", "${report.reorderAlertProductsCount} صنف", if (report.reorderAlertProductsCount > 0) colors.warning else colors.profit)
+                SummaryKeyValueRow("أصناف راكدة (+30 يوم دون بيع)", "${report.stagnantProductsCount} صنف")
+                if (canViewCostPrice) {
+                    SummaryKeyValueRow("قيمة المخزون بالتكلفة", NumberFormatter.formatDualCurrency(report.capitalSheet.inventoryCostValueUsd, report.exchangeRateUsed, digitStyle), ExecutiveGold)
                 }
-                val diffLabel = when {
-                    row.differenceQty < -0.0001 -> "عجز ${NumberFormatter.formatNumber(abs(row.differenceQty), 2, digitStyle)} ${row.baseUnit}"
-                    row.differenceQty > 0.0001 -> "زيادة +${NumberFormatter.formatNumber(row.differenceQty, 2, digitStyle)} ${row.baseUnit}"
-                    else -> "مطابق ✓"
-                }
+                SummaryKeyValueRow("فروقات الجرد الحالية (${varianceRows.size} صنف)", "عجز: ${NumberFormatter.formatCurrency(totalShortageUsd, CurrencyCode.USD, digitStyle)} | زيادة: ${NumberFormatter.formatCurrency(totalSurplusUsd, CurrencyCode.USD, digitStyle)}")
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        when {
-                            abs(row.differenceQty) > 0.0001 -> diffColor.copy(alpha = 0.5f)
-                            row.isOutOfStock -> colors.loss.copy(alpha = 0.45f)
-                            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                        }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("stocktake_row_${row.sku}")
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(row.productName, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                Text(
-                                    "SKU: ${row.sku} • ${row.categoryName} • المتاح دفترياً: ${NumberFormatter.formatNumber(row.systemQty, 2, digitStyle)} ${row.baseUnit}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Surface(color = diffColor.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
-                                Text(
-                                    text = diffLabel,
-                                    color = diffColor,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = row.countedQtyInputText,
-                                onValueChange = { onCountChange(row.productId, it) },
-                                label = { Text("العدد الفعلي (${row.selectedUnit})") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("stocktake_qty_input_${row.sku}")
-                            )
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    "بالوحدة الأساسية: ${NumberFormatter.formatNumber(row.countedBaseQty, 2, digitStyle)} ${row.baseUnit}",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                if (canViewCostPrice) {
-                                    Text(
-                                        "تكلفة: ${NumberFormatter.formatCurrency(row.unitCostUsd, CurrencyCode.USD, digitStyle)} | مفرق: ${NumberFormatter.formatCurrency(row.retailPriceUsd, CurrencyCode.USD, digitStyle)}",
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-
-                        // Unit switcher (قطعة، كرتون، دستة، متر)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SupportedStocktakeUnit.entries.forEach { u ->
-                                FilterChip(
-                                    selected = row.selectedUnit == u.labelAr,
-                                    onClick = { onUnitChange(row.productId, u.labelAr) },
-                                    label = { Text(u.labelAr, fontSize = 10.5.sp) }
-                                )
-                            }
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = onRequestFinishStocktake,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("stocktake_finish_btn")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("إنهاء وحفظ الجرد")
+                    }
+                    OutlinedButton(
+                        onClick = onResetInputs,
+                        modifier = Modifier.testTag("stocktake_reset_btn")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "إعادة ضبط الجرد")
                     }
                 }
             }
-        }
 
-        // Saved Stocktake Sessions History
-        if (sessions.isNotEmpty()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                placeholder = { Text("ابحث بالاسم، رمز الصنف SKU، أو الباركود") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stocktake_search_input")
+            )
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                StocktakeFilter.entries.forEach { f ->
+                    FilterChip(
+                        selected = activeFilter == f,
+                        onClick = { onFilterChange(f) },
+                        label = { Text(f.labelAr, fontSize = 11.5.sp) },
+                        modifier = Modifier.testTag("stocktake_filter_${f.name}")
+                    )
+                }
+            }
+
+            Text(
+                text = "المعروض: ${rows.size} من أصل $filteredCount صنف",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    if (rows.isEmpty()) {
+        item(key = "stocktake_empty") {
+            ReportSummaryCard(title = "نتائج الجرد") {
+                Text("لا توجد أصناف مطابقة للفلتر أو البحث المحدد.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    } else {
+        items(items = rows, key = { it.productId }) { row ->
+            StocktakeDraftRowCard(
+                row = row,
+                digitStyle = digitStyle,
+                canViewCostPrice = canViewCostPrice,
+                onCountChange = onCountChange,
+                onUnitChange = onUnitChange
+            )
+        }
+        if (hasMoreRows) {
+            item(key = "stocktake_load_more") {
+                OutlinedButton(
+                    onClick = onLoadMoreRows,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stocktake_load_more_btn")
+                ) {
+                    Icon(Icons.Filled.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("عرض المزيد (+50 صنفاً) — المتبقي ${(filteredCount - rows.size).coerceAtLeast(0)}")
+                }
+            }
+        }
+    }
+
+    if (sessions.isNotEmpty()) {
+        item(key = "stocktake_sessions_history") {
+            val colors = LocalMamoColors.current
             ReportSummaryCard(title = "سجل جلسات الجرد السابقة (${sessions.size})") {
                 sessions.take(20).forEach { sess ->
                     Row(
@@ -303,84 +227,321 @@ fun WarehouseStocktakeSection(
             }
         }
     }
+}
 
-    if (showConfirmModal) {
-        var sessionTitle by remember { mutableStateOf("جرد المستودع - ${report.periodTitle}") }
-        var sessionNote by remember { mutableStateOf("") }
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StocktakeDraftRowCard(
+    row: StocktakeDraftRow,
+    digitStyle: DigitStyle,
+    canViewCostPrice: Boolean,
+    onCountChange: (String, String) -> Unit,
+    onUnitChange: (String, String) -> Unit
+) {
+    val colors = LocalMamoColors.current
+    val diffColor = when {
+        row.differenceQty < -0.0001 -> colors.loss
+        row.differenceQty > 0.0001 -> colors.profit
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val diffLabel = when {
+        row.differenceQty < -0.0001 -> "عجز ${NumberFormatter.formatNumber(abs(row.differenceQty), 2, digitStyle)} ${row.baseUnit}"
+        row.differenceQty > 0.0001 -> "زيادة +${NumberFormatter.formatNumber(row.differenceQty, 2, digitStyle)} ${row.baseUnit}"
+        else -> "مطابق ✓"
+    }
+    val availableUnits = remember(row.baseUnit, row.wholesaleUnit) {
+        (listOf(row.baseUnit, row.wholesaleUnit) + DEFAULT_STOCKTAKE_UNITS)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
 
-        AlertDialog(
-            onDismissRequest = { showConfirmModal = false },
-            title = { Text("اعتماد وحفظ نتيجة الجرد الفعلي", fontWeight = FontWeight.ExtraBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            when {
+                abs(row.differenceQty) > 0.0001 -> diffColor.copy(alpha = 0.5f)
+                row.isOutOfStock -> colors.loss.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stocktake_row_${row.sku}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(row.productName, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                     Text(
-                        "عدد الأصناف التي بها فروقات: ${varianceRows.size} صنف",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        "العجز المالي: ${NumberFormatter.formatCurrency(totalShortageUsd, CurrencyCode.USD, digitStyle)} • الزيادة المالية: ${NumberFormatter.formatCurrency(totalSurplusUsd, CurrencyCode.USD, digitStyle)}",
-                        fontSize = 12.sp,
-                        color = if (totalShortageUsd > 0) colors.loss else colors.profit
-                    )
-                    OutlinedTextField(
-                        value = sessionTitle,
-                        onValueChange = { sessionTitle = it },
-                        label = { Text("عنوان جلسة الجرد") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = sessionNote,
-                        onValueChange = { sessionNote = it },
-                        label = { Text("ملاحظات الجرد (اختياري)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "اختر بين حفظ معاينة الجرد فقط للمراجعة، أو اعتماد التسوية لتعديل كميات المخزون الفعلية وتسجيل حركات المخزن.",
-                        fontSize = 11.5.sp,
+                        "SKU: ${row.sku} • ${row.categoryName} • المتاح دفترياً: ${NumberFormatter.formatNumber(row.systemQty, 2, digitStyle)} ${row.baseUnit}",
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            },
-            confirmButton = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (isAdmin) {
-                        Button(
-                            onClick = {
-                                onSaveSession(sessionTitle, true, sessionNote.ifBlank { null })
-                                showConfirmModal = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.profit),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("stocktake_reconcile_btn")
-                        ) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("اعتماد وتسوية المخزون وتسجيل الفروقات")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onSaveSession(sessionTitle, false, sessionNote.ifBlank { null })
-                            showConfirmModal = false
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("stocktake_preview_save_btn")
-                    ) {
-                        Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("معاينة وحفظ الجرد فقط (دون تعديل المخزون)")
-                    }
-                    TextButton(
-                        onClick = { showConfirmModal = false },
-                        modifier = Modifier.align(Alignment.End)
-                    ) { Text("إلغاء") }
+                Surface(color = diffColor.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        text = diffLabel,
+                        color = diffColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = row.countedQtyInputText,
+                    onValueChange = { onCountChange(row.productId, it) },
+                    label = { Text("العدد الفعلي (${row.selectedUnit})") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("stocktake_qty_input_${row.sku}")
+                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        "بالوحدة الأساسية: ${NumberFormatter.formatNumber(row.countedBaseQty, 2, digitStyle)} ${row.baseUnit}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (canViewCostPrice) {
+                        Text(
+                            "تكلفة: ${NumberFormatter.formatCurrency(row.unitCostUsd, CurrencyCode.USD, digitStyle)} | مفرق: ${NumberFormatter.formatCurrency(row.retailPriceUsd, CurrencyCode.USD, digitStyle)}",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                availableUnits.forEach { unitLabel ->
+                    FilterChip(
+                        selected = row.selectedUnit == unitLabel,
+                        onClick = { onUnitChange(row.productId, unitLabel) },
+                        label = { Text(unitLabel, fontSize = 10.5.sp) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StocktakeConfirmDialog(
+    report: ComprehensiveFinancialReport,
+    rows: List<StocktakeDraftRow>,
+    digitStyle: DigitStyle,
+    isAdmin: Boolean,
+    onConfirmSave: (title: String, applyReconciliation: Boolean, note: String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalMamoColors.current
+    val varianceRows = remember(rows) { rows.filter { abs(it.differenceQty) > 0.0001 } }
+    val totalShortageUsd = remember(varianceRows) {
+        varianceRows.filter { it.differenceValueUsd < 0 }.sumOf { abs(it.differenceValueUsd) }
+    }
+    val totalSurplusUsd = remember(varianceRows) {
+        varianceRows.filter { it.differenceValueUsd > 0 }.sumOf { it.differenceValueUsd }
+    }
+    var sessionTitle by remember { mutableStateOf("جرد المستودع - ${report.periodTitle}") }
+    var sessionNote by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("اعتماد وحفظ نتيجة الجرد الفعلي", fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "عدد الأصناف التي بها فروقات: ${varianceRows.size} صنف",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+                Text(
+                    "العجز المالي: ${NumberFormatter.formatCurrency(totalShortageUsd, CurrencyCode.USD, digitStyle)} • الزيادة المالية: ${NumberFormatter.formatCurrency(totalSurplusUsd, CurrencyCode.USD, digitStyle)}",
+                    fontSize = 12.sp,
+                    color = if (totalShortageUsd > 0) colors.loss else colors.profit
+                )
+                OutlinedTextField(
+                    value = sessionTitle,
+                    onValueChange = { sessionTitle = it },
+                    label = { Text("عنوان جلسة الجرد") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = sessionNote,
+                    onValueChange = { sessionNote = it },
+                    label = { Text("ملاحظات الجرد (اختياري)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "اختر بين حفظ معاينة الجرد فقط للمراجعة، أو اعتماد التسوية لتعديل كميات المخزون الفعلية وتسجيل حركات المخزن.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                if (isAdmin) {
+                    Button(
+                        onClick = {
+                            onConfirmSave(sessionTitle, true, sessionNote.ifBlank { null })
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.profit),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stocktake_reconcile_btn")
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("اعتماد وتسوية المخزون وتسجيل الفروقات")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        onConfirmSave(sessionTitle, false, sessionNote.ifBlank { null })
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stocktake_preview_save_btn")
+                ) {
+                    Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("معاينة وحفظ الجرد فقط (دون تعديل المخزون)")
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End)
+                ) { Text("إلغاء") }
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WarehouseStocktakeSection(
+    report: ComprehensiveFinancialReport,
+    rows: List<StocktakeDraftRow>,
+    sessions: List<StocktakeSessionEntity>,
+    activeFilter: StocktakeFilter,
+    query: String,
+    digitStyle: DigitStyle,
+    canViewCostPrice: Boolean,
+    isAdmin: Boolean,
+    onFilterChange: (StocktakeFilter) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onCountChange: (String, String) -> Unit,
+    onUnitChange: (String, String) -> Unit,
+    onResetInputs: () -> Unit,
+    onSaveSession: (title: String, applyReconciliation: Boolean, note: String?) -> Unit,
+    onOpenSessionDetails: (StocktakeSessionEntity) -> Unit,
+    filteredCount: Int = rows.size,
+    hasMoreRows: Boolean = false,
+    onLoadMoreRows: () -> Unit = {}
+) {
+    var showConfirmModal by remember { mutableStateOf(false) }
+    val varianceRows = remember(rows) { rows.filter { abs(it.differenceQty) > 0.0001 } }
+    val colors = LocalMamoColors.current
+    val totalShortageUsd = remember(varianceRows) { varianceRows.filter { it.differenceValueUsd < 0 }.sumOf { abs(it.differenceValueUsd) } }
+    val totalSurplusUsd = remember(varianceRows) { varianceRows.filter { it.differenceValueUsd > 0 }.sumOf { it.differenceValueUsd } }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ReportSummaryCard(title = "الجرد الشامل للمستودع وتقييم المخزون") {
+            SummaryKeyValueRow("إجمالي الأصناف النشطة", "${report.totalProductsCount} صنف")
+            SummaryKeyValueRow("أصناف نافدة (الكمية ≤ 0)", "${report.lowStockProductsCount} صنف", if (report.lowStockProductsCount > 0) colors.loss else colors.profit)
+            SummaryKeyValueRow("أصناف وصلت لحد الطلب", "${report.reorderAlertProductsCount} صنف", if (report.reorderAlertProductsCount > 0) colors.warning else colors.profit)
+            SummaryKeyValueRow("أصناف راكدة (+30 يوم دون بيع)", "${report.stagnantProductsCount} صنف")
+            if (canViewCostPrice) {
+                SummaryKeyValueRow("قيمة المخزون بالتكلفة", NumberFormatter.formatDualCurrency(report.capitalSheet.inventoryCostValueUsd, report.exchangeRateUsed, digitStyle), ExecutiveGold)
+            }
+            SummaryKeyValueRow("فروقات الجرد الحالية (${varianceRows.size} صنف)", "عجز: ${NumberFormatter.formatCurrency(totalShortageUsd, CurrencyCode.USD, digitStyle)} | زيادة: ${NumberFormatter.formatCurrency(totalSurplusUsd, CurrencyCode.USD, digitStyle)}")
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { showConfirmModal = true },
+                    modifier = Modifier.weight(1f).testTag("stocktake_finish_btn")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("إنهاء وحفظ الجرد")
+                }
+                OutlinedButton(
+                    onClick = onResetInputs,
+                    modifier = Modifier.testTag("stocktake_reset_btn")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "إعادة ضبط الجرد")
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            placeholder = { Text("ابحث بالاسم، رمز الصنف SKU، أو الباركود") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("stocktake_search_input")
+        )
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StocktakeFilter.entries.forEach { f ->
+                FilterChip(
+                    selected = activeFilter == f,
+                    onClick = { onFilterChange(f) },
+                    label = { Text(f.labelAr, fontSize = 11.5.sp) },
+                    modifier = Modifier.testTag("stocktake_filter_${f.name}")
+                )
+            }
+        }
+
+        rows.take(150).forEach { row ->
+            StocktakeDraftRowCard(
+                row = row,
+                digitStyle = digitStyle,
+                canViewCostPrice = canViewCostPrice,
+                onCountChange = onCountChange,
+                onUnitChange = onUnitChange
+            )
+        }
+        if (hasMoreRows) {
+            OutlinedButton(
+                onClick = onLoadMoreRows,
+                modifier = Modifier.fillMaxWidth().testTag("stocktake_load_more_btn")
+            ) {
+                Icon(Icons.Filled.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("عرض المزيد (+50 صنفاً) — المتبقي ${(filteredCount - rows.size).coerceAtLeast(0)}")
+            }
+        }
+    }
+
+    if (showConfirmModal) {
+        StocktakeConfirmDialog(
+            report = report,
+            rows = rows,
+            digitStyle = digitStyle,
+            isAdmin = isAdmin,
+            onConfirmSave = onSaveSession,
+            onDismiss = { showConfirmModal = false }
         )
     }
 }

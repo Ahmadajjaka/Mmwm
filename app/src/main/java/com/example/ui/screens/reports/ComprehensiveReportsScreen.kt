@@ -48,6 +48,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -102,15 +104,27 @@ fun ComprehensiveReportsScreen(
     val sessionDetails by viewModel.selectedSessionItems.collectAsStateWithLifecycle()
     val archiveModal by viewModel.selectedArchiveReport.collectAsStateWithLifecycle()
     val advisorMessages by viewModel.advisorMessages.collectAsStateWithLifecycle()
+    val isAdvisorThinking by viewModel.isAdvisorThinking.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val shareableFile by viewModel.shareableFile.collectAsStateWithLifecycle()
 
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     var showCustomRangePicker by remember { mutableStateOf(false) }
+    var showStocktakeConfirmModal by remember { mutableStateOf(false) }
+    var advisorInput by remember { mutableStateOf("") }
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val excelSaveLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri ->
         if (uri != null) viewModel.exportCurrentReportExcelToUri(uri)
+    }
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearStatusMessage()
+        }
     }
 
     LaunchedEffect(shareableFile) {
@@ -140,6 +154,7 @@ fun ComprehensiveReportsScreen(
     )
 
     Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
@@ -319,95 +334,117 @@ fun ComprehensiveReportsScreen(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item {
-                        when (selectedTabIndex) {
-                            0 -> ExecutiveKpiDashboardSection(
-                                report = report,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewProfits = state.canViewProfits || state.isAdmin,
-                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
-                                onKpiClick = { viewModel.openKpiDrillDown(it) }
-                            )
-                            1 -> SalesReportSection(
-                                report = report,
-                                salesInvoices = state.periodSalesInvoices,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewProfits = state.canViewProfits || state.isAdmin,
-                                onOpenSaleInvoice = { viewModel.openSaleInvoiceDetails(it) }
-                            )
-                            2 -> PurchasesReportSection(
-                                report = report,
-                                purchaseInvoices = state.periodPurchaseInvoices,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
-                                onOpenPurchaseInvoice = { viewModel.openPurchaseInvoiceDetails(it) }
-                            )
-                            3 -> TrueProfitAccountingSection(
-                                report = report,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewProfits = state.canViewProfits || state.isAdmin,
-                                canViewCostPrice = state.canViewCostPrice || state.isAdmin
-                            )
-                            4 -> WhereMoneyWentSection(
-                                report = report,
-                                digitStyle = state.preferences.digitStyle
-                            )
-                            5 -> CashFlowStatementSection(
-                                report = report,
-                                digitStyle = state.preferences.digitStyle
-                            )
-                            6 -> WarehouseStocktakeSection(
-                                report = report,
-                                rows = state.stocktakeRows,
-                                sessions = state.stocktakeSessions,
-                                activeFilter = state.stocktakeFilter,
-                                query = state.stocktakeQuery,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
-                                isAdmin = state.isAdmin,
-                                onFilterChange = { viewModel.setStocktakeFilter(it) },
-                                onQueryChange = { viewModel.setStocktakeQuery(it) },
-                                onCountChange = { id, txt -> viewModel.updateStocktakeCount(id, txt) },
-                                onUnitChange = { id, u -> viewModel.updateStocktakeUnit(id, u) },
-                                onResetInputs = { viewModel.resetStocktakeInputs() },
-                                onSaveSession = { title, reconcile, note -> viewModel.saveStocktakeSession(title, reconcile, note) },
-                                onOpenSessionDetails = { viewModel.openStocktakeSessionDetails(it) }
-                            )
-                            7 -> CapitalAndBalanceSheetSection(
-                                report = report,
-                                otherAssets = state.otherAssets,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewCostPrice = state.canViewCostPrice || state.isAdmin,
-                                isAdmin = state.isAdmin,
-                                onAddOtherAsset = { name, type, amt, cur, note -> viewModel.addOtherAsset(name, type, amt, cur, note) },
-                                onDeleteOtherAsset = { viewModel.deleteOtherAsset(it) }
-                            )
-                            8 -> ComprehensiveChartsSection(
-                                report = report,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewProfits = state.canViewProfits || state.isAdmin,
-                                canViewCostPrice = state.canViewCostPrice || state.isAdmin
-                            )
-                            9 -> LocalSmartAdvisorSection(
-                                report = report,
-                                messages = advisorMessages,
-                                onSendQuestion = { viewModel.sendAdvisorQuestion(it) }
-                            )
-                            10 -> MonthlyArchivesSection(
-                                archives = state.archives,
-                                digitStyle = state.preferences.digitStyle,
-                                canViewProfits = state.canViewProfits || state.isAdmin,
-                                isAdmin = state.isAdmin,
-                                onSaveArchive = { viewModel.saveCurrentReportToArchive() },
-                                onOpenArchive = { viewModel.openArchivedReport(it) },
-                                onDeleteArchive = { viewModel.deleteArchive(it) }
-                            )
+                    when (selectedTabIndex) {
+                        6 -> warehouseStocktakeItems(
+                            report = report,
+                            rows = state.stocktakeRows,
+                            filteredCount = state.filteredStocktakeCount,
+                            hasMoreRows = state.hasMoreStocktakeRows,
+                            sessions = state.stocktakeSessions,
+                            activeFilter = state.stocktakeFilter,
+                            query = state.stocktakeQuery,
+                            digitStyle = state.preferences.digitStyle,
+                            canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                            onFilterChange = { viewModel.setStocktakeFilter(it) },
+                            onQueryChange = { viewModel.setStocktakeQuery(it) },
+                            onCountChange = { id, txt -> viewModel.updateStocktakeCount(id, txt) },
+                            onUnitChange = { id, u -> viewModel.updateStocktakeUnit(id, u) },
+                            onResetInputs = { viewModel.resetStocktakeInputs() },
+                            onRequestFinishStocktake = { showStocktakeConfirmModal = true },
+                            onLoadMoreRows = { viewModel.loadMoreStocktakeRows() },
+                            onOpenSessionDetails = { viewModel.openStocktakeSessionDetails(it) }
+                        )
+                        9 -> localSmartAdvisorItems(
+                            report = report,
+                            messages = advisorMessages,
+                            isAdvisorThinking = isAdvisorThinking,
+                            input = advisorInput,
+                            onInputChange = { advisorInput = it },
+                            onSendQuestion = { viewModel.sendAdvisorQuestion(it) }
+                        )
+                        else -> item(key = "tab_content_$selectedTabIndex") {
+                            when (selectedTabIndex) {
+                                0 -> ExecutiveKpiDashboardSection(
+                                    report = report,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewProfits = state.canViewProfits || state.isAdmin,
+                                    canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                    onKpiClick = { viewModel.openKpiDrillDown(it) }
+                                )
+                                1 -> SalesReportSection(
+                                    report = report,
+                                    salesInvoices = state.periodSalesInvoices,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewProfits = state.canViewProfits || state.isAdmin,
+                                    onOpenSaleInvoice = { viewModel.openSaleInvoiceDetails(it) }
+                                )
+                                2 -> PurchasesReportSection(
+                                    report = report,
+                                    purchaseInvoices = state.periodPurchaseInvoices,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                    onOpenPurchaseInvoice = { viewModel.openPurchaseInvoiceDetails(it) }
+                                )
+                                3 -> TrueProfitAccountingSection(
+                                    report = report,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewProfits = state.canViewProfits || state.isAdmin,
+                                    canViewCostPrice = state.canViewCostPrice || state.isAdmin
+                                )
+                                4 -> WhereMoneyWentSection(
+                                    report = report,
+                                    digitStyle = state.preferences.digitStyle
+                                )
+                                5 -> CashFlowStatementSection(
+                                    report = report,
+                                    digitStyle = state.preferences.digitStyle
+                                )
+                                7 -> CapitalAndBalanceSheetSection(
+                                    report = report,
+                                    otherAssets = state.otherAssets,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                    isAdmin = state.isAdmin,
+                                    onAddOtherAsset = { name, type, amt, cur, note -> viewModel.addOtherAsset(name, type, amt, cur, note) },
+                                    onDeleteOtherAsset = { viewModel.deleteOtherAsset(it) }
+                                )
+                                8 -> ComprehensiveChartsSection(
+                                    report = report,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewProfits = state.canViewProfits || state.isAdmin,
+                                    canViewCostPrice = state.canViewCostPrice || state.isAdmin
+                                )
+                                10 -> MonthlyArchivesSection(
+                                    archives = state.archives,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewProfits = state.canViewProfits || state.isAdmin,
+                                    isAdmin = state.isAdmin,
+                                    onSaveArchive = { viewModel.saveCurrentReportToArchive() },
+                                    onOpenArchive = { viewModel.openArchivedReport(it) },
+                                    onDeleteArchive = { viewModel.deleteArchive(it) }
+                                )
+                            }
                         }
+                    }
+                    item(key = "reports_bottom_spacer") {
                         Spacer(Modifier.height(24.dp))
                     }
                 }
             }
         }
+    }
+
+    if (showStocktakeConfirmModal && state.report != null) {
+        StocktakeConfirmDialog(
+            report = state.report!!,
+            rows = state.stocktakeRows,
+            digitStyle = state.preferences.digitStyle,
+            isAdmin = state.isAdmin,
+            onConfirmSave = { title, reconcile, note ->
+                viewModel.saveStocktakeSession(title, reconcile, note)
+            },
+            onDismiss = { showStocktakeConfirmModal = false }
+        )
     }
 
     // Custom Date Range Picker Dialog

@@ -56,15 +56,36 @@ data class CashProfitLedger(
     val totalOpenExpectedProfitUsd: Double,
     val itemUnitCostByKey: Map<String, Double> = emptyMap()
 ) {
+    private val eventsByInvoiceId: Map<String, List<CashCollectionProfitEvent>> by lazy(LazyThreadSafetyMode.NONE) {
+        val grouped = HashMap<String, MutableList<CashCollectionProfitEvent>>(invoiceStatuses.size.coerceAtLeast(16))
+        for (ev in events) {
+            val invId = ev.invoiceId ?: continue
+            grouped.getOrPut(invId) { ArrayList(2) }.add(ev)
+        }
+        grouped
+    }
+
+    private val maxEventTimestamp: Long by lazy(LazyThreadSafetyMode.NONE) {
+        events.maxOfOrNull { it.timestamp } ?: 0L
+    }
+
+    private val maxInvoiceTimestamp: Long by lazy(LazyThreadSafetyMode.NONE) {
+        invoiceStatuses.values.maxOfOrNull { it.invoice.createdAt } ?: 0L
+    }
+
     fun eventsInRange(startMillis: Long, endMillis: Long): List<CashCollectionProfitEvent> =
         events.filter { it.timestamp in startMillis..endMillis }
 
     fun invoiceStatusAsOf(invoiceId: String, asOfMillis: Long): InvoiceCashStatus? {
         val live = invoiceStatuses[invoiceId] ?: return null
-        val collectedAsOf = events
-            .filter { it.invoiceId == invoiceId && it.timestamp <= asOfMillis }
-            .sumOf { it.cashCollectedUsd }
-            .coerceIn(0.0, live.netInvoiceTotalUsd)
+        val invEvents = eventsByInvoiceId[invoiceId].orEmpty()
+        var collectedSum = 0.0
+        for (ev in invEvents) {
+            if (ev.timestamp <= asOfMillis) {
+                collectedSum += ev.cashCollectedUsd
+            }
+        }
+        val collectedAsOf = collectedSum.coerceIn(0.0, live.netInvoiceTotalUsd)
         val remainingAsOf = (live.netInvoiceTotalUsd - collectedAsOf).coerceAtLeast(0.0)
         val profitRatio = if (live.netInvoiceTotalUsd > 0.0001) {
             live.totalAccountingProfitUsd / live.netInvoiceTotalUsd
@@ -86,10 +107,29 @@ data class CashProfitLedger(
         )
     }
 
-    fun openExpectedProfitAsOf(asOfMillis: Long): Double =
-        invoiceStatuses.values
-            .filter { it.invoice.createdAt <= asOfMillis }
-            .sumOf { st -> invoiceStatusAsOf(st.invoice.id, asOfMillis)?.expectedProfitUsd ?: 0.0 }
+    fun openExpectedProfitAsOf(asOfMillis: Long): Double {
+        if (asOfMillis >= maxEventTimestamp && asOfMillis >= maxInvoiceTimestamp) {
+            return totalOpenExpectedProfitUsd
+        }
+        var totalExpected = 0.0
+        for ((invId, live) in invoiceStatuses) {
+            if (live.invoice.createdAt > asOfMillis || live.netInvoiceTotalUsd <= 0.0001) continue
+            val invEvents = eventsByInvoiceId[invId].orEmpty()
+            var collected = 0.0
+            for (ev in invEvents) {
+                if (ev.timestamp <= asOfMillis) {
+                    collected += ev.cashCollectedUsd
+                }
+            }
+            val boundedCollected = collected.coerceIn(0.0, live.netInvoiceTotalUsd)
+            val remaining = (live.netInvoiceTotalUsd - boundedCollected).coerceAtLeast(0.0)
+            if (remaining > 0.0001) {
+                val profitRatio = live.totalAccountingProfitUsd / live.netInvoiceTotalUsd
+                totalExpected += remaining * profitRatio
+            }
+        }
+        return totalExpected
+    }
 }
 
 data class PeriodCashProfitTotals(

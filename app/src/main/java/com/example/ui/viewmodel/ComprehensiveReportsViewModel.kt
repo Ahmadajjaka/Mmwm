@@ -12,6 +12,7 @@ import com.example.core.security.AppSigningInfoHelper
 import com.example.data.backup.JsonDatabasePortabilityManager
 import com.example.data.backup.JsonPortableDatabaseBundle
 import com.example.data.backup.JsonRestoreMode
+import com.example.data.local.dao.InventorySummaryStatsRow
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
 import com.example.data.local.entity.CategoryEntity
@@ -37,6 +38,8 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.InventoryRepository
 import com.example.data.repository.StocktakeLineInput
 import com.example.data.repository.TransactionRepository
+import com.example.domain.engine.AdvisorInventoryAlertItem
+import com.example.domain.engine.AdvisorInventorySnapshot
 import com.example.domain.engine.ComprehensiveFinancialEngine
 import com.example.domain.engine.CurrencyConverter
 import com.example.domain.engine.FinancialDatasetInput
@@ -52,14 +55,22 @@ import com.example.domain.model.StocktakeDraftRow
 import com.example.domain.model.SupportedStocktakeUnit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -115,7 +126,9 @@ private data class PeriodSelectionState(
 )
 
 private data class BaseDatasetBundle(
-    val products: List<ProductEntity>,
+    val referencedProducts: List<ProductEntity>,
+    val inventorySummary: InventorySummaryStatsRow,
+    val categoryValuations: Map<String, Double>,
     val categories: List<CategoryEntity>,
     val salesInvoices: List<SalesInvoiceEntity>,
     val salesItems: List<SalesInvoiceItemEntity>,
@@ -133,6 +146,31 @@ private data class BaseDatasetBundle(
     val currentRate: Double
 )
 
+private data class StocktakeQuerySpec(
+    val query: String,
+    val filter: StocktakeFilter,
+    val limit: Int,
+    val editedIds: List<String>
+)
+
+private data class ReportComputationBundle(
+    val period: PeriodSelectionState,
+    val report: ComprehensiveFinancialReport,
+    val periodSales: List<SalesInvoiceEntity>,
+    val periodPurchases: List<PurchaseInvoiceEntity>,
+    val otherAssets: List<OtherAssetEntity>,
+    val prefs: AppPreferences,
+    val session: ActiveSession?
+)
+
+private data class StocktakeBundle(
+    val rows: List<StocktakeDraftRow>,
+    val filteredCount: Int,
+    val hasMore: Boolean,
+    val filter: StocktakeFilter,
+    val query: String
+)
+
 data class ComprehensiveReportsUiState(
     val periodMode: ReportPeriodMode = ReportPeriodMode.MONTHLY,
     val selectedYear: Int = Calendar.getInstance().get(Calendar.YEAR),
@@ -144,6 +182,8 @@ data class ComprehensiveReportsUiState(
     val periodPurchaseInvoices: List<PurchaseInvoiceEntity> = emptyList(),
     val otherAssets: List<OtherAssetEntity> = emptyList(),
     val stocktakeRows: List<StocktakeDraftRow> = emptyList(),
+    val filteredStocktakeCount: Int = 0,
+    val hasMoreStocktakeRows: Boolean = false,
     val stocktakeSessions: List<StocktakeSessionEntity> = emptyList(),
     val stocktakeFilter: StocktakeFilter = StocktakeFilter.ALL,
     val stocktakeQuery: String = "",
@@ -176,6 +216,7 @@ class ComprehensiveReportsViewModel @Inject constructor(
     private val stocktakeUnitOverrides = MutableStateFlow<Map<String, String>>(emptyMap())
     private val stocktakeFilterFlow = MutableStateFlow(StocktakeFilter.ALL)
     private val stocktakeQueryFlow = MutableStateFlow("")
+    private val _stocktakeLimit = MutableStateFlow(STOCKTAKE_PAGE_SIZE)
     private val isBusyFlow = MutableStateFlow(false)
 
     private var latestDataset: FinancialDatasetInput? = null
@@ -183,6 +224,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _isAdvisorThinking = MutableStateFlow(false)
+    val isAdvisorThinking: StateFlow<Boolean> = _isAdvisorThinking.asStateFlow()
 
     private val _drillDownDetail = MutableStateFlow<KpiDrillDownDetail?>(null)
     val drillDownDetail: StateFlow<KpiDrillDownDetail?> = _drillDownDetail.asStateFlow()
@@ -220,14 +264,37 @@ class ComprehensiveReportsViewModel @Inject constructor(
         AppSigningInfoHelper.readCurrentAppSigningFingerprints(context)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val inventoryStatsAndValFlow = inventoryRepository.latestRate.flatMapLatest { rate ->
+        val rateVal = rate?.usdToSypRate ?: 13500.0
+        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
+        combine(
+            inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysAgo),
+            inventoryRepository.observeInventoryValueByCategory(rateVal)
+        ) { summary, catVals ->
+            Triple(summary, catVals.associate { it.categoryId to it.totalCostUsd }, rateVal)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val referencedProductsFlow = combine(
+        transactionRepository.allSalesItems,
+        transactionRepository.allPurchaseItems
+    ) { salesItems, purchaseItems ->
+        (salesItems.asSequence().filter { !it.isDeleted }.map { it.productId } +
+            purchaseItems.asSequence().filter { !it.isDeleted }.map { it.productId }).distinct().toList()
+    }.mapLatest { ids ->
+        inventoryRepository.getProductsByIds(ids)
+    }
+
     private val catalogFlow = combine(
-        inventoryRepository.products,
+        inventoryStatsAndValFlow,
+        referencedProductsFlow,
         inventoryRepository.categories,
-        inventoryRepository.latestRate,
         inventoryRepository.rateHistory,
         transactionRepository.otherAssets
-    ) { prods, cats, latestRate, rates, assets ->
-        arrayOf(prods, cats, latestRate?.usdToSypRate ?: 13500.0, rates, assets)
+    ) { statsTriple, refProds, cats, rates, assets ->
+        arrayOf(statsTriple, refProds, cats, rates, assets)
     }
 
     private val ledgerPart1Flow = combine(
@@ -252,10 +319,13 @@ class ComprehensiveReportsViewModel @Inject constructor(
 
     @Suppress("UNCHECKED_CAST")
     private val datasetFlow = combine(catalogFlow, ledgerPart1Flow, ledgerPart2Flow) { cat, p1, p2 ->
+        val statsTriple = cat[0] as Triple<InventorySummaryStatsRow, Map<String, Double>, Double>
         BaseDatasetBundle(
-            products = cat[0] as List<ProductEntity>,
-            categories = cat[1] as List<CategoryEntity>,
-            currentRate = cat[2] as Double,
+            referencedProducts = cat[1] as List<ProductEntity>,
+            inventorySummary = statsTriple.first,
+            categoryValuations = statsTriple.second,
+            currentRate = statsTriple.third,
+            categories = cat[2] as List<CategoryEntity>,
             rateHistory = cat[3] as List<ExchangeRateEntity>,
             otherAssets = cat[4] as List<OtherAssetEntity>,
             salesInvoices = p1[0] as List<SalesInvoiceEntity>,
@@ -272,45 +342,14 @@ class ComprehensiveReportsViewModel @Inject constructor(
         )
     }
 
-    private val metaFlow = combine(
-        preferencesRepository.preferences,
-        authRepository.activeSession,
-        transactionRepository.stocktakeSessions,
-        transactionRepository.monthlyArchives,
-        isBusyFlow
-    ) { prefs, session, sessions, archives, busy ->
-        arrayOf(prefs, session, sessions, archives, busy)
-    }
-
-    private val stocktakeControlsFlow = combine(
-        stocktakeInputs,
-        stocktakeUnitOverrides,
-        stocktakeFilterFlow,
-        stocktakeQueryFlow
-    ) { inputs, units, filter, query ->
-        arrayOf(inputs, units, filter, query)
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    val uiState: StateFlow<ComprehensiveReportsUiState> = combine(
+    private val reportBundleFlow = combine(
         datasetFlow,
         periodSelection,
-        metaFlow,
-        stocktakeControlsFlow
-    ) { data, period, meta, stCtrl ->
-        val prefs = meta[0] as AppPreferences
-        val session = meta[1] as ActiveSession?
-        val sessions = meta[2] as List<StocktakeSessionEntity>
-        val archives = meta[3] as List<MonthlyReportArchiveEntity>
-        val busy = meta[4] as Boolean
-
-        val inputCounts = stCtrl[0] as Map<String, String>
-        val unitOverrides = stCtrl[1] as Map<String, String>
-        val stFilter = stCtrl[2] as StocktakeFilter
-        val stQuery = stCtrl[3] as String
-
+        preferencesRepository.preferences,
+        authRepository.activeSession
+    ) { data, period, prefs, session ->
         val input = FinancialDatasetInput(
-            products = data.products,
+            products = data.referencedProducts,
             categories = data.categories,
             salesInvoices = data.salesInvoices,
             salesItems = data.salesItems,
@@ -325,7 +364,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
             cashClosings = data.cashClosings,
             otherAssets = data.otherAssets,
             rateHistory = data.rateHistory,
-            currentExchangeRate = data.currentRate
+            currentExchangeRate = data.currentRate,
+            inventorySummaryOverride = data.inventorySummary,
+            categoryValuationOverride = data.categoryValuations
         )
         val window = ComprehensiveFinancialEngine.resolvePeriodWindow(
             mode = period.mode,
@@ -350,84 +391,161 @@ class ComprehensiveReportsViewModel @Inject constructor(
             .filter { !it.isDeleted && !it.isCancelled && it.createdAt in window.startMillis..window.endMillis }
             .sortedByDescending { it.createdAt }
 
-        val categoryMap = data.categories.associateBy { it.id }
-        val now = System.currentTimeMillis()
-        val thirtyDaysAgo = now - 30L * 86_400_000L
+        ReportComputationBundle(
+            period = period,
+            report = report,
+            periodSales = periodSales,
+            periodPurchases = periodPurchases,
+            otherAssets = data.otherAssets.filter { !it.isDeleted },
+            prefs = prefs,
+            session = session
+        )
+    }.flowOn(Dispatchers.Default)
 
-        val allDraftRows = data.products.filter { !it.isDeleted }.map { prod ->
-            val selectedUnit = unitOverrides[prod.id] ?: prod.retailUnit.ifBlank { SupportedStocktakeUnit.PIECE.labelAr }
-            val inputText = inputCounts[prod.id] ?: formatCleanNumber(prod.quantity)
-            val parsedVal = inputText.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: prod.quantity
-            val countedBase = if (inputCounts.containsKey(prod.id)) {
-                convertCountToBaseUnits(parsedVal, selectedUnit, prod.retailUnit, prod.unitsPerWholesale)
-            } else {
-                prod.quantity
+    @OptIn(FlowPreview::class)
+    private val debouncedStocktakeQueryFlow = stocktakeQueryFlow
+        .debounce { if (it.isBlank()) 0L else 180L }
+        .distinctUntilChanged()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val pagedStocktakeProductsFlow = combine(
+        debouncedStocktakeQueryFlow,
+        stocktakeFilterFlow,
+        _stocktakeLimit,
+        stocktakeInputs
+    ) { q, filter, limit, inputs ->
+        StocktakeQuerySpec(q, filter, limit, inputs.keys.toList())
+    }.flatMapLatest { spec ->
+        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
+        if (spec.filter == StocktakeFilter.VARIANCES) {
+            flow {
+                val edited = inventoryRepository.getProductsByIds(spec.editedIds)
+                val qLower = spec.query.trim().lowercase()
+                val matched = edited.filter { p ->
+                    !p.isDeleted && (qLower.isBlank() ||
+                        p.name.lowercase().contains(qLower) ||
+                        p.sku.lowercase().contains(qLower) ||
+                        p.barcode.orEmpty().lowercase().contains(qLower))
+                }
+                emit(Triple(matched.take(spec.limit), matched.size, spec.limit))
             }
-            val unitCostUsd = CurrencyConverter.toUsd(
-                prod.purchasePrice,
-                CurrencyCode.fromCode(prod.purchaseCurrency),
-                data.currentRate
-            )
-            val retailPriceUsd = CurrencyConverter.toUsd(
-                prod.retailPrice,
-                CurrencyCode.fromCode(prod.retailCurrency),
-                data.currentRate
-            )
-            val diffQty = countedBase - prod.quantity
-            val diffUsd = diffQty * unitCostUsd
-            val isOut = prod.quantity <= 0.0001
-            val isLow = prod.quantity > 0.0001 && prod.quantity <= prod.minAlertQuantity
-            val isSlow = prod.quantity > 0.0 && (prod.lastSoldAt == null || prod.lastSoldAt < thirtyDaysAgo)
+        } else {
+            val sqlFilter = when (spec.filter) {
+                StocktakeFilter.LOW_OR_OUT -> "LOW_OR_OUT"
+                StocktakeFilter.REORDER -> "LOW_OR_OUT"
+                StocktakeFilter.SLOW_MOVING -> "STAGNANT"
+                else -> "ALL"
+            }
+            combine(
+                inventoryRepository.observeProductsPaged(
+                    query = spec.query,
+                    categoryId = null,
+                    onlyInStock = false,
+                    stockFilter = sqlFilter,
+                    stagnantCutoff = thirtyDaysAgo,
+                    limit = spec.limit
+                ),
+                inventoryRepository.observeFilteredProductsCount(
+                    query = spec.query,
+                    categoryId = null,
+                    onlyInStock = false,
+                    stockFilter = sqlFilter,
+                    stagnantCutoff = thirtyDaysAgo
+                )
+            ) { list, count -> Triple(list, count, spec.limit) }
+        }
+    }
 
-            StocktakeDraftRow(
-                productId = prod.id,
-                sku = prod.sku,
-                barcode = prod.barcode,
-                productName = prod.name,
-                categoryId = prod.categoryId,
-                categoryName = categoryMap[prod.categoryId]?.name ?: "عامة",
-                baseUnit = prod.retailUnit.ifBlank { "قطعة" },
-                unitsPerWholesale = prod.unitsPerWholesale.coerceAtLeast(1.0),
-                systemQty = prod.quantity,
-                minAlertQuantity = prod.minAlertQuantity,
-                unitCostUsd = unitCostUsd,
-                retailPriceUsd = retailPriceUsd,
-                lastSoldAt = prod.lastSoldAt,
-                countedQtyInputText = inputText,
-                selectedUnit = selectedUnit,
-                countedBaseQty = countedBase,
-                differenceQty = diffQty,
-                differenceValueUsd = diffUsd,
-                isLowStock = isLow,
-                isOutOfStock = isOut,
-                isSlowMoving = isSlow
+    private val stocktakeControlsFlow = combine(
+        stocktakeInputs,
+        stocktakeUnitOverrides,
+        stocktakeFilterFlow,
+        stocktakeQueryFlow
+    ) { inputs, units, filter, query ->
+        arrayOf(inputs, units, filter, query)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private val stocktakeBundleFlow = combine(
+        pagedStocktakeProductsFlow,
+        inventoryRepository.categories,
+        inventoryRepository.latestRate,
+        stocktakeControlsFlow
+    ) { pagedTriple, cats, latestRate, ctrl ->
+        val (products, totalCount, limitUsed) = pagedTriple
+        val inputCounts = ctrl[0] as Map<String, String>
+        val unitOverrides = ctrl[1] as Map<String, String>
+        val stFilter = ctrl[2] as StocktakeFilter
+        val stQuery = ctrl[3] as String
+
+        val categoryMap = cats.associateBy { it.id }
+        val currentRate = latestRate?.usdToSypRate ?: 13500.0
+        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
+
+        val mapped = products.filter { !it.isDeleted }.map { prod ->
+            mapProductToStocktakeRow(
+                prod = prod,
+                categoryMap = categoryMap,
+                currentRate = currentRate,
+                inputCounts = inputCounts,
+                unitOverrides = unitOverrides,
+                thirtyDaysAgo = thirtyDaysAgo
             )
         }
+        val finalRows = if (stFilter == StocktakeFilter.VARIANCES) {
+            mapped.filter { abs(it.differenceQty) > 0.0001 }
+        } else {
+            mapped
+        }
+        val effectiveCount = if (stFilter == StocktakeFilter.VARIANCES) finalRows.size else totalCount
+        StocktakeBundle(
+            rows = finalRows,
+            filteredCount = effectiveCount,
+            hasMore = finalRows.size < effectiveCount && limitUsed < effectiveCount,
+            filter = stFilter,
+            query = stQuery
+        )
+    }.flowOn(Dispatchers.Default)
 
-        val perms = session?.permissions
+    private val archiveAndSessionMetaFlow = combine(
+        transactionRepository.stocktakeSessions,
+        transactionRepository.monthlyArchives,
+        isBusyFlow
+    ) { sessions, archives, busy ->
+        Triple(sessions, archives, busy)
+    }
+
+    val uiState: StateFlow<ComprehensiveReportsUiState> = combine(
+        reportBundleFlow,
+        stocktakeBundleFlow,
+        archiveAndSessionMetaFlow
+    ) { repBundle, stBundle, meta ->
+        val perms = repBundle.session?.permissions
         ComprehensiveReportsUiState(
-            periodMode = period.mode,
-            selectedYear = period.year,
-            selectedMonthZeroBased = period.monthZeroBased,
-            customStartMillis = period.customStartMillis,
-            customEndMillis = period.customEndMillis,
-            report = report,
-            periodSalesInvoices = periodSales,
-            periodPurchaseInvoices = periodPurchases,
-            otherAssets = data.otherAssets.filter { !it.isDeleted },
-            stocktakeRows = allDraftRows,
-            stocktakeSessions = sessions,
-            stocktakeFilter = stFilter,
-            stocktakeQuery = stQuery,
-            archives = archives,
-            preferences = prefs,
+            periodMode = repBundle.period.mode,
+            selectedYear = repBundle.period.year,
+            selectedMonthZeroBased = repBundle.period.monthZeroBased,
+            customStartMillis = repBundle.period.customStartMillis,
+            customEndMillis = repBundle.period.customEndMillis,
+            report = repBundle.report,
+            periodSalesInvoices = repBundle.periodSales,
+            periodPurchaseInvoices = repBundle.periodPurchases,
+            otherAssets = repBundle.otherAssets,
+            stocktakeRows = stBundle.rows,
+            filteredStocktakeCount = stBundle.filteredCount,
+            hasMoreStocktakeRows = stBundle.hasMore,
+            stocktakeSessions = meta.first,
+            stocktakeFilter = stBundle.filter,
+            stocktakeQuery = stBundle.query,
+            archives = meta.second,
+            preferences = repBundle.prefs,
             canViewReports = perms?.canViewReports ?: false,
             canViewProfits = perms?.canViewProfits ?: false,
             canViewCostPrice = perms?.canViewCostPrice ?: false,
-            isAdmin = session?.user?.role == "ADMIN",
-            isBusy = busy
+            isAdmin = repBundle.session?.user?.role == "ADMIN",
+            isBusy = meta.third
         )
-    }.flowOn(Dispatchers.Default).stateIn(
+    }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         ComprehensiveReportsUiState()
@@ -491,8 +609,16 @@ class ComprehensiveReportsViewModel @Inject constructor(
             _statusMessage.value = "عرض تفاصيل التكلفة متاح للمدير أو المخوّلين فقط"
             return
         }
-        viewModelScope.launch(Dispatchers.Default) {
-            _drillDownDetail.value = ComprehensiveFinancialEngine.buildKpiDrillDown(key, dataset, window)
+        viewModelScope.launch {
+            val effectiveDataset = if (key == KpiMetricKey.INVENTORY_VALUE) {
+                val topProducts = inventoryRepository.getTopInventoryValueProductsOnce(dataset.currentExchangeRate, 60)
+                dataset.copy(products = topProducts)
+            } else {
+                dataset
+            }
+            _drillDownDetail.value = withContext(Dispatchers.Default) {
+                ComprehensiveFinancialEngine.buildKpiDrillDown(key, effectiveDataset, window)
+            }
         }
     }
 
@@ -562,8 +688,19 @@ class ComprehensiveReportsViewModel @Inject constructor(
     }
 
     // Stocktaking actions
-    fun setStocktakeFilter(filter: StocktakeFilter) { stocktakeFilterFlow.value = filter }
-    fun setStocktakeQuery(query: String) { stocktakeQueryFlow.value = query }
+    fun setStocktakeFilter(filter: StocktakeFilter) {
+        stocktakeFilterFlow.value = filter
+        _stocktakeLimit.value = STOCKTAKE_PAGE_SIZE
+    }
+
+    fun setStocktakeQuery(query: String) {
+        stocktakeQueryFlow.value = query
+        _stocktakeLimit.value = STOCKTAKE_PAGE_SIZE
+    }
+
+    fun loadMoreStocktakeRows() {
+        _stocktakeLimit.update { it + STOCKTAKE_PAGE_SIZE }
+    }
 
     fun updateStocktakeCount(productId: String, rawText: String) {
         stocktakeInputs.update { it + (productId to rawText) }
@@ -571,14 +708,14 @@ class ComprehensiveReportsViewModel @Inject constructor(
 
     fun updateStocktakeUnit(productId: String, unitLabel: String) {
         stocktakeUnitOverrides.update { it + (productId to unitLabel) }
-        // Reset input text only if user hasn't typed a manual count yet so unit conversions stay predictable
         val existingRow = uiState.value.stocktakeRows.firstOrNull { it.productId == productId }
         if (existingRow != null && !stocktakeInputs.value.containsKey(productId)) {
             val converted = convertBaseToSelectedUnit(
-                existingRow.systemQty,
-                unitLabel,
-                existingRow.baseUnit,
-                existingRow.unitsPerWholesale
+                baseQty = existingRow.systemQty,
+                selectedUnit = unitLabel,
+                productBaseUnit = existingRow.baseUnit,
+                productWholesaleUnit = existingRow.wholesaleUnit,
+                unitsPerWholesale = existingRow.unitsPerWholesale
             )
             stocktakeInputs.update { it + (productId to formatCleanNumber(converted)) }
         }
@@ -591,11 +728,6 @@ class ComprehensiveReportsViewModel @Inject constructor(
 
     fun saveStocktakeSession(title: String, applyReconciliation: Boolean, note: String?) {
         val state = uiState.value
-        val rows = state.stocktakeRows
-        if (rows.isEmpty()) {
-            _statusMessage.value = "لا توجد أصناف في المخزون للجرد"
-            return
-        }
         val user = authRepository.activeSession.value?.user
         if (user == null) {
             _statusMessage.value = "يرجى تسجيل الدخول أولاً"
@@ -603,6 +735,28 @@ class ComprehensiveReportsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             isBusyFlow.value = true
+            val currentRate = state.report?.exchangeRateUsed ?: inventoryRepository.getCurrentRateOrDefault()
+            val categories = withContext(Dispatchers.IO) { inventoryRepository.categories.first() }
+            val categoryMap = categories.associateBy { it.id }
+            val inputCounts = stocktakeInputs.value
+            val unitOverrides = stocktakeUnitOverrides.value
+            val editedIds = (inputCounts.keys + unitOverrides.keys).distinct()
+            val editedRows = if (editedIds.isNotEmpty()) {
+                val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
+                withContext(Dispatchers.IO) { inventoryRepository.getProductsByIds(editedIds) }
+                    .filter { !it.isDeleted }
+                    .map { prod ->
+                        mapProductToStocktakeRow(prod, categoryMap, currentRate, inputCounts, unitOverrides, thirtyDaysAgo)
+                    }
+            } else {
+                emptyList()
+            }
+            val rows = (editedRows + state.stocktakeRows).distinctBy { it.productId }
+            if (rows.isEmpty()) {
+                _statusMessage.value = "لا توجد أصناف في المخزون للجرد"
+                isBusyFlow.value = false
+                return@launch
+            }
             val lines = rows.map { r ->
                 val rawQty = r.countedQtyInputText.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: r.systemQty
                 StocktakeLineInput(
@@ -612,14 +766,16 @@ class ComprehensiveReportsViewModel @Inject constructor(
                     countedQtyInBaseUnit = r.countedBaseQty
                 )
             }
-            transactionRepository.saveStocktakeSession(
-                title = title.ifBlank { "جرد المستودع - ${state.report?.periodTitle.orEmpty()}" },
-                lines = lines,
-                applyReconciliation = applyReconciliation,
-                note = note,
-                userId = user.id,
-                userName = user.name
-            ).onSuccess { session ->
+            withContext(Dispatchers.IO) {
+                transactionRepository.saveStocktakeSession(
+                    title = title.ifBlank { "جرد المستودع - ${state.report?.periodTitle.orEmpty()}" },
+                    lines = lines,
+                    applyReconciliation = applyReconciliation,
+                    note = note,
+                    userId = user.id,
+                    userName = user.name
+                )
+            }.onSuccess { session ->
                 resetStocktakeInputs()
                 _statusMessage.value = if (applyReconciliation) {
                     "تم اعتماد الجرد وتسوية المخزون وتسجيل حركات الفروقات (${session.varianceItemsCount} صنف) ✓"
@@ -738,9 +894,11 @@ class ComprehensiveReportsViewModel @Inject constructor(
         viewModelScope.launch {
             isBusyFlow.value = true
             val file = withContext(Dispatchers.IO) {
+                val categories = inventoryRepository.categories.first()
+                val exportRows = buildAllStocktakeDraftRowsForExport(report.exchangeRateUsed, categories)
                 exporter.generateComprehensiveReportPdf(
                     report = report,
-                    stocktakeRows = state.stocktakeRows,
+                    stocktakeRows = exportRows,
                     prefs = state.preferences,
                     showProfits = state.canViewProfits,
                     showCosts = state.canViewCostPrice
@@ -761,9 +919,11 @@ class ComprehensiveReportsViewModel @Inject constructor(
         viewModelScope.launch {
             isBusyFlow.value = true
             val file = withContext(Dispatchers.IO) {
+                val categories = inventoryRepository.categories.first()
+                val exportRows = buildAllStocktakeDraftRowsForExport(report.exchangeRateUsed, categories)
                 exporter.generateComprehensiveWorkbookFile(
                     report = report,
-                    stocktakeRows = state.stocktakeRows,
+                    stocktakeRows = exportRows,
                     showProfits = state.canViewProfits,
                     showCosts = state.canViewCostPrice
                 )
@@ -783,11 +943,13 @@ class ComprehensiveReportsViewModel @Inject constructor(
             isBusyFlow.value = true
             runCatching {
                 withContext(Dispatchers.IO) {
+                    val categories = inventoryRepository.categories.first()
+                    val exportRows = buildAllStocktakeDraftRowsForExport(report.exchangeRateUsed, categories)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         exporter.exportComprehensiveWorkbookXlsx(
                             outputStream = out,
                             report = report,
-                            stocktakeRows = state.stocktakeRows,
+                            stocktakeRows = exportRows,
                             showProfits = state.canViewProfits,
                             showCosts = state.canViewCostPrice
                         )
@@ -802,23 +964,76 @@ class ComprehensiveReportsViewModel @Inject constructor(
         }
     }
 
-    // Local Smart Advisor Q&A (100% offline SQLite, zero external API)
+    // Local Smart Advisor Q&A (100% offline SQLite, zero external API, non-blocking for 50k+ items)
     fun sendAdvisorQuestion(rawQuestion: String) {
         val q = rawQuestion.trim()
         if (q.isBlank()) return
-        val state = uiState.value
-        val report = state.report ?: return
         val userMsg = AdvisorChatMessage(id = "u_${System.currentTimeMillis()}", isUser = true, text = q)
-        val replyText = MamoLocalAdvisorEngine.answerQuestion(
-            question = q,
-            report = report,
-            stocktakeRows = state.stocktakeRows,
-            digitStyle = state.preferences.digitStyle,
-            canViewProfits = state.canViewProfits,
-            canViewCostPrice = state.canViewCostPrice
-        )
-        val botMsg = AdvisorChatMessage(id = "a_${System.currentTimeMillis() + 1}", isUser = false, text = replyText)
-        _advisorMessages.update { it + userMsg + botMsg }
+        _advisorMessages.update { it + userMsg }
+
+        viewModelScope.launch {
+            _isAdvisorThinking.value = true
+            try {
+                val state = uiState.value
+                val report = state.report
+                if (report == null) {
+                    val waitMsg = AdvisorChatMessage(
+                        id = "a_${System.currentTimeMillis()}",
+                        isUser = false,
+                        text = "جاري تحميل البيانات المحاسبية من قاعدة البيانات، يرجى المحاولة بعد لحظة."
+                    )
+                    _advisorMessages.update { it + waitMsg }
+                    return@launch
+                }
+
+                val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
+                val snapshot = withContext(Dispatchers.IO) {
+                    val summary = inventoryRepository.getInventorySummaryStatsOnce(report.exchangeRateUsed, thirtyDaysAgo)
+                    val outTop = inventoryRepository.getOutOfStockPreviewOnce(5).map {
+                        AdvisorInventoryAlertItem(it.name, it.quantity, it.minAlertQuantity, it.retailUnit.ifBlank { "قطعة" })
+                    }
+                    val lowTop = inventoryRepository.getLowStockPreviewOnce(5).map {
+                        AdvisorInventoryAlertItem(it.name, it.quantity, it.minAlertQuantity, it.retailUnit.ifBlank { "قطعة" })
+                    }
+                    val stagTop = inventoryRepository.getStagnantPreviewOnce(thirtyDaysAgo, 5).map {
+                        AdvisorInventoryAlertItem(it.name, it.quantity, it.minAlertQuantity, it.retailUnit.ifBlank { "قطعة" })
+                    }
+                    AdvisorInventorySnapshot(
+                        totalProductsCount = summary.totalCount,
+                        outOfStockCount = summary.outOfStockCount,
+                        lowStockCount = summary.lowStockCount,
+                        stagnantCount = summary.stagnantCount,
+                        outOfStockTop = outTop,
+                        lowStockTop = lowTop,
+                        stagnantTop = stagTop
+                    )
+                }
+
+                val replyText = withContext(Dispatchers.Default) {
+                    MamoLocalAdvisorEngine.answerQuestion(
+                        question = q,
+                        report = report,
+                        inventorySnapshot = snapshot,
+                        digitStyle = state.preferences.digitStyle,
+                        canViewProfits = state.canViewProfits || state.isAdmin,
+                        canViewCostPrice = state.canViewCostPrice || state.isAdmin
+                    )
+                }
+                val botMsg = AdvisorChatMessage(id = "a_${System.currentTimeMillis() + 1}", isUser = false, text = replyText)
+                _advisorMessages.update { it + botMsg }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val errMsg = AdvisorChatMessage(
+                    id = "a_err_${System.currentTimeMillis()}",
+                    isUser = false,
+                    text = "تعذر تحليل السؤال حالياً: ${e.localizedMessage ?: "خطأ غير متوقع"}. يرجى إعادة المحاولة."
+                )
+                _advisorMessages.update { it + errMsg }
+            } finally {
+                _isAdvisorThinking.value = false
+            }
+        }
     }
 
     // Full JSON Portability
@@ -876,32 +1091,142 @@ class ComprehensiveReportsViewModel @Inject constructor(
         }
     }
 
+    private suspend fun buildAllStocktakeDraftRowsForExport(
+        currentRate: Double,
+        categories: List<CategoryEntity>
+    ): List<StocktakeDraftRow> = withContext(Dispatchers.IO) {
+        val categoryMap = categories.associateBy { it.id }
+        val inputCounts = stocktakeInputs.value
+        val unitOverrides = stocktakeUnitOverrides.value
+        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
+        val allRows = ArrayList<StocktakeDraftRow>(512)
+        var offset = 0
+        val chunkSize = 2000
+        while (true) {
+            val chunk = inventoryRepository.getProductsChunk(chunkSize, offset)
+            if (chunk.isEmpty()) break
+            for (prod in chunk) {
+                allRows.add(
+                    mapProductToStocktakeRow(
+                        prod = prod,
+                        categoryMap = categoryMap,
+                        currentRate = currentRate,
+                        inputCounts = inputCounts,
+                        unitOverrides = unitOverrides,
+                        thirtyDaysAgo = thirtyDaysAgo
+                    )
+                )
+            }
+            if (chunk.size < chunkSize) break
+            offset += chunkSize
+        }
+        allRows
+    }
+
+    private fun mapProductToStocktakeRow(
+        prod: ProductEntity,
+        categoryMap: Map<String, CategoryEntity>,
+        currentRate: Double,
+        inputCounts: Map<String, String>,
+        unitOverrides: Map<String, String>,
+        thirtyDaysAgo: Long
+    ): StocktakeDraftRow {
+        val baseUnit = prod.retailUnit.ifBlank { SupportedStocktakeUnit.PIECE.labelAr }
+        val wholesaleUnit = prod.wholesaleUnit.ifBlank { SupportedStocktakeUnit.CARTON.labelAr }
+        val selectedUnit = unitOverrides[prod.id] ?: baseUnit
+        val inputText = inputCounts[prod.id] ?: formatCleanNumber(prod.quantity)
+        val parsedVal = inputText.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: prod.quantity
+        val countedBase = if (inputCounts.containsKey(prod.id)) {
+            convertCountToBaseUnits(
+                inputQty = parsedVal,
+                selectedUnit = selectedUnit,
+                productBaseUnit = baseUnit,
+                productWholesaleUnit = wholesaleUnit,
+                unitsPerWholesale = prod.unitsPerWholesale
+            )
+        } else {
+            prod.quantity
+        }
+        val unitCostUsd = CurrencyConverter.toUsd(
+            prod.purchasePrice,
+            CurrencyCode.fromCode(prod.purchaseCurrency),
+            currentRate
+        )
+        val retailPriceUsd = CurrencyConverter.toUsd(
+            prod.retailPrice,
+            CurrencyCode.fromCode(prod.retailCurrency),
+            currentRate
+        )
+        val diffQty = countedBase - prod.quantity
+        val diffUsd = diffQty * unitCostUsd
+        val isOut = prod.quantity <= 0.0001
+        val isLow = prod.quantity > 0.0001 && prod.quantity <= prod.minAlertQuantity
+        val isSlow = prod.quantity > 0.0 && (prod.lastSoldAt == null || prod.lastSoldAt < thirtyDaysAgo)
+
+        return StocktakeDraftRow(
+            productId = prod.id,
+            sku = prod.sku,
+            barcode = prod.barcode,
+            productName = prod.name,
+            categoryId = prod.categoryId,
+            categoryName = categoryMap[prod.categoryId]?.name ?: "عامة",
+            baseUnit = baseUnit,
+            unitsPerWholesale = prod.unitsPerWholesale.coerceAtLeast(1.0),
+            systemQty = prod.quantity,
+            minAlertQuantity = prod.minAlertQuantity,
+            unitCostUsd = unitCostUsd,
+            retailPriceUsd = retailPriceUsd,
+            lastSoldAt = prod.lastSoldAt,
+            countedQtyInputText = inputText,
+            selectedUnit = selectedUnit,
+            countedBaseQty = countedBase,
+            differenceQty = diffQty,
+            differenceValueUsd = diffUsd,
+            isLowStock = isLow,
+            isOutOfStock = isOut,
+            isSlowMoving = isSlow,
+            wholesaleUnit = wholesaleUnit
+        )
+    }
+
     private fun convertCountToBaseUnits(
         inputQty: Double,
         selectedUnit: String,
         productBaseUnit: String,
+        productWholesaleUnit: String,
         unitsPerWholesale: Double
     ): Double {
         if (selectedUnit == productBaseUnit) return inputQty
-        return when (selectedUnit) {
-            SupportedStocktakeUnit.CARTON.labelAr -> inputQty * unitsPerWholesale.coerceAtLeast(1.0)
-            SupportedStocktakeUnit.DOZEN.labelAr -> inputQty * 12.0
-            else -> inputQty
+        if (selectedUnit == productWholesaleUnit ||
+            selectedUnit == SupportedStocktakeUnit.CARTON.labelAr ||
+            selectedUnit == "كرتونة"
+        ) {
+            return inputQty * unitsPerWholesale.coerceAtLeast(1.0)
         }
+        if (selectedUnit == SupportedStocktakeUnit.DOZEN.labelAr) {
+            return inputQty * 12.0
+        }
+        return inputQty
     }
 
     private fun convertBaseToSelectedUnit(
         baseQty: Double,
         selectedUnit: String,
         productBaseUnit: String,
+        productWholesaleUnit: String,
         unitsPerWholesale: Double
     ): Double {
         if (selectedUnit == productBaseUnit) return baseQty
-        return when (selectedUnit) {
-            SupportedStocktakeUnit.CARTON.labelAr -> baseQty / unitsPerWholesale.coerceAtLeast(1.0)
-            SupportedStocktakeUnit.DOZEN.labelAr -> baseQty / 12.0
-            else -> baseQty
+        if (selectedUnit == productWholesaleUnit ||
+            selectedUnit == SupportedStocktakeUnit.CARTON.labelAr ||
+            selectedUnit == "كرتونة"
+        ) {
+            return baseQty / unitsPerWholesale.coerceAtLeast(1.0)
         }
+        if (selectedUnit == SupportedStocktakeUnit.DOZEN.labelAr) {
+            return baseQty / 12.0
+        }
+        return baseQty
     }
 
     private fun formatCleanNumber(v: Double): String {
@@ -911,5 +1236,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
         } else {
             String.format(Locale.US, "%.2f", rounded)
         }
+    }
+
+    companion object {
+        private const val STOCKTAKE_PAGE_SIZE = 50
     }
 }

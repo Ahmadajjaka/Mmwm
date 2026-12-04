@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -51,13 +53,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -101,7 +108,8 @@ fun PosScreen(
     onPaidAmountChange: (String) -> Unit,
     onDiscountChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
-    onCompleteSale: (PosCompletionAction, android.content.Context) -> Unit
+    onCompleteSale: (PosCompletionAction, android.content.Context) -> Unit,
+    onLoadMoreProducts: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -146,10 +154,10 @@ fun PosScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Top POS Controls (Category Typing First)
+        // Top POS Controls (Category Typing + Product Search Compact Row)
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -169,7 +177,7 @@ fun PosScreen(
                             onSelectCategory(null)
                         }
                     },
-                    placeholder = { Text("اكتب اسم التصنيف (مثال: عدد يدوية، كهربائيات)...") },
+                    placeholder = { Text("التصنيف...") },
                     leadingIcon = { Icon(Icons.Filled.Category, contentDescription = "التصنيف") },
                     trailingIcon = {
                         if (categoryQuery.isNotEmpty()) {
@@ -183,6 +191,21 @@ fun PosScreen(
                     },
                     singleLine = true,
                     modifier = Modifier.weight(1f).testTag("pos_category_input")
+                )
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("بحث صنف / SKU...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث") },
+                    trailingIcon = {
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.1f).testTag("pos_product_search_input")
                 )
                 IconButton(
                     onClick = { showScanner = true },
@@ -239,10 +262,11 @@ fun PosScreen(
                     }
                 }
                 items(matchingCategories, key = { it.id }) { cat ->
+                    val count = uiState.categoryCounts[cat.id]
                     FilterChip(
                         selected = uiState.selectedCategoryId == cat.id,
                         onClick = { onSelectCategory(cat.id) },
-                        label = { Text(cat.name) },
+                        label = { Text(if (count != null) "${cat.name} ($count)" else cat.name) },
                         modifier = Modifier.testTag("pos_category_${cat.id}")
                     )
                 }
@@ -250,7 +274,25 @@ fun PosScreen(
         }
 
         // Main Scrollable POS Content: Products + Customer Section + Payment Section
+        val listState = rememberLazyListState()
+        val shouldLoadMore by remember(displayedProducts.size, uiState.hasMorePosProducts) {
+            derivedStateOf {
+                if (!uiState.hasMorePosProducts) false
+                else {
+                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    lastVisible >= (displayedProducts.size - 6).coerceAtLeast(0)
+                }
+            }
+        }
+        LaunchedEffect(listState, uiState.hasMorePosProducts, displayedProducts.size) {
+            snapshotFlow { shouldLoadMore }
+                .distinctUntilChanged()
+                .filter { it }
+                .collect { onLoadMoreProducts() }
+        }
+
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -311,6 +353,16 @@ fun PosScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+                if (uiState.hasMorePosProducts) {
+                    item(key = "pos_load_more_footer") {
+                        OutlinedButton(
+                            onClick = onLoadMoreProducts,
+                            modifier = Modifier.fillMaxWidth().testTag("pos_load_more_btn")
+                        ) {
+                            Text("عرض المزيد (${displayedProducts.size} من ${uiState.filteredProductsTotalCount})")
                         }
                     }
                 }

@@ -49,7 +49,8 @@ data class SupplierEntity(
         Index("userId"),
         Index("paymentStatus"),
         Index("createdAt"),
-        Index("isDeleted")
+        Index("isDeleted"),
+        Index(name = "idx_sales_invoices_active_created", value = ["isDeleted", "isCancelled", "createdAt"])
     ]
 )
 data class SalesInvoiceEntity(
@@ -95,7 +96,12 @@ data class SalesInvoiceEntity(
             onDelete = ForeignKey.RESTRICT
         )
     ],
-    indices = [Index("invoiceId"), Index("productId")]
+    indices = [
+        Index("invoiceId"),
+        Index("productId"),
+        Index(name = "idx_sales_items_deleted_invoice", value = ["isDeleted", "invoiceId"]),
+        Index(name = "idx_sales_items_deleted_product", value = ["isDeleted", "productId"])
+    ]
 )
 data class SalesInvoiceItemEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),

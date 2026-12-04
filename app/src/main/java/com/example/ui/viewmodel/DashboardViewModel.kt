@@ -12,6 +12,7 @@ import com.example.data.backup.BackupManager
 import com.example.data.backup.CloudBackupItem
 import com.example.data.backup.DriveAuthState
 import com.example.data.backup.SqliteHealthChecker
+import com.example.data.local.dao.InventorySummaryStatsRow
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.BackupLogEntity
 import com.example.data.local.entity.CategoryEntity
@@ -50,12 +51,17 @@ import com.example.domain.model.WorkerPerformanceRow
 import com.example.workers.WorkScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -132,6 +138,10 @@ data class DashboardUiState(
     val stagnantProducts: List<ProductEntity> = emptyList(),
     val lowStockProducts: List<ProductEntity> = emptyList(),
     val stockPreviewProducts: List<ProductEntity> = emptyList(),
+    val totalProductsCount: Int = 0,
+    val lowStockTotalCount: Int = 0,
+    val outOfStockTotalCount: Int = 0,
+    val stagnantTotalCount: Int = 0,
     val categoryNameById: Map<String, String> = emptyMap(),
     val workerPerformance: List<WorkerPerformanceRow> = emptyList(),
     val categoryProfitReport: List<ProfitAnalyticsRow> = emptyList(),
@@ -159,12 +169,21 @@ sealed interface PendingDriveAction {
     data class Delete(val item: CloudBackupItem) : PendingDriveAction
 }
 
+private data class InventoryPreviewBundle(
+    val summaryStats: InventorySummaryStatsRow,
+    val lowStockPreview: List<ProductEntity>,
+    val outOfStockPreview: List<ProductEntity>,
+    val stagnantPreview: List<ProductEntity>,
+    val sampleProductsPreview: List<ProductEntity>,
+    val rate: ExchangeRateEntity?
+)
+
 private data class BaseStreams(
     val invoices: List<SalesInvoiceEntity>,
     val items: List<SalesInvoiceItemEntity>,
-    val products: List<ProductEntity>,
-    val categories: List<CategoryEntity>,
-    val rate: ExchangeRateEntity?
+    val inventoryBundle: InventoryPreviewBundle,
+    val referencedProducts: List<ProductEntity>,
+    val categories: List<CategoryEntity>
 )
 
 private data class FinanceStreams(
@@ -237,14 +256,44 @@ class DashboardViewModel @Inject constructor(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val inventoryStatsAndPreviewsFlow = inventoryRepository.latestRate.flatMapLatest { rate ->
+        val rateVal = rate?.usdToSypRate ?: 13500.0
+        val thirtyDaysMs = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
+        combine(
+            inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysMs),
+            inventoryRepository.observeLowStockPreview(15),
+            inventoryRepository.observeOutOfStockPreview(10),
+            inventoryRepository.observeStagnantPreview(thirtyDaysMs, 15)
+        ) { stats, lowPrev, outPrev, stagPrev ->
+            val sample = if (outPrev.isEmpty() && lowPrev.isEmpty() && stats.totalCount > 0) {
+                inventoryRepository.getProductsPagedOnce(query = "", limit = 4)
+            } else {
+                emptyList()
+            }
+            InventoryPreviewBundle(stats, lowPrev, outPrev, stagPrev, sample, rate)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val referencedProductsFlow = combine(
+        transactionRepository.allSalesItems,
+        inventoryRepository.allPriceHistory
+    ) { items, prices ->
+        (items.asSequence().filter { !it.isDeleted }.map { it.productId } +
+            prices.asSequence().map { it.productId }).distinct().toList()
+    }.mapLatest { ids ->
+        inventoryRepository.getProductsByIds(ids)
+    }
+
     private val baseFlow = combine(
         transactionRepository.salesInvoices,
         transactionRepository.allSalesItems,
-        inventoryRepository.products,
-        inventoryRepository.categories,
-        inventoryRepository.latestRate
-    ) { invoices, items, products, categories, rate ->
-        BaseStreams(invoices, items, products, categories, rate)
+        inventoryStatsAndPreviewsFlow,
+        referencedProductsFlow,
+        inventoryRepository.categories
+    ) { invoices, items, invBundle, refProducts, categories ->
+        BaseStreams(invoices, items, invBundle, refProducts, categories)
     }
 
     private val financeFlow = combine(
@@ -329,7 +378,9 @@ class DashboardViewModel @Inject constructor(
             backup = backup,
             cashLedger = cashLedger
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
 
     init {
         refreshSqliteHealthAndBackups()
@@ -866,7 +917,7 @@ class DashboardViewModel @Inject constructor(
         val lastMonthEnd = dayEndMillis(lastMonthEndCal)
 
         val latestRate = fin.rateHistory.firstOrNull { it.dateKey == todayKey }?.usdToSypRate
-            ?: base.rate?.usdToSypRate
+            ?: base.inventoryBundle.rate?.usdToSypRate
             ?: 13500.0
         val isTodayMissing = fin.rateHistory.none { it.dateKey == todayKey }
         val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(fin.rateHistory, latestRate)
@@ -986,7 +1037,7 @@ class DashboardViewModel @Inject constructor(
         }
         val chart7 = chart30.takeLast(7)
 
-        val prodMap = base.products.associateBy { it.id }
+        val prodMap = base.referencedProducts.associateBy { it.id }
         val catMap = base.categories.associateBy { it.id }
 
         val productRows = validItems.groupBy { it.productId }.map { (pid, lines) ->
@@ -1043,14 +1094,15 @@ class DashboardViewModel @Inject constructor(
             )
         }.sortedByDescending { it.profitUsd }
 
-        val thirtyDaysMs = 30L * 24L * 60L * 60L * 1000L
-        val stagnant = base.products.filter { p ->
-            p.quantity > 0.0 && ((p.lastSoldAt == null && (now - p.createdAt) > thirtyDaysMs) ||
-                (p.lastSoldAt != null && (now - p.lastSoldAt) > thirtyDaysMs))
-        }
-        val lowStock = base.products.filter { it.quantity <= it.minAlertQuantity }
-        val stockPreview = base.products
-            .sortedWith(compareBy<ProductEntity> { it.quantity > it.minAlertQuantity }.thenBy { it.quantity })
+        val invStats = base.inventoryBundle.summaryStats
+        val stagnant = base.inventoryBundle.stagnantPreview
+        val lowStock = (base.inventoryBundle.outOfStockPreview + base.inventoryBundle.lowStockPreview)
+            .distinctBy { it.id }
+            .take(15)
+        val stockPreview = (base.inventoryBundle.outOfStockPreview +
+            base.inventoryBundle.lowStockPreview +
+            base.inventoryBundle.sampleProductsPreview)
+            .distinctBy { it.id }
             .take(4)
         val catNames = catMap.mapValues { it.value.name }
 
@@ -1238,6 +1290,10 @@ class DashboardViewModel @Inject constructor(
             stagnantProducts = stagnant,
             lowStockProducts = lowStock,
             stockPreviewProducts = stockPreview,
+            totalProductsCount = invStats.totalCount,
+            lowStockTotalCount = invStats.lowStockCount,
+            outOfStockTotalCount = invStats.outOfStockCount,
+            stagnantTotalCount = invStats.stagnantCount,
             categoryNameById = catNames,
             workerPerformance = workersPerf,
             categoryProfitReport = categoryRows,

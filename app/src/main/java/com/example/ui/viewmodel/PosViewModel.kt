@@ -21,17 +21,28 @@ import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
+
+private const val POS_PAGE_SIZE = 50
+private const val QUICK_SALE_PAGE_SIZE = 40
 
 data class PosUiState(
     val categories: List<CategoryEntity> = emptyList(),
@@ -52,13 +63,24 @@ data class PosUiState(
     val notes: String = "",
     val subtotalInDisplayCurrency: Double = 0.0,
     val totalInDisplayCurrency: Double = 0.0,
-    val belowCostWarningItems: List<String> = emptyList()
+    val belowCostWarningItems: List<String> = emptyList(),
+    val filteredProductsTotalCount: Int = 0,
+    val hasMorePosProducts: Boolean = false,
+    val categoryCounts: Map<String, Int> = emptyMap(),
+    val quickSaleTools: List<ProductEntity> = emptyList(),
+    val quickSaleToolsTotalCount: Int = 0,
+    val hasMoreQuickSaleTools: Boolean = false,
+    val quickSaleCategoryId: String? = null,
+    val quickSaleProductQuery: String = "",
+    val inStockTotalCount: Int = 0,
+    val inStockCategoryCounts: Map<String, Int> = emptyMap()
 )
 
 enum class PosCompletionAction {
     SAVE_ONLY, SAVE_AND_PRINT, SAVE_AND_PDF
 }
 
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class PosViewModel @Inject constructor(
     private val inventoryRepository: InventoryRepository,
@@ -71,6 +93,12 @@ class PosViewModel @Inject constructor(
 
     private val _selectedCat = MutableStateFlow<String?>(null)
     private val _search = MutableStateFlow("")
+    private val _posLimit = MutableStateFlow(POS_PAGE_SIZE)
+
+    private val _quickSaleCatId = MutableStateFlow<String?>(null)
+    private val _quickSaleProductQuery = MutableStateFlow("")
+    private val _quickSaleLimit = MutableStateFlow(QUICK_SALE_PAGE_SIZE)
+
     private val _saleMode = MutableStateFlow(SalePriceMode.RETAIL)
     private val _displayCurrency = MutableStateFlow(CurrencyCode.USD)
     private val _cart = MutableStateFlow<List<SaleCartItem>>(emptyList())
@@ -101,7 +129,9 @@ class PosViewModel @Inject constructor(
         val search: String,
         val saleMode: SalePriceMode,
         val displayCurrency: CurrencyCode,
-        val customer: Pair<String?, String>
+        val customer: Pair<String?, String>,
+        val quickCatId: String?,
+        val quickQuery: String
     )
 
     private data class PosPaymentMeta(
@@ -111,9 +141,96 @@ class PosViewModel @Inject constructor(
         val notes: String
     )
 
-    private val metaFlow = combine(_selectedCat, _search, _saleMode, _displayCurrency, _customer) { a, b, c, d, e ->
-        PosMeta(a, b, c, d, e)
+    private data class PagedProductBundle(
+        val posPage: List<ProductEntity>,
+        val posFilteredTotal: Int,
+        val quickPage: List<ProductEntity>,
+        val quickFilteredTotal: Int
+    )
+
+    private val debouncedPosSearch = _search.debounce { if (it.isBlank()) 0L else 180L }
+    private val debouncedQuickSearch = _quickSaleProductQuery.debounce { if (it.isBlank()) 0L else 180L }
+
+    private val posPagedFlow = combine(
+        debouncedPosSearch,
+        _selectedCat,
+        _posLimit
+    ) { q, catId, lim -> Triple(q, catId, lim) }
+        .flatMapLatest { (q, catId, lim) ->
+            combine(
+                inventoryRepository.observeProductsPaged(
+                    query = q,
+                    categoryId = catId,
+                    onlyInStock = false,
+                    limit = lim
+                ),
+                inventoryRepository.observeFilteredProductsCount(
+                    query = q,
+                    categoryId = catId,
+                    onlyInStock = false
+                )
+            ) { page, total -> page to total }
+        }
+
+    private val quickSalePagedFlow = combine(
+        debouncedQuickSearch,
+        _quickSaleCatId,
+        _quickSaleLimit
+    ) { q, catId, lim -> Triple(q, catId, lim) }
+        .flatMapLatest { (q, catId, lim) ->
+            combine(
+                inventoryRepository.observeProductsPaged(
+                    query = q,
+                    categoryId = catId,
+                    onlyInStock = true,
+                    limit = lim
+                ),
+                inventoryRepository.observeFilteredProductsCount(
+                    query = q,
+                    categoryId = catId,
+                    onlyInStock = true
+                )
+            ) { page, total -> page to total }
+        }
+
+    private val pagedBundleFlow = combine(posPagedFlow, quickSalePagedFlow) { posPair, quickPair ->
+        PagedProductBundle(
+            posPage = posPair.first,
+            posFilteredTotal = posPair.second,
+            quickPage = quickPair.first,
+            quickFilteredTotal = quickPair.second
+        )
     }
+
+    private val countsFlow = combine(
+        inventoryRepository.categoryProductCounts.map { rows -> rows.associate { it.categoryId to it.itemCount } },
+        inventoryRepository.inStockProductCount,
+        inventoryRepository.inStockCategoryProductCounts.map { rows -> rows.associate { it.categoryId to it.itemCount } }
+    ) { allCatCounts, inStockTotal, inStockCatCounts ->
+        Triple(allCatCounts, inStockTotal, inStockCatCounts)
+    }
+
+    private val metaFlow = combine(
+        _selectedCat,
+        _search,
+        _saleMode,
+        _displayCurrency,
+        _customer,
+        _quickSaleCatId,
+        _quickSaleProductQuery
+    ) { args ->
+        @Suppress("UNCHECKED_CAST")
+        PosMeta(
+            selectedCat = args[0] as String?,
+            search = args[1] as String,
+            saleMode = args[2] as SalePriceMode,
+            displayCurrency = args[3] as CurrencyCode,
+            customer = args[4] as Pair<String?, String>,
+            quickCatId = args[5] as String?,
+            quickQuery = args[6] as String
+        )
+    }
+
     private val paymentMetaFlow = combine(_paymentMethod, _paidAmount, _discount, _notes) { a, b, c, d ->
         PosPaymentMeta(a, b, c, d)
     }
@@ -121,26 +238,24 @@ class PosViewModel @Inject constructor(
     val uiState: StateFlow<PosUiState> = combine(
         combine(
             inventoryRepository.categories,
-            inventoryRepository.products,
             transactionRepository.customers,
-            inventoryRepository.latestRate
-        ) { cats, prods, custs, rate ->
-            Triple(cats, prods, custs to (rate?.usdToSypRate ?: 13500.0))
+            inventoryRepository.latestRate,
+            countsFlow
+        ) { cats, custs, rate, counts ->
+            arrayOf<Any?>(cats, custs, rate?.usdToSypRate ?: 13500.0, counts)
         },
+        pagedBundleFlow,
         metaFlow,
         paymentMetaFlow,
         _cart
-    ) { dbBundle, meta, pay, cart ->
-        val (cats, prods, custRate) = dbBundle
-        val (custs, rate) = custRate
-        val filtered = prods.filter { p ->
-            val matchCat = meta.selectedCat == null || p.categoryId == meta.selectedCat
-            val matchQ = meta.search.isBlank() ||
-                p.name.contains(meta.search, ignoreCase = true) ||
-                p.sku.contains(meta.search, ignoreCase = true) ||
-                (p.barcode?.contains(meta.search, ignoreCase = true) == true)
-            matchCat && matchQ
-        }
+    ) { dbBundle, paged, meta, pay, cart ->
+        @Suppress("UNCHECKED_CAST")
+        val cats = dbBundle[0] as List<CategoryEntity>
+        @Suppress("UNCHECKED_CAST")
+        val custs = dbBundle[1] as List<CustomerEntity>
+        val rate = dbBundle[2] as Double
+        @Suppress("UNCHECKED_CAST")
+        val counts = dbBundle[3] as Triple<Map<String, Int>, Int, Map<String, Int>>
 
         val subtotalDisp = cart.sumOf { item ->
             val lineOriginal = item.unitPrice * item.quantity - item.discountAmount
@@ -151,14 +266,18 @@ class PosViewModel @Inject constructor(
 
         val belowCost = cart.filter { item ->
             val unitSellUsd = CurrencyConverter.toUsd(item.unitPrice, item.priceCurrency, rate)
-            val lineNetUnitUsd = unitSellUsd - CurrencyConverter.toUsd(item.discountAmount / item.quantity.coerceAtLeast(1.0), item.priceCurrency, rate)
+            val lineNetUnitUsd = unitSellUsd - CurrencyConverter.toUsd(
+                item.discountAmount / item.quantity.coerceAtLeast(1.0),
+                item.priceCurrency,
+                rate
+            )
             lineNetUnitUsd + 0.0001 < item.costPriceInUsd
         }.map { it.productName }
 
         PosUiState(
             categories = cats,
-            products = prods,
-            filteredProducts = filtered,
+            products = emptyList(),
+            filteredProducts = paged.posPage,
             customers = custs,
             selectedCategoryId = meta.selectedCat,
             searchQuery = meta.search,
@@ -174,9 +293,19 @@ class PosViewModel @Inject constructor(
             notes = pay.notes,
             subtotalInDisplayCurrency = subtotalDisp,
             totalInDisplayCurrency = totalDisp,
-            belowCostWarningItems = belowCost
+            belowCostWarningItems = belowCost,
+            filteredProductsTotalCount = paged.posFilteredTotal,
+            hasMorePosProducts = paged.posPage.size < paged.posFilteredTotal,
+            categoryCounts = counts.first,
+            quickSaleTools = paged.quickPage,
+            quickSaleToolsTotalCount = paged.quickFilteredTotal,
+            hasMoreQuickSaleTools = paged.quickPage.size < paged.quickFilteredTotal,
+            quickSaleCategoryId = meta.quickCatId,
+            quickSaleProductQuery = meta.quickQuery,
+            inStockTotalCount = counts.second,
+            inStockCategoryCounts = counts.third
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PosUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PosUiState())
 
     fun clearMessage() { _statusMessage.value = null }
     fun clearGeneratedPdf() { _generatedPdfFile.value = null }
@@ -184,8 +313,34 @@ class PosViewModel @Inject constructor(
         _lastCompletedInvoice.value = null
         _lastCompletedCustomerInfo.value = null to null
     }
-    fun selectCategory(id: String?) { _selectedCat.value = id }
-    fun setSearchQuery(q: String) { _search.value = q }
+    fun selectCategory(id: String?) {
+        _posLimit.value = POS_PAGE_SIZE
+        _selectedCat.value = id
+    }
+    fun setSearchQuery(q: String) {
+        _posLimit.value = POS_PAGE_SIZE
+        _search.value = q
+    }
+    fun loadMorePosProducts() {
+        val current = uiState.value
+        if (current.hasMorePosProducts || _posLimit.value <= current.filteredProducts.size) {
+            _posLimit.update { it + POS_PAGE_SIZE }
+        }
+    }
+    fun setQuickSaleCategory(id: String?) {
+        _quickSaleLimit.value = QUICK_SALE_PAGE_SIZE
+        _quickSaleCatId.value = id
+    }
+    fun setQuickSaleProductQuery(q: String) {
+        _quickSaleLimit.value = QUICK_SALE_PAGE_SIZE
+        _quickSaleProductQuery.value = q
+    }
+    fun loadMoreQuickSaleTools() {
+        val current = uiState.value
+        if (current.hasMoreQuickSaleTools || _quickSaleLimit.value <= current.quickSaleTools.size) {
+            _quickSaleLimit.update { it + QUICK_SALE_PAGE_SIZE }
+        }
+    }
     fun setDisplayCurrency(c: CurrencyCode) { _displayCurrency.value = c }
     fun selectCustomer(id: String?, name: String) { _customer.value = id to name }
     fun setPaymentMethod(method: PaymentMethodType) { _paymentMethod.value = method }
@@ -195,21 +350,56 @@ class PosViewModel @Inject constructor(
 
     fun setSalePriceMode(mode: SalePriceMode) {
         _saleMode.value = mode
-        val prods = uiState.value.products.associateBy { it.id }
+        val currentCart = _cart.value
+        if (currentCart.isEmpty()) return
         val rate = uiState.value.currentExchangeRate
-        _cart.value = _cart.value.map { item ->
-            val p = prods[item.productId] ?: return@map item
-            val isWholesale = mode == SalePriceMode.WHOLESALE
-            val newPrice = if (isWholesale) p.wholesalePrice else p.retailPrice
-            val newCurr = CurrencyCode.fromCode(if (isWholesale) p.wholesaleCurrency else p.retailCurrency)
-            val costUsd = CurrencyConverter.toUsd(p.purchasePrice, CurrencyCode.fromCode(p.purchaseCurrency), rate)
-            item.copy(
-                unitPrice = newPrice,
-                priceCurrency = newCurr,
-                unitName = if (isWholesale) p.wholesaleUnit else p.retailUnit,
-                costPriceInUsd = costUsd,
-                isWholesale = isWholesale
-            )
+        viewModelScope.launch {
+            val prods = inventoryRepository.getProductsByIds(currentCart.map { it.productId })
+                .associateBy { it.id }
+            _cart.update { items ->
+                items.map { item ->
+                    val p = prods[item.productId] ?: return@map item
+                    val isWholesale = mode == SalePriceMode.WHOLESALE
+                    val newPrice = if (isWholesale) p.wholesalePrice else p.retailPrice
+                    val newCurr = CurrencyCode.fromCode(if (isWholesale) p.wholesaleCurrency else p.retailCurrency)
+                    val costUsd = CurrencyConverter.toUsd(p.purchasePrice, CurrencyCode.fromCode(p.purchaseCurrency), rate)
+                    item.copy(
+                        unitPrice = newPrice,
+                        priceCurrency = newCurr,
+                        unitName = if (isWholesale) p.wholesaleUnit else p.retailUnit,
+                        costPriceInUsd = costUsd,
+                        isWholesale = isWholesale
+                    )
+                }
+            }
+        }
+    }
+
+    fun repriceQuickCartItems(
+        cartItems: List<SaleCartItem>,
+        newMode: SalePriceMode,
+        targetCurrency: CurrencyCode,
+        onRepriced: (List<SaleCartItem>) -> Unit
+    ) {
+        if (cartItems.isEmpty()) return
+        val rate = uiState.value.currentExchangeRate
+        viewModelScope.launch {
+            val prods = inventoryRepository.getProductsByIds(cartItems.map { it.productId })
+                .associateBy { it.id }
+            val updated = cartItems.map { item ->
+                val p = prods[item.productId] ?: return@map item
+                val isWholesale = newMode == SalePriceMode.WHOLESALE
+                val raw = if (isWholesale) p.wholesalePrice else p.retailPrice
+                val srcCurr = CurrencyCode.fromCode(if (isWholesale) p.wholesaleCurrency else p.retailCurrency)
+                val convertedPrice = CurrencyConverter.convert(raw, srcCurr, targetCurrency, rate)
+                item.copy(
+                    unitPrice = convertedPrice,
+                    priceCurrency = targetCurrency,
+                    unitName = if (isWholesale) p.wholesaleUnit else p.retailUnit,
+                    isWholesale = isWholesale
+                )
+            }
+            onRepriced(updated)
         }
     }
 
@@ -255,13 +445,15 @@ class PosViewModel @Inject constructor(
     }
 
     fun addByBarcode(barcode: String) {
-        val match = uiState.value.products.firstOrNull {
-            it.barcode.equals(barcode.trim(), ignoreCase = true) || it.sku.equals(barcode.trim(), ignoreCase = true)
-        }
-        if (match != null) {
-            addProductToCart(match)
-        } else {
-            _statusMessage.value = "لم يتم العثور على صنف بالباركود: $barcode"
+        val clean = barcode.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val match = inventoryRepository.getProductByBarcodeOrSku(clean)
+            if (match != null) {
+                addProductToCart(match)
+            } else {
+                _statusMessage.value = "لم يتم العثور على صنف بالباركود: $barcode"
+            }
         }
     }
 
