@@ -30,6 +30,14 @@
           }
         },
         {
+          "client_id": "813081652212-amf1699ds8js57cm936mnhrqf4m6u7e1.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.mamoaccounting.k7m2px",
+            "certificate_hash": "0883e61c1beb6783e87f229e5fe95dcbc4879819"
+          }
+        },
+        {
           "client_id": "813081652212-mjh65cnsp6rsu0454f5korku8k07apk4.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
