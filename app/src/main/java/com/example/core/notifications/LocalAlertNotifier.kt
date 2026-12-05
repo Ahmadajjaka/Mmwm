@@ -1,3 +1,4 @@
+
 package com.example.core.notifications
 
 import android.Manifest
@@ -15,14 +16,13 @@ import com.example.data.local.entity.ProductEntity
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.PreferencesRepository
 import com.example.domain.engine.NumberFormatter
-import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.abs
 
 data class LowStockAlertItem(
     val productId: String,
@@ -52,12 +52,17 @@ class LocalAlertNotifier private constructor(
         const val NOTIF_ID_EXCHANGE_RATE = 1001
         const val NOTIF_ID_PERIODIC_LOW_STOCK = 1002
         const val NOTIF_ID_DEBT_REMINDERS = 1003
+
         private const val IMMEDIATE_LOW_STOCK_BASE_ID = 2200
 
-        fun noop(): LocalAlertNotifier = LocalAlertNotifier(null, null, true)
+        fun noop(): LocalAlertNotifier =
+            LocalAlertNotifier(null, null, true)
 
         fun hasPostNotificationPermission(context: Context): Boolean {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                return true
+            }
+
             return ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -66,63 +71,127 @@ class LocalAlertNotifier private constructor(
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+
+            val nm = context.getSystemService(
+                NotificationManager::class.java
+            ) ?: return
+
             val lowStockChannel = NotificationChannel(
                 CHANNEL_LOW_STOCK,
                 "تنبيهات نقص المخزون",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "إشعارات فورية ودورية عند نزول أي صنف إلى حد الطلب أو دونه"
+                description =
+                    "إشعارات فورية ودورية عند نزول أي صنف إلى حد الطلب أو دونه"
             }
+
             val debtChannel = NotificationChannel(
                 CHANNEL_DEBT_REMINDERS,
                 "تذكير الديون والاستحقاقات",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "تنبيهات الديون المستحقة والمتأخرة للزبائن والموردين"
+                description =
+                    "تنبيهات الديون المستحقة والمتأخرة للزبائن والموردين"
             }
+
             val systemChannel = NotificationChannel(
                 CHANNEL_SYSTEM_ALERTS,
                 "تنبيهات المتجر وسعر الصرف",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "تنبيهات سعر الصرف والنسخ الاحتياطي"
+                description =
+                    "تنبيهات سعر الصرف والنسخ الاحتياطي"
             }
+
             nm.createNotificationChannel(lowStockChannel)
             nm.createNotificationChannel(debtChannel)
             nm.createNotificationChannel(systemChannel)
         }
     }
 
-    suspend fun notifyImmediateLowStock(items: List<LowStockAlertItem>) {
+    suspend fun notifyImmediateLowStock(
+        items: List<LowStockAlertItem>
+    ) {
         if (isNoop || items.isEmpty()) return
+
         val ctx = context ?: return
-        val prefs = runCatching { preferencesRepository?.preferences?.first() }.getOrNull() ?: AppPreferences()
+
+        val prefs = runCatching {
+            preferencesRepository?.preferences?.first()
+        }.getOrNull() ?: AppPreferences()
+
         if (!prefs.lowStockNotificationsEnabled) return
         if (!hasPostNotificationPermission(ctx)) return
+
         ensureChannels(ctx)
 
         if (items.size == 1) {
             val item = items.first()
             val isOut = item.remainingQty <= 0.0
-            val title = if (isOut) "نفاد صنف: ${item.productName}" else "انخفاض مخزون: ${item.productName}"
-            val qtyStr = NumberFormatter.formatNumber(item.remainingQty, 1, prefs.digitStyle)
-            val minStr = NumberFormatter.formatNumber(item.minAlertQuantity, 1, prefs.digitStyle)
+
+            val title = if (isOut) {
+                "نفاد صنف: ${item.productName}"
+            } else {
+                "انخفاض مخزون: ${item.productName}"
+            }
+
+            val qtyStr = NumberFormatter.formatNumber(
+                item.remainingQty,
+                1,
+                prefs.digitStyle
+            )
+
+            val minStr = NumberFormatter.formatNumber(
+                item.minAlertQuantity,
+                1,
+                prefs.digitStyle
+            )
+
             val body = if (isOut) {
                 "نفد رصيد ${item.productName} بالكامل (حد التنبيه: $minStr ${item.unitName})."
             } else {
                 "الكمية المتبقية: $qtyStr ${item.unitName} — وصل لحد الطلب ($minStr ${item.unitName})."
             }
-            val notifId = IMMEDIATE_LOW_STOCK_BASE_ID + abs(item.productId.hashCode() % 1000)
-            post(ctx, CHANNEL_LOW_STOCK, notifId, title, body, NotificationCompat.PRIORITY_HIGH)
+
+            val notifId =
+                IMMEDIATE_LOW_STOCK_BASE_ID +
+                    abs(item.productId.hashCode() % 1000)
+
+            post(
+                ctx,
+                CHANNEL_LOW_STOCK,
+                notifId,
+                title,
+                body,
+                NotificationCompat.PRIORITY_HIGH
+            )
         } else {
-            val title = "تنبيه مخزون: ${items.size} أصناف وصلت لحد الطلب"
+            val title =
+                "تنبيه مخزون: ${items.size} أصناف وصلت لحد الطلب"
+
             val summary = items.take(5).joinToString(" • ") { item ->
-                val q = NumberFormatter.formatNumber(item.remainingQty, 1, prefs.digitStyle)
+                val q = NumberFormatter.formatNumber(
+                    item.remainingQty,
+                    1,
+                    prefs.digitStyle
+                )
                 "${item.productName} ($q ${item.unitName})"
             }
-            val fullBody = if (items.size > 5) "$summary + ${items.size - 5} أصناف أخرى" else summary
-            post(ctx, CHANNEL_LOW_STOCK, NOTIF_ID_PERIODIC_LOW_STOCK, title, fullBody, NotificationCompat.PRIORITY_HIGH)
+
+            val fullBody = if (items.size > 5) {
+                "$summary + ${items.size - 5} أصناف أخرى"
+            } else {
+                summary
+            }
+
+            post(
+                ctx,
+                CHANNEL_LOW_STOCK,
+                NOTIF_ID_PERIODIC_LOW_STOCK,
+                title,
+                fullBody,
+                NotificationCompat.PRIORITY_HIGH
+            )
         }
     }
 
@@ -132,20 +201,52 @@ class LocalAlertNotifier private constructor(
         digitStyle: DigitStyle = DigitStyle.ENGLISH
     ) {
         val ctx = context ?: return
-        if (totalCount <= 0 || !hasPostNotificationPermission(ctx)) return
+
+        if (totalCount <= 0) return
+        if (!hasPostNotificationPermission(ctx)) return
+
         ensureChannels(ctx)
 
         val title = "تنبيه المخزون المنخفض ($totalCount صنف)"
+
         val previewLine = previewProducts.take(5).joinToString("\n") { p ->
-            val q = NumberFormatter.formatNumber(p.quantity, 1, digitStyle)
-            val min = NumberFormatter.formatNumber(p.minAlertQuantity, 1, digitStyle)
+            val q = NumberFormatter.formatNumber(
+                p.quantity,
+                1,
+                digitStyle
+            )
+
+            val min = NumberFormatter.formatNumber(
+                p.minAlertQuantity,
+                1,
+                digitStyle
+            )
+
             "• ${p.name}: متبقي $q ${p.retailUnit} (الحد $min)"
         }
-        val extra = if (totalCount > previewProducts.size.coerceAtMost(5)) {
+
+        val extra = if (
+            totalCount > previewProducts.size.coerceAtMost(5)
+        ) {
             "\n+ ${totalCount - previewProducts.size.coerceAtMost(5)} أصناف أخرى بحاجة لإعادة طلب"
-        } else ""
-        val message = if (previewLine.isNotBlank()) previewLine + extra else "يوجد $totalCount أصناف وصلت لحد الطلب أو نفدت."
-        post(ctx, CHANNEL_LOW_STOCK, NOTIF_ID_PERIODIC_LOW_STOCK, title, message, NotificationCompat.PRIORITY_HIGH)
+        } else {
+            ""
+        }
+
+        val message = if (previewLine.isNotBlank()) {
+            previewLine + extra
+        } else {
+            "يوجد $totalCount أصناف وصلت لحد الطلب أو نفدت."
+        }
+
+        post(
+            ctx,
+            CHANNEL_LOW_STOCK,
+            NOTIF_ID_PERIODIC_LOW_STOCK,
+            title,
+            message,
+            NotificationCompat.PRIORITY_HIGH
+        )
     }
 
     fun notifyPeriodicDebtReminders(
@@ -157,7 +258,10 @@ class LocalAlertNotifier private constructor(
         digitStyle: DigitStyle = DigitStyle.ENGLISH
     ) {
         val ctx = context ?: return
-        if (totalDueCount <= 0 || !hasPostNotificationPermission(ctx)) return
+
+        if (totalDueCount <= 0) return
+        if (!hasPostNotificationPermission(ctx)) return
+
         ensureChannels(ctx)
 
         val title = if (overdueCount > 0) {
@@ -165,29 +269,65 @@ class LocalAlertNotifier private constructor(
         } else {
             "تذكير بمواعيد استحقاق الديون ($totalDueCount)"
         }
+
         val lines = previewDebts.take(5).joinToString("\n") { d ->
-            val roleLabel = if (d.partyType == "CUSTOMER") "دين لي" else "دين عليّ"
+            val roleLabel = if (d.partyType == "CUSTOMER") {
+                "دين لي"
+            } else {
+                "دين عليّ"
+            }
+
             val due = d.dueDateAt ?: nowMillis
-            val diffDays = TimeUnit.MILLISECONDS.toDays(due - nowMillis)
+            val diffDays = TimeUnit.MILLISECONDS.toDays(
+                due - nowMillis
+            )
+
             val timingLabel = when {
                 due < nowMillis -> "متأخر"
                 diffDays <= 0L -> "يستحق اليوم"
                 else -> "خلال $diffDays يوم"
             }
-            val amt = NumberFormatter.formatDualCurrency(d.remainingAmountUsd, exchangeRate, digitStyle)
+
+            val amt = NumberFormatter.formatDualCurrency(
+                d.remainingAmountUsd,
+                exchangeRate,
+                digitStyle
+            )
+
             "• ${d.partyName} ($roleLabel - $timingLabel): $amt"
         }
-        val extra = if (totalDueCount > previewDebts.size.coerceAtMost(5)) {
+
+        val extra = if (
+            totalDueCount > previewDebts.size.coerceAtMost(5)
+        ) {
             "\n+ ${totalDueCount - previewDebts.size.coerceAtMost(5)} ديون أخرى مستحقة"
-        } else ""
-        val message = if (lines.isNotBlank()) lines + extra else "يوجد $totalDueCount دين مستحق أو قريب الاستحقاق."
-        post(ctx, CHANNEL_DEBT_REMINDERS, NOTIF_ID_DEBT_REMINDERS, title, message, NotificationCompat.PRIORITY_HIGH)
+        } else {
+            ""
+        }
+
+        val message = if (lines.isNotBlank()) {
+            lines + extra
+        } else {
+            "يوجد $totalDueCount دين مستحق أو قريب الاستحقاق."
+        }
+
+        post(
+            ctx,
+            CHANNEL_DEBT_REMINDERS,
+            NOTIF_ID_DEBT_REMINDERS,
+            title,
+            message,
+            NotificationCompat.PRIORITY_HIGH
+        )
     }
 
     fun notifyExchangeRateMissing(todayKey: String) {
         val ctx = context ?: return
+
         if (!hasPostNotificationPermission(ctx)) return
+
         ensureChannels(ctx)
+
         post(
             ctx = ctx,
             channelId = CHANNEL_SYSTEM_ALERTS,
@@ -206,17 +346,30 @@ class LocalAlertNotifier private constructor(
         message: String,
         priority: Int
     ) {
-        runCatching {
-            val singleLineSummary = message.lineSequence().firstOrNull().orEmpty()
+        if (!hasPostNotificationPermission(ctx)) return
+
+        try {
+            val singleLineSummary =
+                message.lineSequence().firstOrNull().orEmpty()
+
             val notif = NotificationCompat.Builder(ctx, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(singleLineSummary)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setStyle(
+                    NotificationCompat.BigTextStyle().bigText(message)
+                )
                 .setPriority(priority)
                 .setAutoCancel(true)
                 .build()
-            NotificationManagerCompat.from(ctx).notify(notifId, notif)
+
+            NotificationManagerCompat.from(ctx).notify(
+                notifId,
+                notif
+            )
+        } catch (e: SecurityException) {
+            // قد تُسحب صلاحية الإشعارات أثناء التنفيذ
+            return
         }
     }
 }
