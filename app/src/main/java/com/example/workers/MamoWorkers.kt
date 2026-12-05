@@ -148,21 +148,44 @@ class DailyCheckWorker @AssistedInject constructor(
     }
 
     companion object {
-        fun postSystemNotification(context: Context, id: Int, title: String, message: String) {
-            LocalAlertNotifier.ensureChannels(context)
-            if (!LocalAlertNotifier.hasPostNotificationPermission(context)) {
-                return
+        fun postSystemNotification(
+    context: Context,
+    id: Int,
+    title: String,
+    message: String
+) {
+    if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) != PackageManager.PERMISSION_GRANTED
+    ) {
+        return
+    }
+
+    LocalAlertNotifier.ensureChannels(context)
+
+    try {
+        val notif = NotificationCompat.Builder(
+            context,
+            LocalAlertNotifier.CHANNEL_SYSTEM_ALERTS
+        )
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(message)
+            )
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        NotificationManagerCompat.from(context).notify(id, notif)
+
+    } catch (e: SecurityException) {
+        return
             }
-            val notif = NotificationCompat.Builder(context, LocalAlertNotifier.CHANNEL_SYSTEM_ALERTS)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title)
-                .setContentText(message)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .setAutoCancel(true)
-                .build()
-            NotificationManagerCompat.from(context).notify(id, notif)
-        }
     }
 }
 
