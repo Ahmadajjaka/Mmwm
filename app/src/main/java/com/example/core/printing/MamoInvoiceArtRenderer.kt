@@ -173,7 +173,6 @@ object MamoInvoiceArtRenderer {
             typeface = cairoTypeface
             textSize = radius * 0.175f
             color = stampColor
-            isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
         canvas.drawTextOnPath(storeName, topPath, 0f, 0f, arcTopPaint)
@@ -188,7 +187,6 @@ object MamoInvoiceArtRenderer {
             typeface = cairoTypeface
             textSize = radius * 0.145f
             color = stampColor
-            isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
         canvas.drawTextOnPath(address, botPath, 0f, 0f, arcBotPaint)
@@ -238,7 +236,6 @@ object MamoInvoiceArtRenderer {
             typeface = cairoTypeface
             textSize = radius * 0.135f
             color = stampColor
-            isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
         canvas.drawText(subtitle, cx, cy + radius * 0.32f, subPaint)

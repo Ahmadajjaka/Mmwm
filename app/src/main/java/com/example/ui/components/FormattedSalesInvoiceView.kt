@@ -42,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +80,7 @@ import com.example.domain.engine.CurrencyConverter
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
+import com.example.ui.theme.IbmPlexArabicFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -249,8 +252,8 @@ fun FormattedSalesInvoiceSheet(
     customerAddress: String? = null
 ) {
     val context = LocalContext.current
-    val cairoTypeface = remember(context) {
-        runCatching { ResourcesCompat.getFont(context, R.font.cairo) }.getOrNull() ?: Typeface.DEFAULT
+    val invoiceTypeface = remember(context) {
+        runCatching { ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) }.getOrNull() ?: Typeface.DEFAULT
     }
     val dispCurr = CurrencyCode.fromCode(invoice.displayCurrency)
     val yearStr = SimpleDateFormat("yyyy", Locale.US).format(Date(invoice.createdAt))
@@ -274,27 +277,33 @@ fun FormattedSalesInvoiceSheet(
         MamoInvoiceArtRenderer.renderLogoBitmap(240).asImageBitmap()
     }
     val stampAddress = prefs.storeAddress.ifBlank { "حلب - الميسر - مقابل شارع السلطان" }
-    val stampBitmap = remember(storeTitle, storeSubtitle, stampAddress, cairoTypeface) {
+    val stampBitmap = remember(storeTitle, storeSubtitle, stampAddress, invoiceTypeface) {
         MamoInvoiceArtRenderer.renderStampBitmap(
             sizePx = 300,
             storeName = storeTitle,
             subtitle = storeSubtitle,
             address = stampAddress,
-            cairoTypeface = cairoTypeface
+            cairoTypeface = invoiceTypeface
         ).asImageBitmap()
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = InvoicePaperBg,
-            border = BorderStroke(1.dp, InvoiceNavy.copy(alpha = 0.25f)),
-            shadowElevation = 4.dp,
-            modifier = modifier
-                .fillMaxWidth()
-                .testTag("formatted_sales_invoice_sheet")
+        ProvideTextStyle(
+            value = TextStyle(
+                fontFamily = IbmPlexArabicFontFamily,
+                fontFeatureSettings = "tnum"
+            )
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = InvoicePaperBg,
+                border = BorderStroke(1.dp, InvoiceNavy.copy(alpha = 0.25f)),
+                shadowElevation = 4.dp,
+                modifier = modifier
+                    .fillMaxWidth()
+                    .testTag("formatted_sales_invoice_sheet")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                 // 1. Top Store Identity Header
                 Row(
                     modifier = Modifier
@@ -433,7 +442,7 @@ fun FormattedSalesInvoiceSheet(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             InvoiceMetaIcon(Icons.Filled.AttachMoney)
-                            Text("نوع الفاتورة:", color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 9.sp)
+                            Text("نوع الفاتورة:", color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
                             InvoiceCheckBoxLabel("نقدية", isCash)
                             InvoiceCheckBoxLabel("آجلة", !isCash)
                         }
@@ -444,7 +453,7 @@ fun FormattedSalesInvoiceSheet(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             InvoiceMetaIcon(Icons.Filled.CurrencyExchange)
-                            Text("العملة:", color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 9.sp)
+                            Text("العملة:", color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
                             Spacer(Modifier.width(8.dp))
                             InvoiceCheckBoxLabel("SYP", isSyp)
                             InvoiceCheckBoxLabel("USD", !isSyp)
@@ -469,7 +478,7 @@ fun FormattedSalesInvoiceSheet(
                             ) {
                                 Icon(Icons.Filled.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("بيانات المشتري", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
+                                Text("بيانات المشتري", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                             }
                             Column(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
@@ -577,21 +586,22 @@ fun FormattedSalesInvoiceSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(InvoiceNavy)
-                                    .padding(vertical = 5.dp),
+                                    .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "المبلغ المستحق كتابة:",
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
+                                    fontSize = 11.sp
                                 )
                             }
                             Text(
                                 text = tafqeetText,
                                 color = InvoiceNavy,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -630,9 +640,9 @@ fun FormattedSalesInvoiceSheet(
                         Text(
                             text = "ملاحظات إضافية:",
                             color = Color.White,
-                            fontSize = 9.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -641,8 +651,9 @@ fun FormattedSalesInvoiceSheet(
                             Text(
                                 text = invoice.notes,
                                 color = InvoiceNavy,
-                                fontSize = 9.5.sp,
-                                modifier = Modifier.padding(top = 2.dp)
+                                fontSize = 10.5.sp,
+                                lineHeight = 15.sp,
+                                modifier = Modifier.padding(top = 3.dp)
                             )
                         }
                     }
@@ -658,14 +669,16 @@ fun FormattedSalesInvoiceSheet(
                         text = prefs.invoiceFooter.ifBlank { "نشكركم على ثقتكم بمتجر خردوات المامو" },
                         color = InvoiceNavy,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
                         textAlign = TextAlign.Center
                     )
                     Text(
                         text = storeSubtitle,
                         color = InvoiceNavy,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.8.sp,
+                        lineHeight = 15.sp,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -693,6 +706,7 @@ fun FormattedSalesInvoiceSheet(
                     drawPath(leftGold, InvoiceGold)
                 }
             }
+        }
         }
     }
 }
@@ -722,8 +736,9 @@ private fun InvoiceMetaPillRow(icon: ImageVector, label: String, value: String) 
             text = label,
             color = InvoiceNavy,
             fontWeight = FontWeight.Bold,
-            fontSize = 9.sp,
-            modifier = Modifier.width(64.dp),
+            fontSize = 10.5.sp,
+            lineHeight = 15.sp,
+            modifier = Modifier.width(68.dp),
             maxLines = 1
         )
         Surface(
@@ -735,9 +750,10 @@ private fun InvoiceMetaPillRow(icon: ImageVector, label: String, value: String) 
                 text = value,
                 color = InvoiceNavy,
                 fontWeight = FontWeight.Bold,
-                fontSize = 9.5.sp,
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -758,7 +774,7 @@ private fun InvoiceCheckBoxLabel(label: String, checked: Boolean) {
                 Icon(Icons.Filled.Check, contentDescription = null, tint = InvoiceNavy, modifier = Modifier.size(10.dp))
             }
         }
-        Text(label, color = InvoiceNavy, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = InvoiceNavy, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -769,20 +785,21 @@ private fun BuyerFramedFieldRow(label: String, value: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(label, color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 8.5.sp, modifier = Modifier.width(54.dp))
+        Text(label, color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 10.sp, modifier = Modifier.width(58.dp))
         Box(
             modifier = Modifier
                 .weight(1f)
                 .border(0.7.dp, Color(0xFFCBD5E1), RoundedCornerShape(3.dp))
                 .background(Color(0xFFF8FAFC), RoundedCornerShape(3.dp))
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .padding(horizontal = 6.dp, vertical = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = value,
                 color = Color(0xFF0F172A),
-                fontWeight = FontWeight.Bold,
-                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
@@ -797,11 +814,11 @@ private fun androidx.compose.foundation.layout.RowScope.TableHeaderCell(text: St
         text = text,
         color = Color.White,
         fontWeight = FontWeight.Bold,
-        fontSize = 7.6.sp,
+        fontSize = 9.sp,
         textAlign = TextAlign.Center,
         maxLines = 2,
-        lineHeight = 9.5.sp,
-        modifier = Modifier.weight(weight).padding(horizontal = 2.dp)
+        lineHeight = 13.sp,
+        modifier = Modifier.weight(weight).padding(horizontal = 2.dp, vertical = 2.dp)
     )
 }
 
@@ -821,12 +838,12 @@ private fun androidx.compose.foundation.layout.RowScope.TableBodyCell(text: Stri
         text = text,
         color = Color(0xFF0F172A),
         fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
-        fontSize = 8.3.sp,
+        fontSize = 10.sp,
         textAlign = TextAlign.Center,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
-        lineHeight = 10.5.sp,
-        modifier = Modifier.weight(weight).padding(horizontal = 2.dp, vertical = 5.dp)
+        lineHeight = 14.sp,
+        modifier = Modifier.weight(weight).padding(horizontal = 3.dp, vertical = 6.dp)
     )
 }
 
@@ -851,14 +868,15 @@ private fun InvoiceTotalRow(label: String, value: String, highlight: Boolean) {
                 .weight(1.05f)
                 .fillMaxHeight()
                 .background(InvoiceNavy)
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label,
                 color = if (highlight) InvoiceSoftGold else Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 9.sp,
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp,
                 textAlign = TextAlign.Center
             )
         }
@@ -867,14 +885,15 @@ private fun InvoiceTotalRow(label: String, value: String, highlight: Boolean) {
                 .weight(0.95f)
                 .fillMaxHeight()
                 .background(if (highlight) InvoiceSoftGold else Color.White)
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = value,
                 color = InvoiceNavy,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
                 textAlign = TextAlign.Center
             )
         }

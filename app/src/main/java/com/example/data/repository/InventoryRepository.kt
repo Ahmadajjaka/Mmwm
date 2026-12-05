@@ -2,6 +2,8 @@ package com.example.data.repository
 
 import androidx.room.withTransaction
 import com.example.core.export.SpreadsheetEngine
+import com.example.core.notifications.LocalAlertNotifier
+import com.example.core.notifications.LowStockAlertItem
 import com.example.data.local.MamoDatabase
 import com.example.data.local.dao.CategoryProductCountRow
 import com.example.data.local.dao.CategoryValuationRow
@@ -58,8 +60,23 @@ class InventoryRepository @Inject constructor(
     private val inventoryDao: InventoryDao,
     private val exchangeRateDao: ExchangeRateDao,
     private val financeDao: FinanceDao,
-    private val systemDao: SystemDao
+    private val systemDao: SystemDao,
+    private val localAlertNotifier: LocalAlertNotifier
 ) {
+    constructor(
+        db: MamoDatabase,
+        inventoryDao: InventoryDao,
+        exchangeRateDao: ExchangeRateDao,
+        financeDao: FinanceDao,
+        systemDao: SystemDao
+    ) : this(
+        db = db,
+        inventoryDao = inventoryDao,
+        exchangeRateDao = exchangeRateDao,
+        financeDao = financeDao,
+        systemDao = systemDao,
+        localAlertNotifier = LocalAlertNotifier.noop()
+    )
     val categories: Flow<List<CategoryEntity>> = inventoryDao.observeCategories()
     val products: Flow<List<ProductEntity>> = inventoryDao.observeProducts()
     val activeProductCount: Flow<Int> = inventoryDao.observeActiveProductCount()
@@ -382,6 +399,18 @@ class InventoryRepository @Inject constructor(
                 )
             }
 
+            if (target.quantity <= target.minAlertQuantity) {
+                systemDao.insertNotification(
+                    NotificationEntity(
+                        title = if (target.quantity <= 0.0) "نفد الصنف: ${target.name}" else "قرب نفاد: ${target.name}",
+                        message = "الكمية الحالية: ${target.quantity} ${target.retailUnit} (حد الطلب: ${target.minAlertQuantity})",
+                        type = "LOW_STOCK",
+                        referenceId = target.id,
+                        createdBy = userId
+                    )
+                )
+            }
+
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = userId,
@@ -391,6 +420,19 @@ class InventoryRepository @Inject constructor(
                     entityId = target.id,
                     details = "${if (isNew) "إضافة" else "تعديل"} الصنف: ${target.name}",
                     createdBy = userId
+                )
+            )
+        }
+        if (target.quantity <= target.minAlertQuantity) {
+            localAlertNotifier.notifyImmediateLowStock(
+                listOf(
+                    LowStockAlertItem(
+                        productId = target.id,
+                        productName = target.name,
+                        remainingQty = target.quantity,
+                        minAlertQuantity = target.minAlertQuantity,
+                        unitName = target.retailUnit
+                    )
                 )
             )
         }
@@ -1285,6 +1327,19 @@ class InventoryRepository @Inject constructor(
                     entityId = p.id,
                     details = "جرد ${p.name}: من ${p.quantity} إلى $actualQty (فرق $delta)",
                     createdBy = userId
+                )
+            )
+        }
+        if (actualQty <= p.minAlertQuantity) {
+            localAlertNotifier.notifyImmediateLowStock(
+                listOf(
+                    LowStockAlertItem(
+                        productId = p.id,
+                        productName = p.name,
+                        remainingQty = actualQty,
+                        minAlertQuantity = p.minAlertQuantity,
+                        unitName = p.retailUnit
+                    )
                 )
             )
         }

@@ -12,9 +12,11 @@ import androidx.core.net.toUri
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.documentfile.provider.DocumentFile
+import androidx.room.withTransaction
 import com.example.core.security.AesCrypto
 import com.example.data.local.MamoDatabase
 import com.example.data.local.dao.SystemDao
+import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BackupLogEntity
 import com.example.data.preferences.PreferencesRepository
 import com.example.domain.model.BackupFileInspection
@@ -910,6 +912,117 @@ class BackupManager @Inject constructor(
                 }
 
                 db.clearAllTables()
+                safetyFile.absolutePath
+            }
+        }
+    }
+
+    /**
+     * Deletes local store operational/transactional data AFTER taking a mandatory safety backup,
+     * while preserving 100% of user/employee accounts (PINs, biometrics, permissions, Firebase links),
+     * login & employee audit logs, base categories, exchange rates, settings, and backup history.
+     * Does NOT sign out or lock the active session.
+     */
+    suspend fun clearLocalStoreDataPreservingAuth(
+        operatorUserId: String = "ADMIN",
+        operatorUserName: String = "الإدارة"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val safetyFile = File(backupDirectory(), "MAMO_SAFETY_PRE_STORE_WIPE_${timeFmt.format(Date())}.db")
+                val safetyCount = createConsistentSnapshot(safetyFile)
+
+                val prefs = preferencesRepository.preferences.first()
+                var safetyLocation = safetyFile.absolutePath
+                if (prefs.safBackupTreeUri.isNotBlank()) {
+                    runCatching {
+                        val treeDoc = DocumentFile.fromTreeUri(context, prefs.safBackupTreeUri.toUri())
+                        treeDoc?.createFile("application/octet-stream", safetyFile.name)?.let { doc ->
+                            context.contentResolver.openOutputStream(doc.uri)?.use { out ->
+                                safetyFile.inputStream().use { inp -> inp.copyTo(out) }
+                            }
+                            safetyLocation = doc.uri.toString()
+                        }
+                    }
+                }
+
+                db.withTransaction {
+                    val writableDb = db.openHelper.writableDatabase
+                    // Clear child/transactional store tables before parent tables to satisfy FK constraints
+                    val tablesToWipe = listOf(
+                        "sales_invoice_items",
+                        "sales_invoices",
+                        "purchase_invoice_items",
+                        "purchase_invoices",
+                        "stocktake_items",
+                        "stocktake_sessions",
+                        "returns",
+                        "payments",
+                        "debts",
+                        "expenses",
+                        "owner_withdrawals",
+                        "capital",
+                        "cash_closings",
+                        "daily_summary",
+                        "monthly_summary",
+                        "monthly_report_archives",
+                        "other_assets",
+                        "notifications",
+                        "stock_movements",
+                        "product_prices",
+                        "products",
+                        "customers",
+                        "suppliers"
+                    )
+                    tablesToWipe.forEach { table ->
+                        writableDb.execSQL("DELETE FROM $table")
+                    }
+
+                    // Prune only operational store logs; keep all login, biometric, admin & worker account logs
+                    writableDb.execSQL(
+                        """
+                        DELETE FROM audit_log
+                        WHERE entityType != 'users'
+                          AND actionType NOT IN (
+                            'ADMIN_INITIAL_SETUP',
+                            'USER_LOGIN',
+                            'BIOMETRIC_LOGIN',
+                            'CREATE_WORKER',
+                            'UPDATE_WORKER_PERMISSIONS',
+                            'ACTIVATE_WORKER',
+                            'SUSPEND_WORKER',
+                            'DELETE_WORKER',
+                            'LOCAL_STORE_DATA_WIPED_KEEP_USERS'
+                          )
+                        """.trimIndent()
+                    )
+
+                    systemDao.insertBackupLog(
+                        BackupLogEntity(
+                            backupType = "LOCAL_SAFETY_PRE_WIPE",
+                            fileName = safetyFile.name,
+                            filePathOrUri = safetyLocation,
+                            sizeBytes = safetyFile.length(),
+                            recordCount = safetyCount,
+                            integrityPassed = true,
+                            status = "SUCCESS",
+                            createdBy = operatorUserName
+                        )
+                    )
+                    systemDao.insertAuditLog(
+                        AuditLogEntity(
+                            userId = operatorUserId,
+                            userName = operatorUserName,
+                            actionType = "LOCAL_STORE_DATA_WIPED_KEEP_USERS",
+                            entityType = "system",
+                            entityId = "store_data",
+                            details = "حذف بيانات المتجر المحلية مع الإبقاء على المستخدمين والموظفين وسجلات الدخول (نسخة أمان: ${safetyFile.name})",
+                            createdBy = operatorUserId
+                        )
+                    )
+                }
+
+                runCatching { db.invalidationTracker.refreshVersionsAsync() }
                 safetyFile.absolutePath
             }
         }

@@ -157,6 +157,12 @@ interface InventoryDao {
     @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= minAlertQuantity ORDER BY quantity ASC, name ASC")
     suspend fun getAllReorderProductsOnce(): List<ProductEntity>
 
+    @Query("SELECT COUNT(*) FROM products WHERE isDeleted = 0 AND quantity <= minAlertQuantity")
+    suspend fun getReorderProductsCountOnce(): Int
+
+    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= minAlertQuantity ORDER BY quantity ASC, name ASC LIMIT :limit")
+    suspend fun getReorderProductsPreviewOnce(limit: Int): List<ProductEntity>
+
     @Query(
         """
         SELECT categoryId,

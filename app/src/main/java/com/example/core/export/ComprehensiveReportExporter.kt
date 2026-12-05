@@ -48,7 +48,7 @@ class ComprehensiveReportExporter @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
 
     private val cairoTypeface: Typeface by lazy {
-        ResourcesCompat.getFont(context, R.font.cairo) ?: Typeface.DEFAULT
+        ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT
     }
 
     private fun exportsDir(): File {

@@ -73,7 +73,8 @@ data class PosUiState(
     val quickSaleCategoryId: String? = null,
     val quickSaleProductQuery: String = "",
     val inStockTotalCount: Int = 0,
-    val inStockCategoryCounts: Map<String, Int> = emptyMap()
+    val inStockCategoryCounts: Map<String, Int> = emptyMap(),
+    val debtDueDateAt: Long? = null
 )
 
 enum class PosCompletionAction {
@@ -107,6 +108,7 @@ class PosViewModel @Inject constructor(
     private val _paidAmount = MutableStateFlow("")
     private val _discount = MutableStateFlow("")
     private val _notes = MutableStateFlow("")
+    private val _debtDueDateAt = MutableStateFlow<Long?>(null)
     private var currentTxUuid: String = UUID.randomUUID().toString()
 
     private val _isSubmitting = MutableStateFlow(false)
@@ -138,7 +140,8 @@ class PosViewModel @Inject constructor(
         val method: PaymentMethodType,
         val paid: String,
         val discount: String,
-        val notes: String
+        val notes: String,
+        val debtDueDateAt: Long?
     )
 
     private data class PagedProductBundle(
@@ -231,8 +234,8 @@ class PosViewModel @Inject constructor(
         )
     }
 
-    private val paymentMetaFlow = combine(_paymentMethod, _paidAmount, _discount, _notes) { a, b, c, d ->
-        PosPaymentMeta(a, b, c, d)
+    private val paymentMetaFlow = combine(_paymentMethod, _paidAmount, _discount, _notes, _debtDueDateAt) { a, b, c, d, due ->
+        PosPaymentMeta(a, b, c, d, due)
     }
 
     val uiState: StateFlow<PosUiState> = combine(
@@ -303,7 +306,8 @@ class PosViewModel @Inject constructor(
             quickSaleCategoryId = meta.quickCatId,
             quickSaleProductQuery = meta.quickQuery,
             inStockTotalCount = counts.second,
-            inStockCategoryCounts = counts.third
+            inStockCategoryCounts = counts.third,
+            debtDueDateAt = pay.debtDueDateAt
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PosUiState())
 
@@ -347,6 +351,7 @@ class PosViewModel @Inject constructor(
     fun setPaidAmountText(v: String) { _paidAmount.value = v }
     fun setDiscountText(v: String) { _discount.value = v }
     fun setNotes(v: String) { _notes.value = v }
+    fun setDebtDueDateAt(millis: Long?) { _debtDueDateAt.value = millis }
 
     fun setSalePriceMode(mode: SalePriceMode) {
         _saleMode.value = mode
@@ -488,6 +493,7 @@ class PosViewModel @Inject constructor(
         _notes.value = ""
         _paymentMethod.value = PaymentMethodType.CASH
         _customer.value = null to "زبون نقدي"
+        _debtDueDateAt.value = null
         currentTxUuid = UUID.randomUUID().toString()
     }
 
@@ -583,7 +589,8 @@ class PosViewModel @Inject constructor(
                 notes = state.notes,
                 userId = session.user.id,
                 userName = session.user.name,
-                idempotencyUuid = currentTxUuid
+                idempotencyUuid = currentTxUuid,
+                debtDueDateAt = state.debtDueDateAt
             ).onSuccess { (invoice, items) ->
                 _lastCompletedCustomerInfo.value = cust?.phone to cust?.address
                 _lastCompletedInvoice.value = invoice to items
@@ -634,6 +641,7 @@ class PosViewModel @Inject constructor(
         notes: String,
         action: PosCompletionAction = PosCompletionAction.SAVE_ONLY,
         contextForPrint: Context? = null,
+        debtDueDateAt: Long? = null,
         onCompleted: () -> Unit = {}
     ) {
         val session = authRepository.activeSession.value ?: return
@@ -665,7 +673,8 @@ class PosViewModel @Inject constructor(
                 notes = notes,
                 userId = session.user.id,
                 userName = session.user.name,
-                idempotencyUuid = UUID.randomUUID().toString()
+                idempotencyUuid = UUID.randomUUID().toString(),
+                debtDueDateAt = debtDueDateAt
             ).onSuccess { (invoice, items) ->
                 _lastCompletedCustomerInfo.value = resolvedPhone to resolvedAddress
                 _lastCompletedInvoice.value = invoice to items

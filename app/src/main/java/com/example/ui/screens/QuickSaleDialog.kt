@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -84,7 +85,10 @@ import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
+import com.example.core.ocr.OcrScanTarget
 import com.example.ui.components.CurrencySwitchRow
+import com.example.ui.components.DebtDueDateQuickRow
+import com.example.ui.components.OfflineOcrScannerDialog
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.PosCompletionAction
 import com.example.ui.viewmodel.PosUiState
@@ -106,6 +110,7 @@ fun QuickSaleDialog(
     onQuickSaleSearchChange: (String) -> Unit = {},
     onLoadMoreQuickSaleTools: () -> Unit = {},
     onRepriceQuickCart: ((List<SaleCartItem>, SalePriceMode, CurrencyCode, (List<SaleCartItem>) -> Unit) -> Unit)? = null,
+    onDebtDueDateChange: (Long?) -> Unit = {},
     onSubmitCartSale: (
         cartItems: List<SaleCartItem>,
         saleMode: SalePriceMode,
@@ -124,6 +129,8 @@ fun QuickSaleDialog(
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
+    var showNotesOcr by remember { mutableStateOf(false) }
+    var localDebtDueDateAt by remember { mutableStateOf(uiState.debtDueDateAt) }
 
     val inMemoryFallbackMode = uiState.products.isNotEmpty() && uiState.quickSaleTools.isEmpty() && uiState.inStockTotalCount == 0
     val availableProductsFallback = remember(uiState.products, inMemoryFallbackMode) {
@@ -821,6 +828,17 @@ fun QuickSaleDialog(
                             )
                         }
 
+                        if (paymentMethod != PaymentMethodType.CASH) {
+                            DebtDueDateQuickRow(
+                                selectedDueDateAt = localDebtDueDateAt,
+                                onSelectDueDateAt = { due ->
+                                    localDebtDueDateAt = due
+                                    onDebtDueDateChange(due)
+                                },
+                                testTagPrefix = "quick_sale_debt_due"
+                            )
+                        }
+
                         if (paymentMethod == PaymentMethodType.PARTIAL) {
                             OutlinedTextField(
                                 value = paidAmountText,
@@ -845,6 +863,14 @@ fun QuickSaleDialog(
                                 value = noteText,
                                 onValueChange = { noteText = it },
                                 label = { Text("ملاحظات إضافية") },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showNotesOcr = true },
+                                        modifier = Modifier.testTag("quick_sale_notes_ocr_btn")
+                                    ) {
+                                        Icon(Icons.Filled.DocumentScanner, contentDescription = "قراءة ملاحظة بالكاميرا (OCR محلي)")
+                                    }
+                                },
                                 singleLine = true,
                                 modifier = Modifier.weight(1.3f)
                             )
@@ -1010,6 +1036,18 @@ fun QuickSaleDialog(
             dismissButton = {
                 TextButton(onClick = { editingCartItem = null }) { Text("إلغاء") }
             }
+        )
+    }
+
+    if (showNotesOcr) {
+        OfflineOcrScannerDialog(
+            target = OcrScanTarget.NOTES,
+            onApplyResult = { parsed, _ ->
+                val textToAdd = parsed.normalizedText.ifBlank { parsed.suggestedNotes }
+                noteText = if (noteText.isBlank()) textToAdd else "$noteText | $textToAdd"
+                showNotesOcr = false
+            },
+            onDismiss = { showNotesOcr = false }
         )
     }
 }

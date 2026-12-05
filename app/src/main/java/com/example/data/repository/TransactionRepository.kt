@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import androidx.room.withTransaction
+import com.example.core.notifications.LocalAlertNotifier
+import com.example.core.notifications.LowStockAlertItem
 import com.example.data.local.MamoDatabase
 import com.example.data.local.dao.ComprehensiveAccountingDao
 import com.example.data.local.dao.ExchangeRateDao
@@ -64,8 +66,29 @@ class TransactionRepository @Inject constructor(
     private val financeDao: FinanceDao,
     private val exchangeRateDao: ExchangeRateDao,
     private val systemDao: SystemDao,
-    private val comprehensiveDao: ComprehensiveAccountingDao
+    private val comprehensiveDao: ComprehensiveAccountingDao,
+    private val localAlertNotifier: LocalAlertNotifier
 ) {
+    constructor(
+        db: MamoDatabase,
+        inventoryDao: InventoryDao,
+        invoiceDao: InvoiceDao,
+        partyDao: PartyDao,
+        financeDao: FinanceDao,
+        exchangeRateDao: ExchangeRateDao,
+        systemDao: SystemDao,
+        comprehensiveDao: ComprehensiveAccountingDao
+    ) : this(
+        db = db,
+        inventoryDao = inventoryDao,
+        invoiceDao = invoiceDao,
+        partyDao = partyDao,
+        financeDao = financeDao,
+        exchangeRateDao = exchangeRateDao,
+        systemDao = systemDao,
+        comprehensiveDao = comprehensiveDao,
+        localAlertNotifier = LocalAlertNotifier.noop()
+    )
     val salesInvoices: Flow<List<SalesInvoiceEntity>> = invoiceDao.observeSalesInvoices()
     val allSalesItems: Flow<List<SalesInvoiceItemEntity>> = invoiceDao.observeAllSalesInvoiceItems()
     val purchaseInvoices: Flow<List<PurchaseInvoiceEntity>> = invoiceDao.observePurchaseInvoices()
@@ -131,13 +154,15 @@ class TransactionRepository @Inject constructor(
         notes: String?,
         userId: String,
         userName: String,
-        idempotencyUuid: String = UUID.randomUUID().toString()
+        idempotencyUuid: String = UUID.randomUUID().toString(),
+        debtDueDateAt: Long? = null
     ): Result<Pair<SalesInvoiceEntity, List<SalesInvoiceItemEntity>>> = runCatching {
         require(cartItems.isNotEmpty()) { "السلة فارغة، أضف أصنافاً أولاً" }
         val rate = resolveRateForDate()
         val now = System.currentTimeMillis()
+        val immediateLowStockAlerts = mutableListOf<LowStockAlertItem>()
 
-        db.withTransaction {
+        val result = db.withTransaction {
             // Prevent duplicate execution for same UUID
             invoiceDao.getSalesInvoiceById(idempotencyUuid)?.let { existing ->
                 return@withTransaction existing to invoiceDao.getSalesInvoiceItems(existing.id)
@@ -225,6 +250,13 @@ class TransactionRepository @Inject constructor(
                             createdBy = userId
                         )
                     )
+                    immediateLowStockAlerts += LowStockAlertItem(
+                        productId = product.id,
+                        productName = product.name,
+                        remainingQty = newQty,
+                        minAlertQuantity = product.minAlertQuantity,
+                        unitName = product.retailUnit
+                    )
                 }
             }
 
@@ -267,6 +299,7 @@ class TransactionRepository @Inject constructor(
                         paidAmountUsd = 0.0,
                         remainingAmountUsd = remainingUsd,
                         exchangeRateAtCreation = rate,
+                        dueDateAt = debtDueDateAt,
                         status = "OPEN",
                         note = "متبقي فاتورة مبيع #$nextNumber",
                         createdAt = now,
@@ -336,6 +369,10 @@ class TransactionRepository @Inject constructor(
             )
             invoice to itemEntities
         }
+        if (immediateLowStockAlerts.isNotEmpty()) {
+            localAlertNotifier.notifyImmediateLowStock(immediateLowStockAlerts)
+        }
+        result
     }
 
     /**
@@ -352,7 +389,8 @@ class TransactionRepository @Inject constructor(
         discountInDisplayCurrency: Double,
         notes: String?,
         userId: String,
-        userName: String
+        userName: String,
+        debtDueDateAt: Long? = null
     ): Result<PurchaseInvoiceEntity> = runCatching {
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل لفاتورة الشراء" }
         val rate = resolveRateForDate()
@@ -459,6 +497,7 @@ class TransactionRepository @Inject constructor(
                         paidAmountUsd = 0.0,
                         remainingAmountUsd = remainingUsd,
                         exchangeRateAtCreation = rate,
+                        dueDateAt = debtDueDateAt,
                         status = "OPEN",
                         note = "متبقي فاتورة شراء #$nextNumber",
                         createdAt = now,
@@ -806,6 +845,10 @@ class TransactionRepository @Inject constructor(
         supplier
     }
 
+    suspend fun updateDebtDueDate(debtId: String, dueDateAt: Long?): Result<Unit> = runCatching {
+        financeDao.updateDebtDueDate(debtId, dueDateAt)
+    }
+
     suspend fun recordDebtPayment(
         debtId: String,
         amountOriginal: Double,
@@ -1085,7 +1128,9 @@ class TransactionRepository @Inject constructor(
         val now = System.currentTimeMillis()
         val sessionId = UUID.randomUUID().toString()
 
-        db.withTransaction {
+        val lowStockAlerts = mutableListOf<LowStockAlertItem>()
+
+        val sessionResult = db.withTransaction {
             var matchedCount = 0
             var varianceCount = 0
             var shortageUsd = 0.0
@@ -1149,6 +1194,25 @@ class TransactionRepository @Inject constructor(
                             createdBy = userId
                         )
                     )
+                    if (countedBase <= product.minAlertQuantity) {
+                        systemDao.insertNotification(
+                            NotificationEntity(
+                                title = if (countedBase <= 0.0) "نفد الصنف: ${product.name}" else "قرب نفاد: ${product.name}",
+                                message = "الكمية المتبقية بعد الجرد: $countedBase ${product.retailUnit}",
+                                type = "LOW_STOCK",
+                                referenceId = product.id,
+                                createdAt = now,
+                                createdBy = userId
+                            )
+                        )
+                        lowStockAlerts += LowStockAlertItem(
+                            productId = product.id,
+                            productName = product.name,
+                            remainingQty = countedBase,
+                            minAlertQuantity = product.minAlertQuantity,
+                            unitName = product.retailUnit
+                        )
+                    }
                 }
             }
 
@@ -1187,6 +1251,10 @@ class TransactionRepository @Inject constructor(
             )
             session
         }
+        if (lowStockAlerts.isNotEmpty()) {
+            localAlertNotifier.notifyImmediateLowStock(lowStockAlerts)
+        }
+        sessionResult
     }
 
     suspend fun saveMonthlyReportArchive(

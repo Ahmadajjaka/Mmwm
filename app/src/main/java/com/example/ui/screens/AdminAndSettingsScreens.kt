@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -61,10 +67,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.core.notifications.LocalAlertNotifier
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
 import com.example.domain.engine.NumberFormatter
@@ -74,6 +82,8 @@ import com.example.domain.model.PrinterConnectionType
 import com.example.domain.model.ProfitFormulaMode
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.BackofficeUiState
@@ -394,9 +404,32 @@ fun NotificationsScreen(
     prefs: AppPreferences,
     onBack: () -> Unit,
     onMarkRead: (String) -> Unit,
-    onMarkAllRead: () -> Unit
+    onMarkAllRead: () -> Unit,
+    onRunChecksNow: () -> Unit = {},
+    onToggleLowStockAlerts: (Boolean) -> Unit = {},
+    onToggleDebtAlerts: (Boolean) -> Unit = {},
+    onChangeDebtReminderDays: (Int) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val ext = LocalMamoColors.current
+    var selectedFilter by remember { mutableStateOf("ALL") }
+    var hasNotifPermission by remember { mutableStateOf(LocalAlertNotifier.hasPostNotificationPermission(context)) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || LocalAlertNotifier.hasPostNotificationPermission(context)
+    }
+
+    val filtered = remember(uiState.notifications, selectedFilter) {
+        when (selectedFilter) {
+            "LOW_STOCK" -> uiState.notifications.filter { it.type == "LOW_STOCK" }
+            "DEBT_DUE" -> uiState.notifications.filter { it.type == "DEBT_DUE" }
+            "SYSTEM" -> uiState.notifications.filter { it.type != "LOW_STOCK" && it.type != "DEBT_DUE" }
+            else -> uiState.notifications
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -413,16 +446,159 @@ fun NotificationsScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(uiState.notifications, key = { it.id }) { n ->
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable { onMarkRead(n.id) }
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(n.title, fontWeight = if (n.isRead) FontWeight.Normal else FontWeight.Bold)
-                        Text(n.message, style = MaterialTheme.typography.bodySmall)
-                        Text(NumberFormatter.formatDateTime(n.createdAt, prefs.digitStyle), style = MaterialTheme.typography.labelSmall)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().testTag("notification_permission_card"),
+                        border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.65f))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("تفعيل إشعارات النظام المحلية", fontWeight = FontWeight.Bold)
+                            Text(
+                                "فعّل إذن الإشعارات ليصلك تنبيه فوري في شريط الهاتف فور انخفاض أي صنف عن حد الطلب أو اقتراب موعد سداد دين.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Button(
+                                onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                modifier = Modifier.testTag("grant_notifications_btn")
+                            ) {
+                                Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("السماح بإرسال الإشعارات")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("ضبط التنبيهات التلقائية", fontWeight = FontWeight.Bold)
+                            OutlinedButton(
+                                onClick = onRunChecksNow,
+                                modifier = Modifier.testTag("check_alerts_now_btn")
+                            ) {
+                                Text("فحص الآن")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("تنبيه انخفاض المخزون (فوري + دوري)", style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = prefs.lowStockNotificationsEnabled,
+                                onCheckedChange = onToggleLowStockAlerts
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("تذكير مواعيد الديون الدورية", style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = prefs.debtReminderNotificationsEnabled,
+                                onCheckedChange = onToggleDebtAlerts
+                            )
+                        }
+                        if (prefs.debtReminderNotificationsEnabled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("التذكير قبل:", style = MaterialTheme.typography.labelMedium)
+                                listOf(1, 3, 7).forEach { days ->
+                                    FilterChip(
+                                        selected = prefs.debtReminderDaysAhead == days,
+                                        onClick = { onChangeDebtReminderDays(days) },
+                                        label = { Text(if (days == 1) "يوم واحد" else "$days أيام") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedFilter == "ALL",
+                            onClick = { selectedFilter = "ALL" },
+                            label = { Text("الكل (${uiState.notifications.size})") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = selectedFilter == "LOW_STOCK",
+                            onClick = { selectedFilter = "LOW_STOCK" },
+                            label = { Text("نقص المخزون") },
+                            modifier = Modifier.testTag("notif_filter_low_stock")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = selectedFilter == "DEBT_DUE",
+                            onClick = { selectedFilter = "DEBT_DUE" },
+                            label = { Text("تذكير الديون") },
+                            modifier = Modifier.testTag("notif_filter_debt_due")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = selectedFilter == "SYSTEM",
+                            onClick = { selectedFilter = "SYSTEM" },
+                            label = { Text("الصرف والنسخ") }
+                        )
+                    }
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                item {
+                    EmptyStateView(
+                        icon = Icons.Filled.Notifications,
+                        title = "لا توجد تنبيهات في هذا التصنيف",
+                        subtitle = "اضغط «فحص الآن» للتحقق من الأصناف المنخفضة والديون المستحقة."
+                    )
+                }
+            } else {
+                items(filtered, key = { it.id }) { n ->
+                    val (badgeText, badgeBg, badgeFg) = when (n.type) {
+                        "LOW_STOCK" -> Triple("نقص مخزون", ext.warningContainer, ext.warning)
+                        "DEBT_DUE" -> Triple("تذكير دين", ext.lossContainer, ext.loss)
+                        "EXCHANGE_RATE" -> Triple("سعر الصرف", ext.profitContainer, ext.profit)
+                        "BACKUP" -> Triple("نسخ احتياطي", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
+                        else -> Triple("النظام", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { onMarkRead(n.id) },
+                        border = if (!n.isRead) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else null
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(n.title, fontWeight = if (n.isRead) FontWeight.Medium else FontWeight.Bold, modifier = Modifier.weight(1f))
+                                StatusPill(label = badgeText, containerColor = badgeBg, contentColor = badgeFg)
+                            }
+                            Text(n.message, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                NumberFormatter.formatDateTime(n.createdAt, prefs.digitStyle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -443,7 +619,10 @@ fun SettingsScreen(
     onSavePrinter: (PrinterConnectionType, String, String, PaperWidthMm) -> Unit,
     onTestPrinter: () -> Unit,
     onLinkGoogle: () -> Unit,
-    onUpdateAdminPin: (String, Boolean) -> Unit
+    onUpdateAdminPin: (String, Boolean) -> Unit,
+    onToggleLowStockAlerts: (Boolean) -> Unit = {},
+    onToggleDebtAlerts: (Boolean) -> Unit = {},
+    onChangeDebtReminderDays: (Int) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     var storeName by remember(prefs) { mutableStateOf(prefs.storeName) }
@@ -578,6 +757,41 @@ fun SettingsScreen(
                         onUpdateAdminPin(newPin, true)
                         newPin = ""
                     }) { Text("تحديث الأمان") }
+                }
+            }
+
+            // Local Notifications Settings
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("التنبيهات المحلية للمخزون والديون", fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("إشعار فوري ودوري عند انخفاض الصنف", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = prefs.lowStockNotificationsEnabled, onCheckedChange = onToggleLowStockAlerts)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("تذكير مواعيد الديون", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = prefs.debtReminderNotificationsEnabled, onCheckedChange = onToggleDebtAlerts)
+                    }
+                    if (prefs.debtReminderNotificationsEnabled) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("مهلة التذكير:", style = MaterialTheme.typography.labelMedium)
+                            listOf(1, 3, 7).forEach { days ->
+                                FilterChip(
+                                    selected = prefs.debtReminderDaysAhead == days,
+                                    onClick = { onChangeDebtReminderDays(days) },
+                                    label = { Text("$days ي") }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

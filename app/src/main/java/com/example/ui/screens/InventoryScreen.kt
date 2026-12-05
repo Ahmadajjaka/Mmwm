@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
@@ -94,9 +95,11 @@ import com.example.domain.model.CurrencyCode
 import com.example.domain.model.StockStatus
 import com.example.domain.model.SupportedProductUnits
 import com.example.domain.model.UserRole
+import com.example.core.ocr.OcrScanTarget
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.CurrencySwitchRow
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.OfflineOcrScannerDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.InventoryUiState
@@ -634,6 +637,7 @@ private fun ProductEditorDialog(
     var minAlert by remember { mutableStateOf((initial?.minAlertQuantity ?: 5.0).toString()) }
     var imageUri by remember { mutableStateOf(initial?.imageUri) }
     var showScanner by remember { mutableStateOf(false) }
+    var showOcrScanner by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -651,6 +655,14 @@ private fun ProductEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                OutlinedButton(
+                    onClick = { showOcrScanner = true },
+                    modifier = Modifier.fillMaxWidth().testTag("product_ocr_scan_btn")
+                ) {
+                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("قراءة ملصق أو فاتورة الصنف بالكاميرا (OCR محلي)")
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -860,6 +872,50 @@ private fun ProductEditorDialog(
         BarcodeScannerDialog(
             onBarcodeScanned = { barcode = it; showScanner = false },
             onDismiss = { showScanner = false }
+        )
+    }
+
+    if (showOcrScanner) {
+        OfflineOcrScannerDialog(
+            target = OcrScanTarget.PRODUCT,
+            onApplyResult = { parsed, sourceUri ->
+                parsed.suggestedTitle?.takeIf { it.isNotBlank() }?.let { name = it }
+                parsed.suggestedSku?.takeIf { it.isNotBlank() }?.let { sku = it }
+                parsed.suggestedBarcode?.takeIf { it.isNotBlank() }?.let { barcode = it }
+                parsed.suggestedQuantity?.let { qty = it.toString() }
+                parsed.suggestedCurrency?.let { detectedCurr ->
+                    purchaseCurrency = detectedCurr
+                    retailCurrency = detectedCurr
+                    wholesaleCurrency = detectedCurr
+                }
+                parsed.suggestedUnit?.let { unit ->
+                    if (unit in SupportedProductUnits.WHOLESALE_UNITS) {
+                        wholesaleUnit = unit
+                    } else {
+                        retailUnit = unit
+                    }
+                }
+                parsed.suggestedPurchasePrice?.let { costVal ->
+                    purchasePrice = costVal.toString()
+                }
+                parsed.suggestedRetailPrice?.let { sellVal ->
+                    retailPrice = sellVal.toString()
+                    if (wholesalePrice.toDoubleOrNull() == 0.0) {
+                        wholesalePrice = sellVal.toString()
+                    }
+                    val costUsd = CurrencyConverter.toUsd(purchasePrice.toDoubleOrNull() ?: 0.0, purchaseCurrency, rate)
+                    val sellUsd = CurrencyConverter.toUsd(sellVal, retailCurrency, rate)
+                    if (costUsd > 0.0) {
+                        val pct = ProfitEngine.calculateProfitPercent(costUsd, sellUsd, prefs.profitFormulaMode)
+                        profitPctText = String.format(Locale.US, "%.1f", pct)
+                    }
+                }
+                if (imageUri == null && sourceUri != null) {
+                    imageUri = sourceUri.toString()
+                }
+                showOcrScanner = false
+            },
+            onDismiss = { showOcrScanner = false }
         )
     }
 }

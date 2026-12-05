@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.notifications.AlertCheckRunner
 import com.example.core.printing.EscPosPrinterManager
 import com.example.core.printing.PdfInvoiceGenerator
 import com.example.data.local.entity.AuditLogEntity
@@ -83,7 +84,8 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val preferencesRepository: PreferencesRepository,
     private val pdfGenerator: PdfInvoiceGenerator,
-    private val printerManager: EscPosPrinterManager
+    private val printerManager: EscPosPrinterManager,
+    private val alertCheckRunner: AlertCheckRunner
 ) : ViewModel() {
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -256,12 +258,13 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         paymentMethod: PaymentMethodType,
         paidAmount: Double,
         discount: Double,
-        notes: String?
+        notes: String?,
+        debtDueDateAt: Long? = null
     ) {
         viewModelScope.launch {
             val user = authRepository.activeSession.value?.user ?: return@launch
             transactionRepository.completePurchase(
-                lines, supplierId, supplierName, displayCurrency, paymentMethod, paidAmount, discount, notes, user.id, user.name
+                lines, supplierId, supplierName, displayCurrency, paymentMethod, paidAmount, discount, notes, user.id, user.name, debtDueDateAt
             ).onSuccess {
                 _statusMessage.value = "تم تسجيل فاتورة الشراء #${it.invoiceNumber} وتحديث المخزون ومتوسط التكلفة ✓"
             }.onFailure { _statusMessage.value = it.localizedMessage }
@@ -300,6 +303,16 @@ class InvoicesAndFinanceViewModel @Inject constructor(
             val user = authRepository.activeSession.value?.user ?: return@launch
             transactionRepository.recordDebtPayment(debtId, amount, currency, note, user.id, user.name)
                 .onSuccess { _statusMessage.value = "تم تسجيل الدفعة وتحديث الرصيد ✓" }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun updateDebtDueDate(debtId: String, dueDateAt: Long?) {
+        viewModelScope.launch {
+            transactionRepository.updateDebtDueDate(debtId, dueDateAt)
+                .onSuccess {
+                    _statusMessage.value = if (dueDateAt != null) "تم تحديد موعد استحقاق الدين ✓" else "تمت إزالة موعد الاستحقاق"
+                }
                 .onFailure { _statusMessage.value = it.localizedMessage }
         }
     }
@@ -413,6 +426,25 @@ class InvoicesAndFinanceViewModel @Inject constructor(
 
     fun markNotificationRead(id: String) = viewModelScope.launch { transactionRepository.markNotificationRead(id) }
     fun markAllNotificationsRead() = viewModelScope.launch { transactionRepository.markAllNotificationsRead() }
+
+    fun runNotificationChecksNow() {
+        viewModelScope.launch {
+            val summary = alertCheckRunner.runScheduledChecks(postSystemNotifications = true)
+            _statusMessage.value = "تم الفحص: ${summary.lowStockCount} صنف منخفض المخزون • ${summary.dueDebtsCount} دين مستحق/قريب"
+        }
+    }
+
+    fun setLowStockNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setLowStockNotificationsEnabled(enabled) }
+    }
+
+    fun setDebtReminderNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setDebtReminderNotificationsEnabled(enabled) }
+    }
+
+    fun setDebtReminderDaysAhead(days: Int) {
+        viewModelScope.launch { preferencesRepository.setDebtReminderDaysAhead(days) }
+    }
 
     // Workers (Admin Only)
     fun createWorker(name: String, pin: String, permissions: WorkerPermissions) {

@@ -1,12 +1,17 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
@@ -65,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
@@ -299,6 +305,20 @@ private fun MainAppShell(
     val lastCompletedCustomerInfo by posVm.lastCompletedCustomerInfo.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var promptedNotificationPerm by rememberSaveable { mutableStateOf(false) }
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !promptedNotificationPerm &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            promptedNotificationPerm = true
+            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(dashMsg) {
         dashMsg?.let {
@@ -411,7 +431,8 @@ private fun MainAppShell(
                     onPayDebt = { id, amt, curr, note -> backofficeVm.payDebt(id, amt, curr, note) },
                     onShareStatementPdf = { id, name, isCust, bal ->
                         backofficeVm.sharePartyStatementPdf(id, name, isCust, bal)
-                    }
+                    },
+                    onUpdateDebtDueDate = { id, dueAt -> backofficeVm.updateDebtDueDate(id, dueAt) }
                 )
                 MoreSubScreen.FINANCE_LEDGER -> CashLedgerAndExpensesScreen(
                     uiState = backofficeState,
@@ -489,7 +510,8 @@ private fun MainAppShell(
                     onShareJsonFile = { portabilityVm.shareDatabaseJson() },
                     onInspectJsonUri = { portabilityVm.inspectJsonFile(it) },
                     onConfirmJsonImport = { portabilityVm.confirmJsonImport(it) },
-                    onClearJsonInspection = { portabilityVm.clearInspectedJsonBundle() }
+                    onClearJsonInspection = { portabilityVm.clearInspectedJsonBundle() },
+                    onDeleteLocalStorePreservingAuth = { dashVm.deleteLocalStoreDataPreservingAuth() }
                 )
                 MoreSubScreen.RESTORE_DATABASE -> RestoreDatabaseScreen(
                     dashboardState = dashState,
@@ -514,7 +536,11 @@ private fun MainAppShell(
                     prefs = prefs,
                     onBack = { moreSubScreen = MoreSubScreen.MENU },
                     onMarkRead = { backofficeVm.markNotificationRead(it) },
-                    onMarkAllRead = { backofficeVm.markAllNotificationsRead() }
+                    onMarkAllRead = { backofficeVm.markAllNotificationsRead() },
+                    onRunChecksNow = { backofficeVm.runNotificationChecksNow() },
+                    onToggleLowStockAlerts = { backofficeVm.setLowStockNotificationsEnabled(it) },
+                    onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },
+                    onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) }
                 )
                 MoreSubScreen.SETTINGS -> SettingsScreen(
                     prefs = prefs,
@@ -533,7 +559,10 @@ private fun MainAppShell(
                     onLinkGoogle = { moreSubScreen = MoreSubScreen.BACKUP_RESTORE },
                     onUpdateAdminPin = { pin, bio ->
                         backofficeVm.updateAdminSecurity(pin.takeIf { it.isNotBlank() }, bio, firebaseUser)
-                    }
+                    },
+                    onToggleLowStockAlerts = { backofficeVm.setLowStockNotificationsEnabled(it) },
+                    onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },
+                    onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) }
                 )
                 MoreSubScreen.MENU -> Unit
             }
@@ -786,7 +815,8 @@ private fun MainAppShell(
                             onDiscountChange = { posVm.setDiscountText(it) },
                             onNotesChange = { posVm.setNotes(it) },
                             onCompleteSale = { action, ctx -> posVm.completeSale(action, ctx) },
-                            onLoadMoreProducts = { posVm.loadMorePosProducts() }
+                            onLoadMoreProducts = { posVm.loadMorePosProducts() },
+                            onDebtDueDateChange = { posVm.setDebtDueDateAt(it) }
                         )
                         MainTab.INVOICES -> InvoicesScreen(
                             uiState = backofficeState,
@@ -801,6 +831,9 @@ private fun MainAppShell(
                             onCancelSaleInvoice = { backofficeVm.cancelSaleInvoice(it) },
                             onCreatePurchase = { lines, supId, supName, curr, method, paid, disc, notes ->
                                 backofficeVm.createPurchaseInvoice(lines, supId, supName, curr, method, paid, disc, notes)
+                            },
+                            onCreatePurchaseWithDueDate = { lines, supId, supName, curr, method, paid, disc, notes, dueAt ->
+                                backofficeVm.createPurchaseInvoice(lines, supId, supName, curr, method, paid, disc, notes, dueAt)
                             },
                             onProcessReturn = { isSale, invId, pid, qty, reason ->
                                 backofficeVm.processReturn(isSale, invId, pid, qty, reason)
@@ -846,13 +879,15 @@ private fun MainAppShell(
                     notes = notes,
                     action = action,
                     contextForPrint = ctx,
+                    debtDueDateAt = posState.debtDueDateAt,
                     onCompleted = { showQuickSaleDialog = false }
                 )
             },
             onQuickSaleCategoryChange = { posVm.setQuickSaleCategory(it) },
             onQuickSaleSearchChange = { posVm.setQuickSaleProductQuery(it) },
             onLoadMoreQuickSaleTools = { posVm.loadMoreQuickSaleTools() },
-            onRepriceQuickCart = { items, mode, curr, cb -> posVm.repriceQuickCartItems(items, mode, curr, cb) }
+            onRepriceQuickCart = { items, mode, curr, cb -> posVm.repriceQuickCartItems(items, mode, curr, cb) },
+            onDebtDueDateChange = { posVm.setDebtDueDateAt(it) }
         )
     }
 

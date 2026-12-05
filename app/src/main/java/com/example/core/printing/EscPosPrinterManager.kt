@@ -52,8 +52,8 @@ class EscPosPrinterManager @Inject constructor(
     private val pdfGenerator: PdfInvoiceGenerator
 ) {
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-    private val cairoTypeface: Typeface by lazy {
-        ResourcesCompat.getFont(context, R.font.cairo) ?: Typeface.DEFAULT
+    private val invoiceTypeface: Typeface by lazy {
+        ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT
     }
 
     fun renderReceiptBitmap(
@@ -65,14 +65,14 @@ class EscPosPrinterManager @Inject constructor(
         val pad = 12
         val contentWidth = width - pad * 2
         val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface
-            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 22f else 28f
+            typeface = invoiceTypeface
+            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 23f else 29f
             color = Color.BLACK
             isFakeBoldText = true
         }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface
-            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 17f else 21f
+            typeface = invoiceTypeface
+            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 18.5f else 22.5f
             color = Color.BLACK
         }
 
@@ -113,7 +113,7 @@ class EscPosPrinterManager @Inject constructor(
             .build()
         val bodyLayout = StaticLayout.Builder.obtain(lines, 0, lines.length, bodyPaint, contentWidth)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(4f, 1.0f)
+            .setLineSpacing(6f, 1.12f)
             .build()
 
         val totalHeight = titleLayout.height + bodyLayout.height + 40
@@ -187,8 +187,8 @@ class EscPosPrinterManager @Inject constructor(
     suspend fun printTestPage(prefs: AppPreferences): Result<Unit> = withContext(Dispatchers.IO) {
         val width = prefs.printerPaperWidth.pixelWidth
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = cairoTypeface
-            textSize = 22f
+            typeface = invoiceTypeface
+            textSize = 23f
             color = Color.BLACK
         }
         val msg = "${prefs.storeName}\nاختبار الطابعة الحرارية (${prefs.printerPaperWidth.mm}mm)\nالعربية تعمل بنجاح ✓"

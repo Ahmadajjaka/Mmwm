@@ -113,9 +113,12 @@ import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
 import com.patrykandpatrick.vico.compose.cartesian.axis.rememberStart
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.common.ProvideVicoTheme
+import com.patrykandpatrick.vico.compose.m3.common.rememberM3VicoTheme
 import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
+import com.patrykandpatrick.vico.core.cartesian.data.CartesianValueFormatter
 import com.patrykandpatrick.vico.core.cartesian.data.columnSeries
 
 @Composable
@@ -147,7 +150,7 @@ fun DashboardScreen(
     var showRateDialog by remember { mutableStateOf(false) }
     var showDailyRatesDialog by remember { mutableStateOf(false) }
     var periodDialogPreset by remember { mutableStateOf<DashboardProfitPeriodPreset?>(null) }
-    var chartRangeDays by remember { mutableIntStateOf(7) }
+    var chartMode by remember { mutableIntStateOf(0) } // 0 = يومي (7 أيام), 1 = أسبوعي (8 أسابيع)
     var reportTab by remember { mutableIntStateOf(0) }
 
     val csvExportLauncher = rememberLauncherForActivityResult(
@@ -813,13 +816,17 @@ fun DashboardScreen(
                 }
             }
 
-            // Vico Sales & Profit Chart
+            // Vico Daily & Weekly Sales & Profit Chart
             item {
-                val points = if (chartRangeDays == 7) uiState.chart7Days else uiState.chart30Days
+                val points = if (chartMode == 0) uiState.chart7Days else uiState.chartWeekly8Weeks
                 SalesProfitChartCard(
                     points = points,
-                    selectedDays = chartRangeDays,
-                    onSelectDays = { chartRangeDays = it }
+                    isWeeklyMode = chartMode == 1,
+                    displayCurrency = prefs.displayCurrency,
+                    exchangeRate = uiState.currentExchangeRate,
+                    digitStyle = prefs.digitStyle,
+                    canSeeProfits = canSeeProfits,
+                    onSelectMode = { chartMode = it }
                 )
             }
 
@@ -1055,68 +1062,191 @@ fun DashboardScreen(
 @Composable
 private fun SalesProfitChartCard(
     points: List<DailyChartPoint>,
-    selectedDays: Int,
-    onSelectDays: (Int) -> Unit
+    isWeeklyMode: Boolean,
+    displayCurrency: CurrencyCode,
+    exchangeRate: Double,
+    digitStyle: com.example.domain.model.DigitStyle,
+    canSeeProfits: Boolean,
+    onSelectMode: (Int) -> Unit
 ) {
+    val ext = LocalMamoColors.current
     val modelProducer = remember { CartesianChartModelProducer() }
-    LaunchedEffect(points) {
-        val sales = points.map { it.salesUsd.toFloat().coerceAtLeast(0f) }.ifEmpty { listOf(0f) }
-        val profits = points.map { it.profitUsd.toFloat().coerceAtLeast(0f) }.ifEmpty { listOf(0f) }
+    val salesDisplay = remember(points, displayCurrency, exchangeRate) {
+        points.map { CurrencyConverter.fromUsd(it.salesUsd, displayCurrency, exchangeRate).toFloat().coerceAtLeast(0f) }
+    }
+    val profitsDisplay = remember(points, displayCurrency, exchangeRate) {
+        points.map { CurrencyConverter.fromUsd(it.profitUsd, displayCurrency, exchangeRate).toFloat().coerceAtLeast(0f) }
+    }
+
+    LaunchedEffect(salesDisplay, profitsDisplay, canSeeProfits) {
+        val safeSales = salesDisplay.ifEmpty { listOf(0f) }
+        val safeProfits = profitsDisplay.ifEmpty { listOf(0f) }
         modelProducer.runTransaction {
             columnSeries {
-                series(sales)
-                series(profits)
+                series(safeSales)
+                if (canSeeProfits) {
+                    series(safeProfits)
+                }
             }
+        }
+    }
+
+    val totalSalesPeriodUsd = remember(points) { points.sumOf { it.salesUsd } }
+    val totalProfitPeriodUsd = remember(points) { points.sumOf { it.profitUsd } }
+    val avgSalesPeriodUsd = remember(points, totalSalesPeriodUsd) {
+        if (points.isEmpty()) 0.0 else totalSalesPeriodUsd / points.size
+    }
+    val peakPoint = remember(points) { points.maxByOrNull { it.salesUsd } }
+
+    val xAxisFormatter = remember(points) {
+        CartesianValueFormatter { _, value, _ ->
+            points.getOrNull(value.toInt())?.label?.ifBlank { " " } ?: " "
         }
     }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = MaterialTheme.shapes.large
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.65f)),
+        modifier = Modifier.testTag("vico_sales_performance_card")
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "المبيعات والربح النقدي المحقق ($)",
+                        text = if (isWeeklyMode) "إجمالي المبيعات الأسبوعية (${displayCurrency.symbolAr})"
+                        else "إجمالي المبيعات اليومية (${displayCurrency.symbolAr})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "الأرباح اليومية تعكس التحصيل النقدي الفعلي فقط",
+                        text = if (isWeeklyMode) "مقارنة آخر 8 أسابيع للوصول السريع للأداء المالي"
+                        else "مقارنة آخر 7 أيام للمبيعات والربح النقدي المحقق",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = selectedDays == 7,
-                        onClick = { onSelectDays(7) },
-                        label = { Text("7 أيام") }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !isWeeklyMode,
+                    onClick = { onSelectMode(0) },
+                    label = { Text("يومي (7 أيام)") },
+                    modifier = Modifier.testTag("vico_chart_daily_chip")
+                )
+                FilterChip(
+                    selected = isWeeklyMode,
+                    onClick = { onSelectMode(1) },
+                    label = { Text("أسبوعي (8 أسابيع)") },
+                    modifier = Modifier.testTag("vico_chart_weekly_chip")
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text("إجمالي الفترة", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            NumberFormatter.formatCurrency(
+                                CurrencyConverter.fromUsd(totalSalesPeriodUsd, displayCurrency, exchangeRate),
+                                displayCurrency,
+                                digitStyle
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text(if (isWeeklyMode) "متوسط الأسبوع" else "متوسط اليوم", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            NumberFormatter.formatCurrency(
+                                CurrencyConverter.fromUsd(avgSalesPeriodUsd, displayCurrency, exchangeRate),
+                                displayCurrency,
+                                digitStyle
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (canSeeProfits) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.profitContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text("الربح المحقق", style = MaterialTheme.typography.labelSmall, color = ext.profit)
+                            Text(
+                                NumberFormatter.formatCurrency(
+                                    CurrencyConverter.fromUsd(totalProfitPeriodUsd, displayCurrency, exchangeRate),
+                                    displayCurrency,
+                                    digitStyle
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = ext.profit
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (points.all { it.salesUsd <= 0.0001 && it.profitUsd <= 0.0001 }) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "لا توجد مبيعات مسجلة خلال هذه الفترة بعد — سيظهر الرسم البياني فور تسجيل أول فاتورة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(20.dp)
                     )
-                    FilterChip(
-                        selected = selectedDays == 30,
-                        onClick = { onSelectDays(30) },
-                        label = { Text("30 يوماً") }
+                }
+            } else {
+                ProvideVicoTheme(rememberM3VicoTheme()) {
+                    CartesianChartHost(
+                        chart = rememberCartesianChart(
+                            rememberColumnCartesianLayer(),
+                            startAxis = VerticalAxis.rememberStart(),
+                            bottomAxis = HorizontalAxis.rememberBottom(
+                                valueFormatter = xAxisFormatter
+                            )
+                        ),
+                        modelProducer = modelProducer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            CartesianChartHost(
-                chart = rememberCartesianChart(
-                    rememberColumnCartesianLayer(),
-                    startAxis = VerticalAxis.rememberStart(),
-                    bottomAxis = HorizontalAxis.rememberBottom()
-                ),
-                modelProducer = modelProducer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(190.dp)
-            )
+
+            if (peakPoint != null && peakPoint.salesUsd > 0.0) {
+                Text(
+                    text = "أعلى أداء (${peakPoint.label}): ${NumberFormatter.formatCurrency(CurrencyConverter.fromUsd(peakPoint.salesUsd, displayCurrency, exchangeRate), displayCurrency, digitStyle)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

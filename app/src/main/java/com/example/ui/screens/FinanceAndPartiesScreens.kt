@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
@@ -66,8 +68,10 @@ import com.example.data.preferences.AppPreferences
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.MoneyOutflowCategories
+import com.example.core.ocr.OcrScanTarget
 import com.example.ui.components.CurrencySwitchRow
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.OfflineOcrScannerDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.BackofficeUiState
@@ -81,7 +85,8 @@ fun PartiesAndDebtsScreen(
     onAddCustomer: (String, String?, String?, Double?) -> Unit,
     onAddSupplier: (String, String?, String?) -> Unit,
     onPayDebt: (String, Double, CurrencyCode, String?) -> Unit,
-    onShareStatementPdf: (String, String, Boolean, Double) -> Unit
+    onShareStatementPdf: (String, String, Boolean, Double) -> Unit,
+    onUpdateDebtDueDate: (String, Long?) -> Unit = { _, _ -> }
 ) {
     BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
@@ -89,6 +94,7 @@ fun PartiesAndDebtsScreen(
     var showAddCustomer by remember { mutableStateOf(false) }
     var showAddSupplier by remember { mutableStateOf(false) }
     var payingDebt by remember { mutableStateOf<DebtEntity?>(null) }
+    var editingDueDebt by remember { mutableStateOf<DebtEntity?>(null) }
 
     Scaffold(
         topBar = {
@@ -208,6 +214,14 @@ fun PartiesAndDebtsScreen(
                         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(openDebts, key = { it.id }) { debt ->
                                 val isReceivable = debt.partyType == "CUSTOMER"
+                                val now = System.currentTimeMillis()
+                                val dueMillis = debt.dueDateAt
+                                val isOverdue = dueMillis != null && dueMillis < now
+                                val dueText = when {
+                                    dueMillis == null -> "بدون موعد استحقاق محدد"
+                                    isOverdue -> "متأخر — استحق في ${NumberFormatter.todayDateKey(dueMillis)}"
+                                    else -> "يستحق في: ${NumberFormatter.todayDateKey(dueMillis)}"
+                                }
                                 Card(modifier = Modifier.fillMaxWidth()) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -222,11 +236,24 @@ fun PartiesAndDebtsScreen(
                                             "المتبقي: ${NumberFormatter.formatDualCurrency(debt.remainingAmountUsd, uiState.currentExchangeRate, prefs.digitStyle)}",
                                             fontWeight = FontWeight.SemiBold
                                         )
-                                        Button(
-                                            onClick = { payingDebt = debt },
-                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                                        ) {
-                                            Text("تسجيل دفعة / سداد")
+                                        Text(
+                                            dueText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isOverdue) ext.loss else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = if (isOverdue) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { payingDebt = debt },
+                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                            ) {
+                                                Text("تسجيل دفعة / سداد")
+                                            }
+                                            OutlinedButton(onClick = { editingDueDebt = debt }) {
+                                                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.width(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(if (dueMillis == null) "موعد استحقاق" else "تعديل الموعد")
+                                            }
                                         }
                                     }
                                 }
@@ -325,6 +352,52 @@ fun PartiesAndDebtsScreen(
                 }) { Text("تثبيت الدفعة") }
             },
             dismissButton = { TextButton(onClick = { payingDebt = null }) { Text("إلغاء") } }
+        )
+    }
+
+    editingDueDebt?.let { debt ->
+        val dayMs = 24L * 60L * 60L * 1000L
+        AlertDialog(
+            onDismissRequest = { editingDueDebt = null },
+            title = { Text("تحديد موعد استحقاق: ${debt.partyName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "اختر مهلة التذكير ليقوم التطبيق بإشعارك تلقائياً عند قرب أو حلول موعد السداد:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    listOf(
+                        "بعد 3 أيام" to 3L,
+                        "بعد أسبوع (7 أيام)" to 7L,
+                        "بعد أسبوعين (14 يوماً)" to 14L,
+                        "بعد شهر (30 يوماً)" to 30L
+                    ).forEach { (label, days) ->
+                        OutlinedButton(
+                            onClick = {
+                                onUpdateDebtDueDate(debt.id, System.currentTimeMillis() + days * dayMs)
+                                editingDueDebt = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(label)
+                        }
+                    }
+                    if (debt.dueDateAt != null) {
+                        TextButton(
+                            onClick = {
+                                onUpdateDebtDueDate(debt.id, null)
+                                editingDueDebt = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("إزالة موعد الاستحقاق", color = ext.loss)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { editingDueDebt = null }) { Text("إغلاق") }
+            }
         )
     }
 }
@@ -507,6 +580,7 @@ fun CashLedgerAndExpensesScreen(
         var note by remember { mutableStateOf("") }
         var attachmentName by remember { mutableStateOf("") }
         var receiptUri by remember { mutableStateOf<String?>(null) }
+        var ocrTarget by remember { mutableStateOf<OcrScanTarget?>(null) }
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
@@ -523,6 +597,14 @@ fun CashLedgerAndExpensesScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    OutlinedButton(
+                        onClick = { ocrTarget = OcrScanTarget.EXPENSE },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.DocumentScanner, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("مسح وصل المصروف بالكاميرا (OCR محلي)")
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -592,6 +674,30 @@ fun CashLedgerAndExpensesScreen(
             },
             dismissButton = { TextButton(onClick = { showExpenseDialog = false }) { Text("إلغاء") } }
         )
+
+        ocrTarget?.let { activeTarget ->
+            OfflineOcrScannerDialog(
+                target = activeTarget,
+                onApplyResult = { parsed, sourceUri ->
+                    if (activeTarget == OcrScanTarget.EXPENSE) {
+                        parsed.suggestedExpenseAmount?.let { amount = it.toString() }
+                        parsed.suggestedCurrency?.let { curr = it }
+                        if (attachmentName.isBlank() && parsed.suggestedTitle != null) {
+                            attachmentName = parsed.suggestedTitle
+                        }
+                    }
+                    val noteText = parsed.suggestedNotes.ifBlank { parsed.normalizedText }
+                    if (noteText.isNotBlank()) {
+                        note = if (note.isBlank()) noteText else "$note | $noteText"
+                    }
+                    if (sourceUri != null && receiptUri == null) {
+                        receiptUri = sourceUri.toString()
+                    }
+                    ocrTarget = null
+                },
+                onDismiss = { ocrTarget = null }
+            )
+        }
     }
 
     if (showWithdrawalDialog) {

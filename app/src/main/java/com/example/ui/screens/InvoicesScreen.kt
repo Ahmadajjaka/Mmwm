@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -80,9 +81,12 @@ import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.UserRole
+import com.example.core.ocr.OcrScanTarget
 import com.example.ui.components.CurrencySwitchRow
+import com.example.ui.components.DebtDueDateQuickRow
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FormattedSalesInvoiceDialog
+import com.example.ui.components.OfflineOcrScannerDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.BackofficeUiState
@@ -128,7 +132,8 @@ fun InvoicesScreen(
     onCreatePurchase: (List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?) -> Unit,
     onProcessReturn: (Boolean, String, String, Double, String?) -> Unit,
     purchasePickerProducts: List<ProductEntity> = emptyList(),
-    onSearchPurchaseProducts: (String) -> Unit = {}
+    onSearchPurchaseProducts: (String) -> Unit = {},
+    onCreatePurchaseWithDueDate: ((List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?, Long?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -707,8 +712,12 @@ fun InvoicesScreen(
             activeProductsCount = if (uiState.activeProductsCount > 0 || uiState.products.isEmpty()) uiState.activeProductsCount else uiState.products.size,
             suppliers = uiState.suppliers,
             onSearchProducts = onSearchPurchaseProducts,
-            onConfirm = { lines, supId, supName, curr, method, paid, disc, notes ->
-                onCreatePurchase(lines, supId, supName, curr, method, paid, disc, notes)
+            onConfirm = { lines, supId, supName, curr, method, paid, disc, notes, dueDateAt ->
+                if (onCreatePurchaseWithDueDate != null) {
+                    onCreatePurchaseWithDueDate(lines, supId, supName, curr, method, paid, disc, notes, dueDateAt)
+                } else {
+                    onCreatePurchase(lines, supId, supName, curr, method, paid, disc, notes)
+                }
                 showNewPurchase = false
             },
             onDismiss = { showNewPurchase = false }
@@ -761,7 +770,7 @@ private fun NewPurchaseInvoiceDialog(
     activeProductsCount: Int,
     suppliers: List<SupplierEntity>,
     onSearchProducts: (String) -> Unit,
-    onConfirm: (List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?) -> Unit,
+    onConfirm: (List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?, Long?) -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedProdId by remember { mutableStateOf(products.firstOrNull()?.id.orEmpty()) }
@@ -774,6 +783,9 @@ private fun NewPurchaseInvoiceDialog(
     var curr by remember { mutableStateOf(CurrencyCode.USD) }
     var method by remember { mutableStateOf(PaymentMethodType.CASH) }
     var paidText by remember { mutableStateOf("0") }
+    var notesText by remember { mutableStateOf("") }
+    var debtDueDateAt by remember { mutableStateOf<Long?>(null) }
+    var ocrTarget by remember { mutableStateOf<OcrScanTarget?>(null) }
     val lines = remember { mutableStateListOf<PurchaseLineInput>() }
     val lineProductNames = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
 
@@ -782,9 +794,17 @@ private fun NewPurchaseInvoiceDialog(
         title = { Text("فاتورة شراء جديدة") },
         text = {
             Column(
-                modifier = Modifier.height(420.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier.height(440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                OutlinedButton(
+                    onClick = { ocrTarget = OcrScanTarget.PURCHASE_INVOICE },
+                    modifier = Modifier.fillMaxWidth().testTag("purchase_ocr_scan_btn")
+                ) {
+                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("قراءة فاتورة المورّد بالكاميرا (OCR محلي)")
+                }
                 ExposedDropdownMenuBox(expanded = supExpanded, onExpandedChange = { supExpanded = it }) {
                     val sName = suppliers.firstOrNull { it.id == selectedSupId }?.name ?: "مورد عام"
                     OutlinedTextField(
@@ -892,6 +912,13 @@ private fun NewPurchaseInvoiceDialog(
                     FilterChip(selected = method == PaymentMethodType.CREDIT, onClick = { method = PaymentMethodType.CREDIT }, label = { Text("آجل") })
                     FilterChip(selected = method == PaymentMethodType.PARTIAL, onClick = { method = PaymentMethodType.PARTIAL }, label = { Text("جزئي") })
                 }
+                if (method != PaymentMethodType.CASH) {
+                    DebtDueDateQuickRow(
+                        selectedDueDateAt = debtDueDateAt,
+                        onSelectDueDateAt = { debtDueDateAt = it },
+                        testTagPrefix = "purchase_debt_due"
+                    )
+                }
                 if (method == PaymentMethodType.PARTIAL) {
                     OutlinedTextField(
                         value = paidText,
@@ -900,6 +927,21 @@ private fun NewPurchaseInvoiceDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     )
                 }
+                OutlinedTextField(
+                    value = notesText,
+                    onValueChange = { notesText = it },
+                    label = { Text("ملاحظات / مرجع فاتورة المورّد") },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { ocrTarget = OcrScanTarget.NOTES },
+                            modifier = Modifier.testTag("purchase_notes_ocr_btn")
+                        ) {
+                            Icon(Icons.Filled.DocumentScanner, contentDescription = "قراءة ملاحظة بالكاميرا (OCR محلي)")
+                        }
+                    },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth().testTag("purchase_notes_input")
+                )
             }
         },
         confirmButton = {
@@ -907,7 +949,17 @@ private fun NewPurchaseInvoiceDialog(
                 onClick = {
                     if (lines.isNotEmpty()) {
                         val supName = suppliers.firstOrNull { it.id == selectedSupId }?.name ?: "مورد عام"
-                        onConfirm(lines.toList(), selectedSupId, supName, curr, method, paidText.toDoubleOrNull() ?: 0.0, 0.0, null)
+                        onConfirm(
+                            lines.toList(),
+                            selectedSupId,
+                            supName,
+                            curr,
+                            method,
+                            paidText.toDoubleOrNull() ?: 0.0,
+                            0.0,
+                            notesText.trim().takeIf { it.isNotBlank() },
+                            if (method != PaymentMethodType.CASH) debtDueDateAt else null
+                        )
                     }
                 },
                 enabled = lines.isNotEmpty()
@@ -915,4 +967,28 @@ private fun NewPurchaseInvoiceDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
     )
+
+    ocrTarget?.let { activeTarget ->
+        OfflineOcrScannerDialog(
+            target = activeTarget,
+            onApplyResult = { parsed, _ ->
+                if (activeTarget == OcrScanTarget.PURCHASE_INVOICE) {
+                    parsed.suggestedCurrency?.let { curr = it }
+                    parsed.suggestedQuantity?.let { qtyText = it.toString() }
+                    (parsed.suggestedPurchasePrice ?: parsed.suggestedRetailPrice)?.let { costText = it.toString() }
+                    val queryHint = parsed.suggestedBarcode ?: parsed.suggestedSku ?: parsed.suggestedTitle
+                    if (!queryHint.isNullOrBlank()) {
+                        productSearch = queryHint
+                        onSearchProducts(queryHint)
+                    }
+                }
+                val summary = parsed.suggestedNotes.ifBlank { parsed.normalizedText }
+                if (summary.isNotBlank()) {
+                    notesText = if (notesText.isBlank()) summary else "$notesText | $summary"
+                }
+                ocrTarget = null
+            },
+            onDismiss = { ocrTarget = null }
+        )
+    }
 }

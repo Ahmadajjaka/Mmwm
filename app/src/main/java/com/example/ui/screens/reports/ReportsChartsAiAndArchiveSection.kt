@@ -727,7 +727,7 @@ fun OfficialArchivedReportViewerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val cairoTypeface = remember { ResourcesCompat.getFont(context, R.font.cairo) ?: Typeface.DEFAULT }
+    val cairoTypeface = remember { ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT }
     val d = prefs.digitStyle
     val logoBitmap = remember {
         createBitmap(180, 180).apply {

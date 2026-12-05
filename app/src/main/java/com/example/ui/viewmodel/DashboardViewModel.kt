@@ -133,6 +133,7 @@ data class DashboardUiState(
     val totalPayablesUsd: Double = 0.0,
     val chart7Days: List<DailyChartPoint> = emptyList(),
     val chart30Days: List<DailyChartPoint> = emptyList(),
+    val chartWeekly8Weeks: List<DailyChartPoint> = emptyList(),
     val bestSelling: List<ProfitAnalyticsRow> = emptyList(),
     val mostProfitable: List<ProfitAnalyticsRow> = emptyList(),
     val stagnantProducts: List<ProductEntity> = emptyList(),
@@ -674,6 +675,27 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    fun deleteLocalStoreDataPreservingAuth(onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val user = authRepository.activeSession.value?.user
+            backupManager.clearLocalStoreDataPreservingAuth(
+                operatorUserId = user?.id ?: "ADMIN",
+                operatorUserName = user?.name ?: "الإدارة"
+            )
+                .onSuccess { safetyPath ->
+                    val fileName = File(safetyPath).name
+                    _statusMessage.value = "تم حفظ نسخة أمان ($fileName) وحذف بيانات المتجر مع الإبقاء على الحسابات والموظفين وسجلات الدخول ✓"
+                    refreshSqliteHealthAndBackups()
+                    onComplete()
+                }
+                .onFailure {
+                    _statusMessage.value = "تعذر حذف بيانات المتجر المحلية: ${it.localizedMessage}"
+                }
+            _isBusy.value = false
+        }
+    }
+
     fun deleteFirebaseCloudData(accessToken: String? = null, onUnlinked: () -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -1037,6 +1059,24 @@ class DashboardViewModel @Inject constructor(
         }
         val chart7 = chart30.takeLast(7)
 
+        val chartWeekly8 = (7 downTo 0).map { weeksAgo ->
+            val wEndCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -(weeksAgo * 7)) }
+            val wStartCal = (wEndCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -6) }
+            val wStartKey = NumberFormatter.todayDateKey(wStartCal.timeInMillis)
+            val wEndKey = NumberFormatter.todayDateKey(wEndCal.timeInMillis)
+            val weekInvs = activeInvoices.filter {
+                val dk = NumberFormatter.todayDateKey(it.createdAt)
+                dk in wStartKey..wEndKey
+            }
+            val weekEvents = ledger.events.filter { it.dateKey in wStartKey..wEndKey }
+            DailyChartPoint(
+                dateKey = wStartKey,
+                label = dayFmt.format(Date(wStartCal.timeInMillis)),
+                salesUsd = weekInvs.sumOf { it.totalUsd },
+                profitUsd = weekEvents.sumOf { it.realizedProfitUsd }
+            )
+        }
+
         val prodMap = base.referencedProducts.associateBy { it.id }
         val catMap = base.categories.associateBy { it.id }
 
@@ -1285,6 +1325,7 @@ class DashboardViewModel @Inject constructor(
             totalPayablesUsd = payablesUsd,
             chart7Days = chart7,
             chart30Days = chart30,
+            chartWeekly8Weeks = chartWeekly8,
             bestSelling = productRows.sortedByDescending { it.soldQty }.take(10),
             mostProfitable = productRows.sortedByDescending { it.profitUsd }.take(10),
             stagnantProducts = stagnant,

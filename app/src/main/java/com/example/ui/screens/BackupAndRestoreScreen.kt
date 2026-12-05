@@ -141,7 +141,8 @@ fun BackupAndRestoreScreen(
     onClearJsonInspection: () -> Unit = {},
     onSelectDriveAccount: (String) -> Unit = {},
     onUnlinkDriveAccount: () -> Unit = {},
-    onSaveCloudPassphrase: (String) -> Unit = {}
+    onSaveCloudPassphrase: (String) -> Unit = {},
+    onDeleteLocalStorePreservingAuth: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -159,7 +160,8 @@ fun BackupAndRestoreScreen(
     var pendingDriveRestoreItem by remember { mutableStateOf<CloudBackupItem?>(null) }
     var pendingDriveDeleteItem by remember { mutableStateOf<CloudBackupItem?>(null) }
 
-    // Double Confirmation State for Local Store Wipe & Firebase Wipe
+    // Double Confirmation State for Store-Only Wipe (Keep Auth), Full Local DB Wipe & Firebase Wipe
+    var storeKeepAuthWipeStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
     var localWipeStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
     var firebaseWipeStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
 
@@ -391,8 +393,31 @@ fun BackupAndRestoreScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("استعادة قاعدة البيانات (مع الفحص والمعاينة)")
                         }
+                    }
+                }
+            }
 
-                        HorizontalDivider()
+            // 1b. Local Store & Database Wipe Options (double confirmation + pre-wipe safety snapshot)
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("إعادة الضبط وحذف البيانات المحلية", fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = { storeKeepAuthWipeStep = 1 },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.warning),
+                            border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("wipe_local_keep_auth_btn")
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("حذف بيانات المتجر فقط (مع إبقاء الحسابات والموظفين وسجلات الدخول)")
+                        }
+                        Text(
+                            "يحذف المنتجات والفواتير والديون والمصاريف ويُبقي على تسجيل دخولك، الموظفين، الصلاحيات وسجلات الدخول.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
 
                         OutlinedButton(
                             onClick = { localWipeStep = 1 },
@@ -403,7 +428,7 @@ fun BackupAndRestoreScreen(
                         ) {
                             Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("حذف قواعد البيانات المحلية في المتجر")
+                            Text("حذف قواعد البيانات المحلية بالكامل (شامل الحسابات)")
                         }
                     }
                 }
@@ -1112,6 +1137,52 @@ fun BackupAndRestoreScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDriveDeleteItem = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    // Double Confirmation 1/2: Delete Local Store Data Only (Keep Users, Workers & Login History)
+    if (storeKeepAuthWipeStep == 1) {
+        AlertDialog(
+            onDismissRequest = { storeKeepAuthWipeStep = 0 },
+            modifier = Modifier.testTag("wipe_keep_auth_step1_dialog"),
+            icon = { Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = ext.warning) },
+            title = { Text("تحذير: حذف بيانات المتجر فقط (خطوة 1 من 2)") },
+            text = {
+                Text("سيتم حذف جميع الأصناف والفواتير والديون والمصاريف والزبائن والموردين من الهاتف، مع الإبقاء التام على حسابك وحسابات الموظفين وصلاحياتهم وسجلات تسجيل الدخول دون تسجيل خروج. سيُحفظ قبل ذلك ملف نسخة أمان (.db).")
+            },
+            confirmButton = {
+                Button(
+                    onClick = { storeKeepAuthWipeStep = 2 },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.warning),
+                    modifier = Modifier.testTag("wipe_keep_auth_step1_next")
+                ) { Text("متابعة للتأكيد النهائي") }
+            },
+            dismissButton = {
+                TextButton(onClick = { storeKeepAuthWipeStep = 0 }) { Text("إلغاء") }
+            }
+        )
+    } else if (storeKeepAuthWipeStep == 2) {
+        AlertDialog(
+            onDismissRequest = { storeKeepAuthWipeStep = 0 },
+            modifier = Modifier.testTag("wipe_keep_auth_step2_dialog"),
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = ext.loss) },
+            title = { Text("التأكيد النهائي (خطوة 2 من 2)") },
+            text = {
+                Text("هل تؤكد حفظ نسخة أمان الآن ثم تفريغ بيانات المتجر مع بقاء المستخدمين والموظفين وسجلات دخولهم؟")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        storeKeepAuthWipeStep = 0
+                        onDeleteLocalStorePreservingAuth()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.loss),
+                    modifier = Modifier.testTag("wipe_keep_auth_step2_confirm")
+                ) { Text("حفظ نسخة الأمان وحذف بيانات المتجر") }
+            },
+            dismissButton = {
+                TextButton(onClick = { storeKeepAuthWipeStep = 0 }) { Text("تراجع") }
             }
         )
     }

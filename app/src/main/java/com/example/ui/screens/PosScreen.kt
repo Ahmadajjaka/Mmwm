@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
@@ -81,8 +82,11 @@ import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
 import com.example.domain.model.UserRole
+import com.example.core.ocr.OcrScanTarget
 import com.example.ui.components.BarcodeScannerDialog
+import com.example.ui.components.DebtDueDateQuickRow
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.OfflineOcrScannerDialog
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.PosCompletionAction
 import com.example.ui.viewmodel.PosUiState
@@ -109,13 +113,15 @@ fun PosScreen(
     onDiscountChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
     onCompleteSale: (PosCompletionAction, android.content.Context) -> Unit,
-    onLoadMoreProducts: () -> Unit = {}
+    onLoadMoreProducts: () -> Unit = {},
+    onDebtDueDateChange: (Long?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
     val canEditPrice = session.role == UserRole.ADMIN || session.permissions.canEditPrices
 
     var showScanner by remember { mutableStateOf(false) }
+    var showNotesOcr by remember { mutableStateOf(false) }
     var showCartSheet by remember { mutableStateOf(false) }
     var showCustomerPicker by remember { mutableStateOf(false) }
     var showQuickAddCustomer by remember { mutableStateOf(false) }
@@ -431,6 +437,14 @@ fun PosScreen(
                             )
                         }
 
+                        if (uiState.paymentMethod != PaymentMethodType.CASH) {
+                            DebtDueDateQuickRow(
+                                selectedDueDateAt = uiState.debtDueDateAt,
+                                onSelectDueDateAt = onDebtDueDateChange,
+                                testTagPrefix = "pos_debt_due"
+                            )
+                        }
+
                         if (uiState.paymentMethod == PaymentMethodType.PARTIAL) {
                             OutlinedTextField(
                                 value = uiState.paidAmountText,
@@ -457,6 +471,14 @@ fun PosScreen(
                             value = uiState.notes,
                             onValueChange = onNotesChange,
                             label = { Text("ملاحظات الفاتورة (اختياري)") },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { showNotesOcr = true },
+                                    modifier = Modifier.testTag("pos_notes_ocr_btn")
+                                ) {
+                                    Icon(Icons.Filled.DocumentScanner, contentDescription = "قراءة ملاحظة بالكاميرا (OCR محلي)")
+                                }
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -551,6 +573,19 @@ fun PosScreen(
                 showScanner = false
             },
             onDismiss = { showScanner = false }
+        )
+    }
+
+    if (showNotesOcr) {
+        OfflineOcrScannerDialog(
+            target = OcrScanTarget.NOTES,
+            onApplyResult = { parsed, _ ->
+                val textToAdd = parsed.normalizedText.ifBlank { parsed.suggestedNotes }
+                val updated = if (uiState.notes.isBlank()) textToAdd else "${uiState.notes} | $textToAdd"
+                onNotesChange(updated)
+                showNotesOcr = false
+            },
+            onDismiss = { showNotesOcr = false }
         )
     }
 

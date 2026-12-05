@@ -45,6 +45,29 @@ interface FinanceDao {
     @Update
     suspend fun updateDebt(debt: DebtEntity)
 
+    @Query(
+        """
+        SELECT COUNT(*) FROM debts
+        WHERE isDeleted = 0 AND status != 'SETTLED' AND remainingAmountUsd > 0.005
+          AND dueDateAt IS NOT NULL AND dueDateAt <= :dueCutoffMillis
+        """
+    )
+    suspend fun getDueOrUpcomingDebtsCountOnce(dueCutoffMillis: Long): Int
+
+    @Query(
+        """
+        SELECT * FROM debts
+        WHERE isDeleted = 0 AND status != 'SETTLED' AND remainingAmountUsd > 0.005
+          AND dueDateAt IS NOT NULL AND dueDateAt <= :dueCutoffMillis
+        ORDER BY dueDateAt ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getDueOrUpcomingDebtsOnce(dueCutoffMillis: Long, limit: Int): List<DebtEntity>
+
+    @Query("UPDATE debts SET dueDateAt = :dueDateAt, updatedAt = :now WHERE id = :debtId")
+    suspend fun updateDebtDueDate(debtId: String, dueDateAt: Long?, now: Long = System.currentTimeMillis())
+
     // Expenses
     @Query("SELECT * FROM expenses WHERE isDeleted = 0 ORDER BY expenseDateAt DESC")
     fun observeExpenses(): Flow<List<ExpenseEntity>>

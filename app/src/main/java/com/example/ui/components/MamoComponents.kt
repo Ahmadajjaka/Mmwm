@@ -342,6 +342,56 @@ fun CurrencySwitchRow(
 }
 
 @Composable
+fun DebtDueDateQuickRow(
+    selectedDueDateAt: Long?,
+    onSelectDueDateAt: (Long?) -> Unit,
+    modifier: Modifier = Modifier,
+    testTagPrefix: String = "debt_due"
+) {
+    val dayMs = 24L * 60L * 60L * 1000L
+    val daysRemaining = selectedDueDateAt?.let {
+        (((it - System.currentTimeMillis()) + dayMs / 2) / dayMs).toInt().coerceAtLeast(0)
+    }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = if (selectedDueDateAt == null) {
+                "موعد استحقاق الدين (اختياري):"
+            } else {
+                "موعد السداد: ${NumberFormatter.todayDateKey(selectedDueDateAt)}"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = selectedDueDateAt == null,
+                onClick = { onSelectDueDateAt(null) },
+                label = { Text("بدون") },
+                modifier = Modifier.testTag("${testTagPrefix}_none")
+            )
+            FilterChip(
+                selected = daysRemaining in 2..4,
+                onClick = { onSelectDueDateAt(System.currentTimeMillis() + 3L * dayMs) },
+                label = { Text("3 أيام") },
+                modifier = Modifier.testTag("${testTagPrefix}_3d")
+            )
+            FilterChip(
+                selected = daysRemaining in 6..8,
+                onClick = { onSelectDueDateAt(System.currentTimeMillis() + 7L * dayMs) },
+                label = { Text("أسبوع") },
+                modifier = Modifier.testTag("${testTagPrefix}_7d")
+            )
+            FilterChip(
+                selected = daysRemaining != null && daysRemaining >= 25,
+                onClick = { onSelectDueDateAt(System.currentTimeMillis() + 30L * dayMs) },
+                label = { Text("شهر") },
+                modifier = Modifier.testTag("${testTagPrefix}_30d")
+            )
+        }
+    }
+}
+
+@Composable
 fun EmptyStateView(
     icon: ImageVector,
     title: String,

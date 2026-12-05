@@ -21,14 +21,13 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.R
+import com.example.core.notifications.AlertCheckRunner
+import com.example.core.notifications.LocalAlertNotifier
 import com.example.data.backup.BackupManager
 import com.example.data.backup.DriveAuthState
-import com.example.data.local.dao.ExchangeRateDao
-import com.example.data.local.dao.InventoryDao
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.NotificationEntity
 import com.example.data.preferences.PreferencesRepository
-import com.example.domain.engine.NumberFormatter
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
@@ -140,63 +139,25 @@ class AutoBackupWorker @AssistedInject constructor(
 class DailyCheckWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val exchangeRateDao: ExchangeRateDao,
-    private val inventoryDao: InventoryDao,
-    private val systemDao: SystemDao
+    private val alertCheckRunner: AlertCheckRunner
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val today = NumberFormatter.todayDateKey()
-        val todayRate = exchangeRateDao.getRateForDate(today)
-        if (todayRate == null) {
-            val msg = "لم يتم تحديد سعر صرف الدولار اليوم ($today). يرجى تحديثه من الشاشة الرئيسية."
-            systemDao.insertNotification(
-                NotificationEntity(
-                    title = "تنبيه سعر الصرف اليومي",
-                    message = msg,
-                    type = "EXCHANGE_RATE"
-                )
-            )
-            postSystemNotification(applicationContext, 1001, "تنبيه سعر الصرف اليومي", msg)
-        }
-
-        val lowProducts = inventoryDao.getProductsOnce().filter { it.quantity <= it.minAlertQuantity }
-        if (lowProducts.isNotEmpty()) {
-            val msg = "يوجد ${lowProducts.size} أصناف وصلت لحد التنبيه أو نفدت من المخزون."
-            systemDao.insertNotification(
-                NotificationEntity(
-                    title = "تنبيه المخزون المنخفض",
-                    message = msg,
-                    type = "LOW_STOCK"
-                )
-            )
-            postSystemNotification(applicationContext, 1002, "تنبيه المخزون المنخفض", msg)
-        }
+        alertCheckRunner.runScheduledChecks(postSystemNotifications = true)
         return Result.success()
     }
 
     companion object {
-        private const val CHANNEL_ID = "mamo_alerts_channel"
-
         fun postSystemNotification(context: Context, id: Int, title: String, message: String) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "تنبيهات متجر خردوات المامو",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                )
-                context.getSystemService(NotificationManager::class.java)
-                    ?.createNotificationChannel(channel)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
+            LocalAlertNotifier.ensureChannels(context)
+            if (!LocalAlertNotifier.hasPostNotificationPermission(context)) {
                 return
             }
-            val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            val notif = NotificationCompat.Builder(context, LocalAlertNotifier.CHANNEL_SYSTEM_ALERTS)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)
                 .build()

@@ -54,7 +54,10 @@ data class AppPreferences(
     val lastLocalBackupError: String = "",
     val lastUploadedBackupSha256: String = "",
     val pendingCloudBackup: Boolean = false,
-    val legacyMigrationCompleted: Boolean = false
+    val legacyMigrationCompleted: Boolean = false,
+    val lowStockNotificationsEnabled: Boolean = true,
+    val debtReminderNotificationsEnabled: Boolean = true,
+    val debtReminderDaysAhead: Int = 3
 )
 
 @Singleton
@@ -93,6 +96,9 @@ class PreferencesRepository @Inject constructor(
         val LAST_UPLOADED_SHA256 = stringPreferencesKey("last_uploaded_backup_sha256")
         val PENDING_CLOUD_BACKUP = booleanPreferencesKey("pending_cloud_backup")
         val LEGACY_MIGRATION_COMPLETED = booleanPreferencesKey("legacy_migration_completed")
+        val LOW_STOCK_ALERTS_ENABLED = booleanPreferencesKey("low_stock_alerts_enabled")
+        val DEBT_REMINDER_ALERTS_ENABLED = booleanPreferencesKey("debt_reminder_alerts_enabled")
+        val DEBT_REMINDER_DAYS_AHEAD = intPreferencesKey("debt_reminder_days_ahead")
     }
 
     val preferences: Flow<AppPreferences> = context.mamoDataStore.data.map { prefs ->
@@ -137,7 +143,10 @@ class PreferencesRepository @Inject constructor(
             lastLocalBackupError = prefs[Keys.LAST_LOCAL_ERROR] ?: "",
             lastUploadedBackupSha256 = prefs[Keys.LAST_UPLOADED_SHA256] ?: "",
             pendingCloudBackup = prefs[Keys.PENDING_CLOUD_BACKUP] ?: false,
-            legacyMigrationCompleted = prefs[Keys.LEGACY_MIGRATION_COMPLETED] ?: false
+            legacyMigrationCompleted = prefs[Keys.LEGACY_MIGRATION_COMPLETED] ?: false,
+            lowStockNotificationsEnabled = prefs[Keys.LOW_STOCK_ALERTS_ENABLED] ?: true,
+            debtReminderNotificationsEnabled = prefs[Keys.DEBT_REMINDER_ALERTS_ENABLED] ?: true,
+            debtReminderDaysAhead = (prefs[Keys.DEBT_REMINDER_DAYS_AHEAD] ?: 3).coerceIn(1, 30)
         )
     }
 
@@ -274,5 +283,17 @@ class PreferencesRepository @Inject constructor(
 
     suspend fun markLegacyMigrationCompleted() {
         context.mamoDataStore.edit { it[Keys.LEGACY_MIGRATION_COMPLETED] = true }
+    }
+
+    suspend fun setLowStockNotificationsEnabled(enabled: Boolean) {
+        context.mamoDataStore.edit { it[Keys.LOW_STOCK_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setDebtReminderNotificationsEnabled(enabled: Boolean) {
+        context.mamoDataStore.edit { it[Keys.DEBT_REMINDER_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setDebtReminderDaysAhead(days: Int) {
+        context.mamoDataStore.edit { it[Keys.DEBT_REMINDER_DAYS_AHEAD] = days.coerceIn(1, 30) }
     }
 }
