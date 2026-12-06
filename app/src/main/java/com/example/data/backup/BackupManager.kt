@@ -968,6 +968,7 @@ class BackupManager @Inject constructor(
                         "monthly_report_archives",
                         "other_assets",
                         "notifications",
+                        "advisor_messages",
                         "stock_movements",
                         "product_prices",
                         "products",

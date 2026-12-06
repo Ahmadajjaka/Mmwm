@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.ai.LocalAdvisorCoordinator
+import com.example.core.ai.LocalLlmRuntimeState
+import com.example.core.ai.ModelInstallState
 import com.example.core.export.ComprehensiveReportExporter
 import com.example.core.printing.EscPosPrinterManager
 import com.example.core.printing.PdfInvoiceGenerator
@@ -70,6 +73,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -97,7 +101,9 @@ data class AdvisorChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val modelUsed: String? = null,
+    val groundingSummary: String? = null
 )
 
 data class SaleInvoiceModalData(
@@ -206,7 +212,8 @@ class ComprehensiveReportsViewModel @Inject constructor(
     private val exporter: ComprehensiveReportExporter,
     private val pdfGenerator: PdfInvoiceGenerator,
     private val printerManager: EscPosPrinterManager,
-    private val jsonPortabilityManager: JsonDatabasePortabilityManager
+    private val jsonPortabilityManager: JsonDatabasePortabilityManager,
+    private val advisorCoordinator: LocalAdvisorCoordinator
 ) : ViewModel() {
 
     private val jsonSerializer = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -225,8 +232,11 @@ class ComprehensiveReportsViewModel @Inject constructor(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private val _isAdvisorThinking = MutableStateFlow(false)
-    val isAdvisorThinking: StateFlow<Boolean> = _isAdvisorThinking.asStateFlow()
+    val isAdvisorThinking: StateFlow<Boolean> = advisorCoordinator.isProcessingQuestion
+    val advisorRuntimeState: StateFlow<LocalLlmRuntimeState> = advisorCoordinator.runtimeState
+    val advisorDownloadedModelsCount: StateFlow<Int> = advisorCoordinator.modelsState
+        .map { items -> items.count { it.installState is ModelInstallState.Downloaded } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     private val _drillDownDetail = MutableStateFlow<KpiDrillDownDetail?>(null)
     val drillDownDetail: StateFlow<KpiDrillDownDetail?> = _drillDownDetail.asStateFlow()
@@ -246,16 +256,31 @@ class ComprehensiveReportsViewModel @Inject constructor(
     private val _shareableFile = MutableStateFlow<ShareableExportFile?>(null)
     val shareableFile: StateFlow<ShareableExportFile?> = _shareableFile.asStateFlow()
 
-    private val _advisorMessages = MutableStateFlow(
-        listOf(
-            AdvisorChatMessage(
-                id = "welcome",
-                isUser = false,
-                text = "أهلاً بك في المستشار المحاسبي المحلي لمتجر خردوات المامو. أعمل 100% محلياً على بيانات SQLite الحقيقية دون إنترنت أو Gemini API. اختر سؤالاً جاهزاً أو اكتب استفسارك أدناه."
-            )
-        )
+    private val welcomeMessage = AdvisorChatMessage(
+        id = "welcome",
+        isUser = false,
+        text = "أهلاً بك في المستشار المحاسبي المحلي لمتجر خردوات المامو. أعمل 100% محلياً على قاعدة SQLite الكاملة دون إنترنت. يمكنك أيضاً تحميل نماذج ذكاء اصطناعي محلية (خفيف / متوسط / قوي) من إدارة النماذج.",
+        modelUsed = "المستشار المحلي"
     )
-    val advisorMessages: StateFlow<List<AdvisorChatMessage>> = _advisorMessages.asStateFlow()
+
+    val advisorMessages: StateFlow<List<AdvisorChatMessage>> = advisorCoordinator.messages
+        .map { persisted ->
+            if (persisted.isEmpty()) {
+                listOf(welcomeMessage)
+            } else {
+                persisted.map { entity ->
+                    AdvisorChatMessage(
+                        id = entity.id,
+                        isUser = entity.isUser,
+                        text = entity.messageText,
+                        timestamp = entity.createdAt,
+                        modelUsed = entity.modelName,
+                        groundingSummary = entity.groundingSummary
+                    )
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), listOf(welcomeMessage))
 
     private val _inspectedJsonBundle = MutableStateFlow<JsonPortableDatabaseBundle?>(null)
     val inspectedJsonBundle: StateFlow<JsonPortableDatabaseBundle?> = _inspectedJsonBundle.asStateFlow()
@@ -964,76 +989,30 @@ class ComprehensiveReportsViewModel @Inject constructor(
         }
     }
 
-    // Local Smart Advisor Q&A (100% offline SQLite, zero external API, non-blocking for 50k+ items)
+    // Local Smart Advisor Q&A (100% offline SQLite + optional GGUF LLM, non-blocking for 50k+ items)
     fun sendAdvisorQuestion(rawQuestion: String) {
         val q = rawQuestion.trim()
         if (q.isBlank()) return
-        val userMsg = AdvisorChatMessage(id = "u_${System.currentTimeMillis()}", isUser = true, text = q)
-        _advisorMessages.update { it + userMsg }
-
         viewModelScope.launch {
-            _isAdvisorThinking.value = true
+            val state = uiState.value
             try {
-                val state = uiState.value
-                val report = state.report
-                if (report == null) {
-                    val waitMsg = AdvisorChatMessage(
-                        id = "a_${System.currentTimeMillis()}",
-                        isUser = false,
-                        text = "جاري تحميل البيانات المحاسبية من قاعدة البيانات، يرجى المحاولة بعد لحظة."
-                    )
-                    _advisorMessages.update { it + waitMsg }
-                    return@launch
-                }
-
-                val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
-                val snapshot = withContext(Dispatchers.IO) {
-                    val summary = inventoryRepository.getInventorySummaryStatsOnce(report.exchangeRateUsed, thirtyDaysAgo)
-                    val outTop = inventoryRepository.getOutOfStockPreviewOnce(5).map {
-                        AdvisorInventoryAlertItem(it.name, it.quantity, it.minAlertQuantity, it.retailUnit.ifBlank { "قطعة" })
-                    }
-                    val lowTop = inventoryRepository.getLowStockPreviewOnce(5).map {
-                        AdvisorInventoryAlertItem(it.name, it.quantity, it.minAlertQuantity, it.retailUnit.ifBlank { "قطعة" })
-                    }
-                    val stagTop = inventoryRepository.getStagnantPreviewOnce(thirtyDaysAgo, 5).map {
-                        AdvisorInventoryAlertItem(it.name, it.quantity, it.minAlertQuantity, it.retailUnit.ifBlank { "قطعة" })
-                    }
-                    AdvisorInventorySnapshot(
-                        totalProductsCount = summary.totalCount,
-                        outOfStockCount = summary.outOfStockCount,
-                        lowStockCount = summary.lowStockCount,
-                        stagnantCount = summary.stagnantCount,
-                        outOfStockTop = outTop,
-                        lowStockTop = lowTop,
-                        stagnantTop = stagTop
-                    )
-                }
-
-                val replyText = withContext(Dispatchers.Default) {
-                    MamoLocalAdvisorEngine.answerQuestion(
-                        question = q,
-                        report = report,
-                        inventorySnapshot = snapshot,
-                        digitStyle = state.preferences.digitStyle,
-                        canViewProfits = state.canViewProfits || state.isAdmin,
-                        canViewCostPrice = state.canViewCostPrice || state.isAdmin
-                    )
-                }
-                val botMsg = AdvisorChatMessage(id = "a_${System.currentTimeMillis() + 1}", isUser = false, text = replyText)
-                _advisorMessages.update { it + botMsg }
+                advisorCoordinator.askQuestion(
+                    rawQuestion = q,
+                    reportOverride = state.report,
+                    digitStyle = state.preferences.digitStyle,
+                    canViewProfits = state.canViewProfits || state.isAdmin,
+                    canViewCostPrice = state.canViewCostPrice || state.isAdmin
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                val errMsg = AdvisorChatMessage(
-                    id = "a_err_${System.currentTimeMillis()}",
-                    isUser = false,
-                    text = "تعذر تحليل السؤال حالياً: ${e.localizedMessage ?: "خطأ غير متوقع"}. يرجى إعادة المحاولة."
-                )
-                _advisorMessages.update { it + errMsg }
-            } finally {
-                _isAdvisorThinking.value = false
+                _statusMessage.value = "تعذر تحليل السؤال حالياً: ${e.localizedMessage ?: "خطأ غير متوقع"}"
             }
         }
+    }
+
+    fun stopAdvisorGeneration() {
+        advisorCoordinator.stopGeneration()
     }
 
     // Full JSON Portability

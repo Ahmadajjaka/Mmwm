@@ -37,12 +37,14 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -140,7 +142,11 @@ fun DashboardScreen(
     onNavigateToInvoices: () -> Unit = {},
     onToggleDisplayCurrency: () -> Unit = {},
     onSelectProfitPeriod: (DashboardProfitPeriodPreset, String?, String?) -> Unit = { _, _, _ -> },
-    onOpenComprehensiveReports: () -> Unit = {}
+    onOpenComprehensiveReports: () -> Unit = {},
+    activeAiModelName: String? = null,
+    downloadedAiModelsCount: Int = 0,
+    onOpenAiAdvisor: () -> Unit = {},
+    onOpenAiModelManager: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -388,6 +394,71 @@ fun DashboardScreen(
                             contentDescription = "فتح التقارير الشاملة",
                             tint = com.example.ui.theme.ExecutiveGold
                         )
+                    }
+                }
+            }
+        }
+
+        // 3.5) اختصار سريع للمستشار الذكي المحلي وإدارة النماذج (بدون إنترنت)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.2.dp, com.example.ui.theme.ExecutiveGold.copy(alpha = 0.75f)),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenAiAdvisor)
+                    .testTag("dashboard_ai_advisor_btn")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = com.example.ui.theme.ExecutiveCharcoal,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Psychology,
+                                contentDescription = null,
+                                tint = com.example.ui.theme.ExecutiveGold,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "المستشار الذكي المحلي (بدون إنترنت)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = when {
+                                !activeAiModelName.isNullOrBlank() -> "نشط: $activeAiModelName • قراءة حية لقاعدة البيانات"
+                                downloadedAiModelsCount > 0 -> "لديك $downloadedAiModelsCount نماذج محمّلة • اضغط للمحادثة"
+                                else -> "محادثة فورية مع قاعدة بياناتك • حمّل نماذج 0.5B–3B أو استورد GGUF"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAiModelManager,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("dashboard_ai_models_btn")
+                    ) {
+                        Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("النماذج", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

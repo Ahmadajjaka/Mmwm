@@ -124,6 +124,7 @@ dependencies {
   implementation(libs.mlkit.barcode.scanning)
   implementation(libs.sqlcipher.android)
   implementation(libs.tesseract4android)
+  implementation(libs.llamacpp.kotlin)
   implementation(libs.vico.compose)
   implementation(libs.vico.compose.m3)
 

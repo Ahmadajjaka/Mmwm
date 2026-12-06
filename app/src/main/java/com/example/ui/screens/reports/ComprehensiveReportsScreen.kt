@@ -92,7 +92,8 @@ import com.example.ui.viewmodel.PurchaseInvoiceModalData
 @Composable
 fun ComprehensiveReportsScreen(
     viewModel: ComprehensiveReportsViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenAiAdvisor: () -> Unit = {}
 ) {
     BackHandler { onNavigateBack() }
 
@@ -105,6 +106,8 @@ fun ComprehensiveReportsScreen(
     val archiveModal by viewModel.selectedArchiveReport.collectAsStateWithLifecycle()
     val advisorMessages by viewModel.advisorMessages.collectAsStateWithLifecycle()
     val isAdvisorThinking by viewModel.isAdvisorThinking.collectAsStateWithLifecycle()
+    val advisorRuntime by viewModel.advisorRuntimeState.collectAsStateWithLifecycle()
+    val advisorDownloadedCount by viewModel.advisorDownloadedModelsCount.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val shareableFile by viewModel.shareableFile.collectAsStateWithLifecycle()
 
@@ -360,7 +363,13 @@ fun ComprehensiveReportsScreen(
                             isAdvisorThinking = isAdvisorThinking,
                             input = advisorInput,
                             onInputChange = { advisorInput = it },
-                            onSendQuestion = { viewModel.sendAdvisorQuestion(it) }
+                            onSendQuestion = { viewModel.sendAdvisorQuestion(it) },
+                            activeModelName = advisorRuntime.activeModelName,
+                            downloadedModelsCount = advisorDownloadedCount,
+                            streamingText = advisorRuntime.streamingText,
+                            isGeneratingLlm = advisorRuntime.isGenerating,
+                            onStopGeneration = { viewModel.stopAdvisorGeneration() },
+                            onOpenModelManager = onOpenAiAdvisor
                         )
                         else -> item(key = "tab_content_$selectedTabIndex") {
                             when (selectedTabIndex) {

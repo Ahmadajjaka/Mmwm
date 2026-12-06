@@ -160,4 +160,10 @@ interface FinanceDao {
 
     @Upsert
     suspend fun insertMonthlySummaries(summaries: List<MonthlySummaryEntity>)
+
+    @Query("SELECT * FROM debts WHERE isDeleted = 0 AND status != 'SETTLED' AND remainingAmountUsd > 0.005 ORDER BY COALESCE(dueDateAt, createdAt) ASC LIMIT :limit")
+    suspend fun getTopOpenDebtsOnce(limit: Int): List<DebtEntity>
+
+    @Query("SELECT * FROM expenses WHERE isDeleted = 0 ORDER BY expenseDateAt DESC LIMIT :limit")
+    suspend fun getRecentExpensesOnce(limit: Int): List<ExpenseEntity>
 }

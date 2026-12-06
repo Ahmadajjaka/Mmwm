@@ -94,3 +94,22 @@ data class BackupLogEntity(
     val createdBy: String,
     val isDeleted: Boolean = false
 )
+
+@Entity(
+    tableName = "advisor_messages",
+    indices = [Index("createdAt"), Index("isDeleted")]
+)
+data class AdvisorMessageEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val isUser: Boolean,
+    val messageText: String,
+    val modelId: String = "sql-instant",
+    val modelName: String = "المحلل المحاسبي السريع",
+    val groundingSummary: String = "",
+    val isLocalLlm: Boolean = false,
+    val durationMs: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val createdBy: String = "SYSTEM",
+    val isDeleted: Boolean = false
+)

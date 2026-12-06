@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
@@ -90,7 +91,7 @@ import com.example.ui.viewmodel.BackofficeUiState
 import com.google.firebase.auth.FirebaseUser
 
 enum class MoreSubScreen {
-    MENU, COMPREHENSIVE_REPORTS, PARTIES_DEBTS, FINANCE_LEDGER, BULK_IMPORT, BACKUP_RESTORE, RESTORE_DATABASE, WORKERS_AUDIT, NOTIFICATIONS, SETTINGS
+    MENU, COMPREHENSIVE_REPORTS, AI_ADVISOR, PARTIES_DEBTS, FINANCE_LEDGER, BULK_IMPORT, BACKUP_RESTORE, RESTORE_DATABASE, WORKERS_AUDIT, NOTIFICATIONS, SETTINGS
 }
 
 @Composable
@@ -134,6 +135,15 @@ fun MoreMenuScreen(
                 ) {
                     onNavigateSub(MoreSubScreen.COMPREHENSIVE_REPORTS)
                 }
+            }
+        }
+        item {
+            MoreMenuRow(
+                Icons.Filled.Psychology,
+                "المستشار الذكي المحلي وإدارة النماذج",
+                "محادثة ذكاء اصطناعي حقيقية بدون إنترنت مع قاعدة البيانات وتحميل نماذج GGUF"
+            ) {
+                onNavigateSub(MoreSubScreen.AI_ADVISOR)
             }
         }
         item {

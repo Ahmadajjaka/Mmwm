@@ -76,6 +76,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.ai.ModelInstallState
 import com.example.core.printing.PdfInvoiceGenerator
 import com.example.data.backup.BackupManager
 import com.example.data.preferences.AppPreferences
@@ -90,6 +91,7 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FirstRunSetupScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.InvoicesScreen
+import com.example.ui.screens.LocalAiAdvisorScreen
 import com.example.ui.screens.MamoGlassLoginScreen
 import com.example.ui.screens.MamoGlassSplashScreen
 import com.example.ui.screens.MamoWelcomeScreen
@@ -113,6 +115,7 @@ import com.example.ui.viewmodel.DashboardViewModel
 import com.example.ui.viewmodel.InventoryViewModel
 import com.example.ui.viewmodel.InvoicesAndFinanceViewModel
 import com.example.ui.viewmodel.JsonPortabilityViewModel
+import com.example.ui.viewmodel.LocalSmartAdvisorViewModel
 import com.example.ui.viewmodel.PosViewModel
 import com.example.ui.viewmodel.SessionViewModel
 import com.google.firebase.auth.FirebaseUser
@@ -274,6 +277,7 @@ private fun MainAppShell(
     val posVm: PosViewModel = hiltViewModel()
     val backofficeVm: InvoicesAndFinanceViewModel = hiltViewModel()
     val portabilityVm: JsonPortabilityViewModel = hiltViewModel()
+    val advisorVm: LocalSmartAdvisorViewModel = hiltViewModel()
 
     val dashState by dashVm.uiState.collectAsStateWithLifecycle()
     val dashBusy by dashVm.isBusy.collectAsStateWithLifecycle()
@@ -288,6 +292,7 @@ private fun MainAppShell(
     val purchasePickerProducts by backofficeVm.purchasePickerProducts.collectAsStateWithLifecycle()
     val inspectedJsonBundle by portabilityVm.inspectedJsonBundle.collectAsStateWithLifecycle()
     val portabilityBusy by portabilityVm.isBusy.collectAsStateWithLifecycle()
+    val advisorState by advisorVm.uiState.collectAsStateWithLifecycle()
 
     val dashMsg by dashVm.statusMessage.collectAsStateWithLifecycle()
     val invMsg by invVm.statusMessage.collectAsStateWithLifecycle()
@@ -386,6 +391,9 @@ private fun MainAppShell(
     var moreSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
     var bulkImportOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
     var reportsOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
+    var advisorOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
+    var advisorOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
+    var openAdvisorModelManager by rememberSaveable { mutableStateOf(false) }
     var showQuickSaleDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(portabilityShareableFile, moreSubScreen) {
@@ -419,9 +427,38 @@ private fun MainAppShell(
                             moreSubScreen = MoreSubScreen.MENU
                             selectedTab = reportsOriginTab
                             reportsOriginTab = MainTab.MORE
+                        },
+                        onOpenAiAdvisor = {
+                            advisorOriginTab = MainTab.MORE
+                            advisorOriginSubScreen = MoreSubScreen.COMPREHENSIVE_REPORTS
+                            openAdvisorModelManager = true
+                            selectedTab = MainTab.MORE
+                            moreSubScreen = MoreSubScreen.AI_ADVISOR
                         }
                     )
                 }
+                MoreSubScreen.AI_ADVISOR -> LocalAiAdvisorScreen(
+                    uiState = advisorState,
+                    initialShowModelManager = openAdvisorModelManager,
+                    onBack = {
+                        openAdvisorModelManager = false
+                        moreSubScreen = advisorOriginSubScreen
+                        selectedTab = advisorOriginTab
+                        advisorOriginTab = MainTab.MORE
+                        advisorOriginSubScreen = MoreSubScreen.MENU
+                    },
+                    onSendQuestion = { advisorVm.sendQuestion(it) },
+                    onStopGeneration = { advisorVm.stopGeneration() },
+                    onClearChat = { advisorVm.clearChat() },
+                    onDownloadModel = { advisorVm.downloadModel(it) },
+                    onCancelDownload = { advisorVm.cancelDownload(it) },
+                    onActivateModel = { advisorVm.activateModel(it) },
+                    onUnloadModel = { advisorVm.unloadModel() },
+                    onDeleteModel = { advisorVm.deleteModel(it) },
+                    onSetThreads = { advisorVm.setThreads(it) },
+                    onImportCustomGguf = { advisorVm.importCustomGguf(it) },
+                    onClearStatusMessage = { advisorVm.clearStatusMessage() }
+                )
                 MoreSubScreen.PARTIES_DEBTS -> PartiesAndDebtsScreen(
                     uiState = backofficeState,
                     prefs = prefs,
@@ -769,6 +806,22 @@ private fun MainAppShell(
                                 reportsOriginTab = MainTab.HOME
                                 selectedTab = MainTab.MORE
                                 moreSubScreen = MoreSubScreen.COMPREHENSIVE_REPORTS
+                            },
+                            activeAiModelName = advisorState.runtime.activeModelName,
+                            downloadedAiModelsCount = advisorState.models.count { it.installState is ModelInstallState.Downloaded },
+                            onOpenAiAdvisor = {
+                                advisorOriginTab = MainTab.HOME
+                                advisorOriginSubScreen = MoreSubScreen.MENU
+                                openAdvisorModelManager = false
+                                selectedTab = MainTab.MORE
+                                moreSubScreen = MoreSubScreen.AI_ADVISOR
+                            },
+                            onOpenAiModelManager = {
+                                advisorOriginTab = MainTab.HOME
+                                advisorOriginSubScreen = MoreSubScreen.MENU
+                                openAdvisorModelManager = true
+                                selectedTab = MainTab.MORE
+                                moreSubScreen = MoreSubScreen.AI_ADVISOR
                             }
                         )
                         MainTab.INVENTORY -> InventoryScreen(

@@ -8,6 +8,7 @@ import androidx.room.RawQuery
 import androidx.room.Update
 import androidx.room.Upsert
 import androidx.sqlite.db.SupportSQLiteQuery
+import com.example.data.local.entity.AdvisorMessageEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BackupLogEntity
 import com.example.data.local.entity.NotificationEntity
@@ -162,4 +163,17 @@ interface SystemDao {
 
     @Upsert
     suspend fun insertBackupLogs(logs: List<BackupLogEntity>)
+
+    // Local Smart Advisor Chat History
+    @Query("SELECT * FROM advisor_messages WHERE isDeleted = 0 ORDER BY createdAt ASC LIMIT 200")
+    fun observeAdvisorMessages(): Flow<List<AdvisorMessageEntity>>
+
+    @Query("SELECT * FROM advisor_messages WHERE isDeleted = 0 ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentAdvisorMessagesOnce(limit: Int): List<AdvisorMessageEntity>
+
+    @Upsert
+    suspend fun insertAdvisorMessage(message: AdvisorMessageEntity)
+
+    @Query("DELETE FROM advisor_messages")
+    suspend fun clearAdvisorMessages()
 }

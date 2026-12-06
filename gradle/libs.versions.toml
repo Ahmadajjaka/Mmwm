@@ -53,6 +53,7 @@ kotlinxSerializationJson = "1.8.0"
 documentfile = "1.0.1"
 playServicesAuth = "21.3.0"
 tesseract4android = "4.9.0"
+llamacppKotlin = "0.4.0"
 
 
 [libraries]
@@ -124,6 +125,7 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 tesseract4android = { group = "cz.adaptech.tesseract4android", name = "tesseract4android", version.ref = "tesseract4android" }
+llamacpp-kotlin = { group = "io.github.ljcamargo", name = "llamacpp-kotlin", version.ref = "llamacppKotlin" }
 
 
 [plugins]

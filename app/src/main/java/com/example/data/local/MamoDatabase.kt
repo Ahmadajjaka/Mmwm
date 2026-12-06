@@ -12,6 +12,7 @@ import com.example.data.local.dao.InvoiceDao
 import com.example.data.local.dao.PartyDao
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.dao.UserDao
+import com.example.data.local.entity.AdvisorMessageEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BackupLogEntity
 import com.example.data.local.entity.CapitalEntity
@@ -72,9 +73,10 @@ import com.example.data.local.entity.UserEntity
         StocktakeSessionEntity::class,
         StocktakeItemEntity::class,
         OtherAssetEntity::class,
-        MonthlyReportArchiveEntity::class
+        MonthlyReportArchiveEntity::class,
+        AdvisorMessageEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class MamoDatabase : RoomDatabase() {
@@ -233,6 +235,31 @@ abstract class MamoDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_invoices_active_created ON sales_invoices(isDeleted, isCancelled, createdAt)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_items_deleted_invoice ON sales_invoice_items(isDeleted, invoiceId)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_items_deleted_product ON sales_invoice_items(isDeleted, productId)")
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS advisor_messages (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        isUser INTEGER NOT NULL,
+                        messageText TEXT NOT NULL,
+                        modelId TEXT NOT NULL,
+                        modelName TEXT NOT NULL,
+                        groundingSummary TEXT NOT NULL,
+                        isLocalLlm INTEGER NOT NULL,
+                        durationMs INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        createdBy TEXT NOT NULL,
+                        isDeleted INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_advisor_messages_createdAt ON advisor_messages(createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_advisor_messages_isDeleted ON advisor_messages(isDeleted)")
             }
         }
     }

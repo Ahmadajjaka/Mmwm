@@ -11,8 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +37,8 @@ import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -409,14 +412,19 @@ private fun LegendDot(color: Color, label: String) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 fun LazyListScope.localSmartAdvisorItems(
     report: ComprehensiveFinancialReport,
     messages: List<AdvisorChatMessage>,
     isAdvisorThinking: Boolean,
     input: String,
     onInputChange: (String) -> Unit,
-    onSendQuestion: (String) -> Unit
+    onSendQuestion: (String) -> Unit,
+    activeModelName: String? = null,
+    downloadedModelsCount: Int = 0,
+    streamingText: String = "",
+    isGeneratingLlm: Boolean = false,
+    onStopGeneration: () -> Unit = {},
+    onOpenModelManager: () -> Unit = {}
 ) {
     item(key = "advisor_header_and_insights") {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -426,15 +434,40 @@ fun LazyListScope.localSmartAdvisorItems(
                 border = BorderStroke(1.dp, ExecutiveGold.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Psychology, contentDescription = null, tint = ExecutiveGold)
-                        Text("المستشار المحاسبي المحلي الذكي", color = ExecutiveGoldSoft, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.Psychology, contentDescription = null, tint = ExecutiveGold)
+                            Text("المستشار المحاسبي المحلي الذكي", color = ExecutiveGoldSoft, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenModelManager,
+                            border = BorderStroke(1.dp, ExecutiveGold),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("reports_advisor_models_btn")
+                        ) {
+                            Icon(Icons.Filled.Tune, contentDescription = null, tint = ExecutiveGoldSoft, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (downloadedModelsCount > 0) "النماذج ($downloadedModelsCount)" else "تحميل نموذج",
+                                color = ExecutiveGoldSoft,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Filled.OfflineBolt, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
                         Text(
-                            "يعمل 100% محلياً من قاعدة SQLite دون إنترنت أو Gemini API",
+                            text = if (!activeModelName.isNullOrBlank()) {
+                                "نشط: $activeModelName • 100% محلي دون إنترنت"
+                            } else {
+                                "يعمل 100% محلياً من قاعدة SQLite دون إنترنت أو Gemini API"
+                            },
                             color = Color(0xFF4ADE80),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
@@ -452,8 +485,8 @@ fun LazyListScope.localSmartAdvisorItems(
             }
 
             Text("أسئلة سريعة مقترحة:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                MamoLocalAdvisorEngine.suggestedQuestions.forEachIndexed { idx, q ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(MamoLocalAdvisorEngine.suggestedQuestions) { idx, q ->
                     FilterChip(
                         selected = false,
                         enabled = !isAdvisorThinking,
@@ -475,12 +508,28 @@ fun LazyListScope.localSmartAdvisorItems(
                 border = BorderStroke(1.dp, if (msg.isUser) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else ExecutiveGold.copy(alpha = 0.35f)),
                 modifier = Modifier.widthIn(max = 520.dp)
             ) {
-                Text(
-                    text = msg.text,
-                    fontSize = 12.5.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!msg.isUser && !msg.modelUsed.isNullOrBlank()) {
+                        Text(
+                            text = msg.modelUsed,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text(
+                        text = msg.text,
+                        fontSize = 12.5.sp,
+                        lineHeight = 19.sp
+                    )
+                    if (!msg.isUser && !msg.groundingSummary.isNullOrBlank()) {
+                        Text(
+                            text = msg.groundingSummary,
+                            fontSize = 10.sp,
+                            color = Color(0xFF15803D)
+                        )
+                    }
+                }
             }
         }
     }
@@ -488,13 +537,43 @@ fun LazyListScope.localSmartAdvisorItems(
     if (isAdvisorThinking) {
         item(key = "advisor_thinking_indicator") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "جاري تحليل البيانات المحاسبية والمخزون في الخلفية...",
-                    fontSize = 11.5.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isGeneratingLlm) "يكتب النموذج المحلي الآن..." else "جاري تحليل البيانات المحاسبية والمخزون في الخلفية...",
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isGeneratingLlm) {
+                        OutlinedButton(onClick = onStopGeneration, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            Icon(Icons.Filled.Stop, contentDescription = "إيقاف", modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إيقاف", fontSize = 11.sp)
+                        }
+                    }
+                }
+                if (streamingText.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, ExecutiveGold.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "$streamingText ▌",
+                            fontSize = 12.5.sp,
+                            lineHeight = 19.sp,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
             }
         }
     }
@@ -530,7 +609,6 @@ fun LazyListScope.localSmartAdvisorItems(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LocalSmartAdvisorSection(
     report: ComprehensiveFinancialReport,
@@ -572,8 +650,8 @@ fun LocalSmartAdvisorSection(
         }
 
         Text("أسئلة سريعة مقترحة:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            MamoLocalAdvisorEngine.suggestedQuestions.forEachIndexed { idx, q ->
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemsIndexed(MamoLocalAdvisorEngine.suggestedQuestions) { idx, q ->
                 FilterChip(
                     selected = false,
                     enabled = !isAdvisorThinking,

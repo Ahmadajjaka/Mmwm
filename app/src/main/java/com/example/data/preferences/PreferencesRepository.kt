@@ -57,7 +57,9 @@ data class AppPreferences(
     val legacyMigrationCompleted: Boolean = false,
     val lowStockNotificationsEnabled: Boolean = true,
     val debtReminderNotificationsEnabled: Boolean = true,
-    val debtReminderDaysAhead: Int = 3
+    val debtReminderDaysAhead: Int = 3,
+    val activeLocalLlmModelId: String = "",
+    val localLlmThreads: Int = 4
 )
 
 @Singleton
@@ -99,6 +101,8 @@ class PreferencesRepository @Inject constructor(
         val LOW_STOCK_ALERTS_ENABLED = booleanPreferencesKey("low_stock_alerts_enabled")
         val DEBT_REMINDER_ALERTS_ENABLED = booleanPreferencesKey("debt_reminder_alerts_enabled")
         val DEBT_REMINDER_DAYS_AHEAD = intPreferencesKey("debt_reminder_days_ahead")
+        val ACTIVE_LOCAL_LLM_MODEL_ID = stringPreferencesKey("active_local_llm_model_id")
+        val LOCAL_LLM_THREADS = intPreferencesKey("local_llm_threads")
     }
 
     val preferences: Flow<AppPreferences> = context.mamoDataStore.data.map { prefs ->
@@ -146,7 +150,9 @@ class PreferencesRepository @Inject constructor(
             legacyMigrationCompleted = prefs[Keys.LEGACY_MIGRATION_COMPLETED] ?: false,
             lowStockNotificationsEnabled = prefs[Keys.LOW_STOCK_ALERTS_ENABLED] ?: true,
             debtReminderNotificationsEnabled = prefs[Keys.DEBT_REMINDER_ALERTS_ENABLED] ?: true,
-            debtReminderDaysAhead = (prefs[Keys.DEBT_REMINDER_DAYS_AHEAD] ?: 3).coerceIn(1, 30)
+            debtReminderDaysAhead = (prefs[Keys.DEBT_REMINDER_DAYS_AHEAD] ?: 3).coerceIn(1, 30),
+            activeLocalLlmModelId = prefs[Keys.ACTIVE_LOCAL_LLM_MODEL_ID] ?: "",
+            localLlmThreads = (prefs[Keys.LOCAL_LLM_THREADS] ?: 4).coerceIn(1, 8)
         )
     }
 
@@ -295,5 +301,13 @@ class PreferencesRepository @Inject constructor(
 
     suspend fun setDebtReminderDaysAhead(days: Int) {
         context.mamoDataStore.edit { it[Keys.DEBT_REMINDER_DAYS_AHEAD] = days.coerceIn(1, 30) }
+    }
+
+    suspend fun setActiveLocalLlmModelId(modelId: String) {
+        context.mamoDataStore.edit { it[Keys.ACTIVE_LOCAL_LLM_MODEL_ID] = modelId }
+    }
+
+    suspend fun setLocalLlmThreads(threads: Int) {
+        context.mamoDataStore.edit { it[Keys.LOCAL_LLM_THREADS] = threads.coerceIn(1, 8) }
     }
 }

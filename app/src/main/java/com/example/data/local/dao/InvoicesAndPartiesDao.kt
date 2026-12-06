@@ -55,6 +55,18 @@ interface PartyDao {
 
     @Query("SELECT * FROM suppliers ORDER BY name ASC")
     suspend fun getAllSuppliersRawOnce(): List<SupplierEntity>
+
+    @Query("SELECT * FROM customers WHERE isDeleted = 0 AND (name LIKE '%' || :query || '%' OR COALESCE(phone, '') LIKE '%' || :query || '%') ORDER BY currentBalanceUsd DESC, name ASC LIMIT :limit")
+    suspend fun searchCustomersPagedOnce(query: String, limit: Int): List<CustomerEntity>
+
+    @Query("SELECT * FROM customers WHERE isDeleted = 0 AND currentBalanceUsd > 0.005 ORDER BY currentBalanceUsd DESC LIMIT :limit")
+    suspend fun getTopReceivableCustomersOnce(limit: Int): List<CustomerEntity>
+
+    @Query("SELECT * FROM suppliers WHERE isDeleted = 0 AND (name LIKE '%' || :query || '%' OR COALESCE(phone, '') LIKE '%' || :query || '%') ORDER BY currentBalanceUsd DESC, name ASC LIMIT :limit")
+    suspend fun searchSuppliersPagedOnce(query: String, limit: Int): List<SupplierEntity>
+
+    @Query("SELECT * FROM suppliers WHERE isDeleted = 0 AND currentBalanceUsd > 0.005 ORDER BY currentBalanceUsd DESC LIMIT :limit")
+    suspend fun getTopPayableSuppliersOnce(limit: Int): List<SupplierEntity>
 }
 
 @Dao
@@ -148,4 +160,16 @@ interface InvoiceDao {
 
     @Query("SELECT * FROM returns ORDER BY createdAt DESC")
     suspend fun getAllReturnsOnce(): List<ReturnEntity>
+
+    @Query("SELECT * FROM sales_invoices WHERE isDeleted = 0 AND isCancelled = 0 ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentSalesInvoicesOnce(limit: Int): List<SalesInvoiceEntity>
+
+    @Query("SELECT * FROM sales_invoices WHERE isDeleted = 0 AND isCancelled = 0 AND (CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%' OR COALESCE(customerName, '') LIKE '%' || :query || '%' OR COALESCE(notes, '') LIKE '%' || :query || '%') ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun searchSalesInvoicesOnce(query: String, limit: Int): List<SalesInvoiceEntity>
+
+    @Query("SELECT * FROM purchase_invoices WHERE isDeleted = 0 ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentPurchaseInvoicesOnce(limit: Int): List<PurchaseInvoiceEntity>
+
+    @Query("SELECT * FROM purchase_invoices WHERE isDeleted = 0 AND (CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%' OR COALESCE(supplierName, '') LIKE '%' || :query || '%' OR COALESCE(notes, '') LIKE '%' || :query || '%') ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun searchPurchaseInvoicesOnce(query: String, limit: Int): List<PurchaseInvoiceEntity>
 }
