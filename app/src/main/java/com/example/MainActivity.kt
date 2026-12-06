@@ -469,7 +469,8 @@ private fun MainAppShell(
                     onShareStatementPdf = { id, name, isCust, bal ->
                         backofficeVm.sharePartyStatementPdf(id, name, isCust, bal)
                     },
-                    onUpdateDebtDueDate = { id, dueAt -> backofficeVm.updateDebtDueDate(id, dueAt) }
+                    onUpdateDebtDueDate = { id, dueAt -> backofficeVm.updateDebtDueDate(id, dueAt) },
+                    onDeleteSupplier = { supId, onDone -> backofficeVm.deleteSupplier(supId, onDone) }
                 )
                 MoreSubScreen.FINANCE_LEDGER -> CashLedgerAndExpensesScreen(
                     uiState = backofficeState,
@@ -846,7 +847,10 @@ private fun MainAppShell(
                                 selectedTab = MainTab.MORE
                                 moreSubScreen = MoreSubScreen.BULK_IMPORT
                             },
-                            onLoadMoreProducts = { invVm.loadMoreProducts() }
+                            onLoadMoreProducts = { invVm.loadMoreProducts() },
+                            onMergeProducts = { primaryId, secondaryId, rPrice, rCurr, wPrice, wCurr ->
+                                invVm.mergeProducts(primaryId, secondaryId, rPrice, rCurr, wPrice, wCurr)
+                            }
                         )
                         MainTab.POS -> PosScreen(
                             uiState = posState,
@@ -892,7 +896,11 @@ private fun MainAppShell(
                                 backofficeVm.processReturn(isSale, invId, pid, qty, reason)
                             },
                             purchasePickerProducts = purchasePickerProducts,
-                            onSearchPurchaseProducts = { backofficeVm.setPurchaseProductQuery(it) }
+                            onSearchPurchaseProducts = { backofficeVm.setPurchaseProductQuery(it) },
+                            onFilterPurchaseCategory = { backofficeVm.setPurchaseCategoryFilter(it) },
+                            onFindExistingProductForPurchase = { q, bc -> backofficeVm.findExistingProductForPurchase(q, bc) },
+                            onQuickAddSupplier = { n, p, a, onCreated -> backofficeVm.addSupplier(n, p, a, onCreated) },
+                            onDeleteSupplier = { id, onDone -> backofficeVm.deleteSupplier(id, onDone) }
                         )
                         MainTab.MORE -> MoreMenuScreen(
                             session = session,
@@ -940,7 +948,10 @@ private fun MainAppShell(
             onQuickSaleSearchChange = { posVm.setQuickSaleProductQuery(it) },
             onLoadMoreQuickSaleTools = { posVm.loadMoreQuickSaleTools() },
             onRepriceQuickCart = { items, mode, curr, cb -> posVm.repriceQuickCartItems(items, mode, curr, cb) },
-            onDebtDueDateChange = { posVm.setDebtDueDateAt(it) }
+            onDebtDueDateChange = { posVm.setDebtDueDateAt(it) },
+            onLookupBarcodeForQuickSale = { code, onFound, onNotFound ->
+                posVm.lookupProductByBarcodeForQuickSale(code, onFound, onNotFound)
+            }
         )
     }
 

@@ -201,7 +201,7 @@ fun PosScreen(
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("بحث صنف / SKU...") },
+                    placeholder = { Text("بحث بالاسم أو الباركود...") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث") },
                     trailingIcon = {
                         if (uiState.searchQuery.isNotEmpty()) {
@@ -215,7 +215,7 @@ fun PosScreen(
                 )
                 IconButton(
                     onClick = { showScanner = true },
-                    modifier = Modifier.testTag("pos_barcode_btn")
+                    modifier = Modifier.size(48.dp).testTag("pos_barcode_btn")
                 ) {
                     Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود")
                 }

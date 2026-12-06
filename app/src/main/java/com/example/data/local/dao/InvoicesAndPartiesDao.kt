@@ -47,6 +47,9 @@ interface PartyDao {
     @Update
     suspend fun updateSupplier(supplier: SupplierEntity)
 
+    @Query("UPDATE suppliers SET isDeleted = 1, updatedAt = :now WHERE id = :id")
+    suspend fun softDeleteSupplier(id: String, now: Long = System.currentTimeMillis())
+
     @Query("SELECT * FROM customers ORDER BY name ASC")
     suspend fun getAllCustomersOnce(): List<CustomerEntity>
 

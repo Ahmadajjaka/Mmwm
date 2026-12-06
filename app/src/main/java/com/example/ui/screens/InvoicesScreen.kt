@@ -16,17 +16,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.AssignmentReturn
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -34,16 +31,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -56,7 +49,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,12 +73,8 @@ import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.UserRole
-import com.example.core.ocr.OcrScanTarget
-import com.example.ui.components.CurrencySwitchRow
-import com.example.ui.components.DebtDueDateQuickRow
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FormattedSalesInvoiceDialog
-import com.example.ui.components.OfflineOcrScannerDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.BackofficeUiState
@@ -133,6 +121,10 @@ fun InvoicesScreen(
     onProcessReturn: (Boolean, String, String, Double, String?) -> Unit,
     purchasePickerProducts: List<ProductEntity> = emptyList(),
     onSearchPurchaseProducts: (String) -> Unit = {},
+    onFilterPurchaseCategory: (String?) -> Unit = {},
+    onFindExistingProductForPurchase: (suspend (String, String?) -> ProductEntity?)? = null,
+    onQuickAddSupplier: ((String, String?, String?, (SupplierEntity) -> Unit) -> Unit)? = null,
+    onDeleteSupplier: ((String, () -> Unit) -> Unit)? = null,
     onCreatePurchaseWithDueDate: ((List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?, Long?) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -709,9 +701,14 @@ fun InvoicesScreen(
         }
         NewPurchaseInvoiceDialog(
             products = pickerProducts,
-            activeProductsCount = if (uiState.activeProductsCount > 0 || uiState.products.isEmpty()) uiState.activeProductsCount else uiState.products.size,
+            categories = uiState.categories,
             suppliers = uiState.suppliers,
+            exchangeRate = uiState.currentExchangeRate,
             onSearchProducts = onSearchPurchaseProducts,
+            onFilterCategory = onFilterPurchaseCategory,
+            onFindExistingProduct = onFindExistingProductForPurchase,
+            onAddSupplier = onQuickAddSupplier,
+            onDeleteSupplier = onDeleteSupplier,
             onConfirm = { lines, supId, supName, curr, method, paid, disc, notes, dueDateAt ->
                 if (onCreatePurchaseWithDueDate != null) {
                     onCreatePurchaseWithDueDate(lines, supId, supName, curr, method, paid, disc, notes, dueDateAt)
@@ -760,235 +757,5 @@ fun InvoicesScreen(
                 dismissButton = { TextButton(onClick = { returnTargetSale = null }) { Text("إلغاء") } }
             )
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NewPurchaseInvoiceDialog(
-    products: List<ProductEntity>,
-    activeProductsCount: Int,
-    suppliers: List<SupplierEntity>,
-    onSearchProducts: (String) -> Unit,
-    onConfirm: (List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?, Long?) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var selectedProdId by remember { mutableStateOf(products.firstOrNull()?.id.orEmpty()) }
-    var selectedProdName by remember { mutableStateOf(products.firstOrNull()?.name.orEmpty()) }
-    var productSearch by remember { mutableStateOf("") }
-    var selectedSupId by remember { mutableStateOf<String?>(suppliers.firstOrNull()?.id) }
-    var supExpanded by remember { mutableStateOf(false) }
-    var qtyText by remember { mutableStateOf("10") }
-    var costText by remember { mutableStateOf("1.0") }
-    var curr by remember { mutableStateOf(CurrencyCode.USD) }
-    var method by remember { mutableStateOf(PaymentMethodType.CASH) }
-    var paidText by remember { mutableStateOf("0") }
-    var notesText by remember { mutableStateOf("") }
-    var debtDueDateAt by remember { mutableStateOf<Long?>(null) }
-    var ocrTarget by remember { mutableStateOf<OcrScanTarget?>(null) }
-    val lines = remember { mutableStateListOf<PurchaseLineInput>() }
-    val lineProductNames = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("فاتورة شراء جديدة") },
-        text = {
-            Column(
-                modifier = Modifier.height(440.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { ocrTarget = OcrScanTarget.PURCHASE_INVOICE },
-                    modifier = Modifier.fillMaxWidth().testTag("purchase_ocr_scan_btn")
-                ) {
-                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("قراءة فاتورة المورّد بالكاميرا (OCR محلي)")
-                }
-                ExposedDropdownMenuBox(expanded = supExpanded, onExpandedChange = { supExpanded = it }) {
-                    val sName = suppliers.firstOrNull { it.id == selectedSupId }?.name ?: "مورد عام"
-                    OutlinedTextField(
-                        value = sName,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("المورّد") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = supExpanded) },
-                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = supExpanded, onDismissRequest = { supExpanded = false }) {
-                        DropdownMenuItem(text = { Text("مورد عام") }, onClick = { selectedSupId = null; supExpanded = false })
-                        suppliers.forEach { s ->
-                            DropdownMenuItem(text = { Text(s.name) }, onClick = { selectedSupId = s.id; supExpanded = false })
-                        }
-                    }
-                }
-
-                if (activeProductsCount > 0 || products.isNotEmpty()) {
-                    OutlinedTextField(
-                        value = productSearch,
-                        onValueChange = { q ->
-                            productSearch = q
-                            onSearchProducts(q)
-                        },
-                        label = { Text("بحث عن صنف لإضافته (الاسم / SKU)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("purchase_product_search_input")
-                    )
-
-                    if (products.isEmpty()) {
-                        Text("لا توجد أصناف مطابقة للبحث.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().height(128.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            items(products, key = { it.id }) { p ->
-                                val isSelected = selectedProdId == p.id
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            selectedProdId = p.id
-                                            selectedProdName = p.name
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(p.name, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
-                                        Text(p.sku, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (selectedProdName.isNotBlank()) {
-                        Text("الصنف المختار: $selectedProdName", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    }
-
-                    CurrencySwitchRow(selected = curr, onSelect = { curr = it })
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = qtyText,
-                            onValueChange = { qtyText = it },
-                            label = { Text("الكمية") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = costText,
-                            onValueChange = { costText = it },
-                            label = { Text("سعر الشراء") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val q = qtyText.toDoubleOrNull() ?: 0.0
-                            val c = costText.toDoubleOrNull() ?: 0.0
-                            if (selectedProdId.isNotBlank() && q > 0) {
-                                lineProductNames[selectedProdId] = selectedProdName.ifBlank { selectedProdId }
-                                lines += PurchaseLineInput(selectedProdId, q, c, curr)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("+ إضافة البند للفاتورة (${lines.size})") }
-                } else {
-                    Text("يرجى إضافة أصناف في المخزون أولاً.", color = MaterialTheme.colorScheme.error)
-                }
-
-                lines.forEach { l ->
-                    val name = lineProductNames[l.productId] ?: products.firstOrNull { it.id == l.productId }?.name.orEmpty()
-                    Text("• $name: ${l.quantity} × ${l.unitCostOriginal} ${l.costCurrency.symbolAr}", style = MaterialTheme.typography.bodySmall)
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = method == PaymentMethodType.CASH, onClick = { method = PaymentMethodType.CASH }, label = { Text("نقد") })
-                    FilterChip(selected = method == PaymentMethodType.CREDIT, onClick = { method = PaymentMethodType.CREDIT }, label = { Text("آجل") })
-                    FilterChip(selected = method == PaymentMethodType.PARTIAL, onClick = { method = PaymentMethodType.PARTIAL }, label = { Text("جزئي") })
-                }
-                if (method != PaymentMethodType.CASH) {
-                    DebtDueDateQuickRow(
-                        selectedDueDateAt = debtDueDateAt,
-                        onSelectDueDateAt = { debtDueDateAt = it },
-                        testTagPrefix = "purchase_debt_due"
-                    )
-                }
-                if (method == PaymentMethodType.PARTIAL) {
-                    OutlinedTextField(
-                        value = paidText,
-                        onValueChange = { paidText = it },
-                        label = { Text("المدفوع (${curr.symbolAr})") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-                    )
-                }
-                OutlinedTextField(
-                    value = notesText,
-                    onValueChange = { notesText = it },
-                    label = { Text("ملاحظات / مرجع فاتورة المورّد") },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { ocrTarget = OcrScanTarget.NOTES },
-                            modifier = Modifier.testTag("purchase_notes_ocr_btn")
-                        ) {
-                            Icon(Icons.Filled.DocumentScanner, contentDescription = "قراءة ملاحظة بالكاميرا (OCR محلي)")
-                        }
-                    },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth().testTag("purchase_notes_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (lines.isNotEmpty()) {
-                        val supName = suppliers.firstOrNull { it.id == selectedSupId }?.name ?: "مورد عام"
-                        onConfirm(
-                            lines.toList(),
-                            selectedSupId,
-                            supName,
-                            curr,
-                            method,
-                            paidText.toDoubleOrNull() ?: 0.0,
-                            0.0,
-                            notesText.trim().takeIf { it.isNotBlank() },
-                            if (method != PaymentMethodType.CASH) debtDueDateAt else null
-                        )
-                    }
-                },
-                enabled = lines.isNotEmpty()
-            ) { Text("حفظ الفاتورة") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
-    )
-
-    ocrTarget?.let { activeTarget ->
-        OfflineOcrScannerDialog(
-            target = activeTarget,
-            onApplyResult = { parsed, _ ->
-                if (activeTarget == OcrScanTarget.PURCHASE_INVOICE) {
-                    parsed.suggestedCurrency?.let { curr = it }
-                    parsed.suggestedQuantity?.let { qtyText = it.toString() }
-                    (parsed.suggestedPurchasePrice ?: parsed.suggestedRetailPrice)?.let { costText = it.toString() }
-                    val queryHint = parsed.suggestedBarcode ?: parsed.suggestedSku ?: parsed.suggestedTitle
-                    if (!queryHint.isNullOrBlank()) {
-                        productSearch = queryHint
-                        onSearchProducts(queryHint)
-                    }
-                }
-                val summary = parsed.suggestedNotes.ifBlank { parsed.normalizedText }
-                if (summary.isNotBlank()) {
-                    notesText = if (notesText.isBlank()) summary else "$notesText | $summary"
-                }
-                ocrTarget = null
-            },
-            onDismiss = { ocrTarget = null }
-        )
     }
 }

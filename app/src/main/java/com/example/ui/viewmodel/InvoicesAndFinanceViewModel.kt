@@ -10,6 +10,7 @@ import com.example.core.printing.PdfInvoiceGenerator
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
+import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.DebtEntity
 import com.example.data.local.entity.ExpenseEntity
@@ -60,6 +61,7 @@ data class BackofficeUiState(
     val returns: List<ReturnEntity> = emptyList(),
     val customers: List<CustomerEntity> = emptyList(),
     val suppliers: List<SupplierEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
     val products: List<ProductEntity> = emptyList(),
     val inventoryCostValueUsd: Double = 0.0,
     val activeProductsCount: Int = 0,
@@ -98,14 +100,17 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     val selectedSaleItems: StateFlow<List<SalesInvoiceItemEntity>> = _selectedSaleItems.asStateFlow()
 
     private val _purchaseProductQuery = MutableStateFlow("")
-    val purchasePickerProducts: StateFlow<List<ProductEntity>> = _purchaseProductQuery
-        .debounce { if (it.isBlank()) 0L else 180L }
-        .flatMapLatest { q ->
+    private val _purchaseCategoryId = MutableStateFlow<String?>(null)
+    val purchasePickerProducts: StateFlow<List<ProductEntity>> = combine(
+        _purchaseProductQuery.debounce { if (it.isBlank()) 0L else 150L },
+        _purchaseCategoryId
+    ) { q, catId -> q to catId }
+        .flatMapLatest { (q, catId) ->
             inventoryRepository.observeProductsPaged(
                 query = q,
-                categoryId = null,
+                categoryId = catId,
                 onlyInStock = false,
-                limit = 30
+                limit = 40
             )
         }
         .flowOn(Dispatchers.Default)
@@ -151,8 +156,9 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     val uiState: StateFlow<BackofficeUiState> = combine(
         invoicesFlow,
         partyDebtFlow,
-        ledgerAdminFlow
-    ) { inv, party, admin ->
+        ledgerAdminFlow,
+        inventoryRepository.categories
+    ) { inv, party, admin, cats ->
         val unread = admin.second.second.count { !it.isRead }
         val invSummary = inv[4] as com.example.data.local.dao.InventorySummaryStatsRow
         BackofficeUiState(
@@ -160,6 +166,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
             purchaseInvoices = inv[1] as List<PurchaseInvoiceEntity>,
             returns = inv[2] as List<ReturnEntity>,
             products = emptyList(),
+            categories = cats,
             inventoryCostValueUsd = invSummary.totalCostUsd,
             activeProductsCount = invSummary.totalCount,
             currentExchangeRate = inv[3] as Double,
@@ -181,6 +188,12 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     fun clearMessage() { _statusMessage.value = null }
     fun clearPdf() { _pdfToShare.value = null }
     fun setPurchaseProductQuery(query: String) { _purchaseProductQuery.value = query }
+    fun setPurchaseCategoryFilter(categoryId: String?) { _purchaseCategoryId.value = categoryId }
+
+    suspend fun findExistingProductForPurchase(
+        nameOrQuery: String,
+        barcode: String? = null
+    ): ProductEntity? = inventoryRepository.findExistingProductForPurchase(nameOrQuery, barcode)
 
     fun loadSaleItems(invoiceId: String) {
         viewModelScope.launch {
@@ -289,11 +302,31 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         }
     }
 
-    fun addSupplier(name: String, phone: String?, address: String?) {
+    fun addSupplier(
+        name: String,
+        phone: String?,
+        address: String?,
+        onCreated: (SupplierEntity) -> Unit = {}
+    ) {
         viewModelScope.launch {
             val user = authRepository.activeSession.value?.user ?: return@launch
             transactionRepository.saveSupplier(name, phone, address, user.id)
-                .onSuccess { _statusMessage.value = "تمت إضافة المورّد: ${it.name}" }
+                .onSuccess {
+                    _statusMessage.value = "تمت إضافة المورّد: ${it.name}"
+                    onCreated(it)
+                }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun deleteSupplier(supplierId: String, onDeleted: () -> Unit = {}) {
+        viewModelScope.launch {
+            val user = authRepository.activeSession.value?.user ?: return@launch
+            transactionRepository.deleteSupplier(supplierId, user.id, user.name)
+                .onSuccess {
+                    _statusMessage.value = "تم حذف/أرشفة المورّد بنجاح مع حفظ الفواتير السابقة"
+                    onDeleted()
+                }
                 .onFailure { _statusMessage.value = it.localizedMessage }
         }
     }

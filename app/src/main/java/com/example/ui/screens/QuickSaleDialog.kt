@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
@@ -86,6 +87,7 @@ import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
 import com.example.core.ocr.OcrScanTarget
+import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.CurrencySwitchRow
 import com.example.ui.components.DebtDueDateQuickRow
 import com.example.ui.components.OfflineOcrScannerDialog
@@ -111,6 +113,7 @@ fun QuickSaleDialog(
     onLoadMoreQuickSaleTools: () -> Unit = {},
     onRepriceQuickCart: ((List<SaleCartItem>, SalePriceMode, CurrencyCode, (List<SaleCartItem>) -> Unit) -> Unit)? = null,
     onDebtDueDateChange: (Long?) -> Unit = {},
+    onLookupBarcodeForQuickSale: ((String, (ProductEntity) -> Unit, (String) -> Unit) -> Unit)? = null,
     onSubmitCartSale: (
         cartItems: List<SaleCartItem>,
         saleMode: SalePriceMode,
@@ -130,6 +133,7 @@ fun QuickSaleDialog(
     val context = LocalContext.current
     val ext = LocalMamoColors.current
     var showNotesOcr by remember { mutableStateOf(false) }
+    var showBarcodeScanner by remember { mutableStateOf(false) }
     var localDebtDueDateAt by remember { mutableStateOf(uiState.debtDueDateAt) }
 
     val inMemoryFallbackMode = uiState.products.isNotEmpty() && uiState.quickSaleTools.isEmpty() && uiState.inStockTotalCount == 0
@@ -436,7 +440,7 @@ fun QuickSaleDialog(
                                     productQueryLocal = q
                                     onQuickSaleSearchChange(q)
                                 },
-                                label = { Text("بحث بالاسم/SKU...") },
+                                label = { Text("بحث بالاسم أو الباركود...") },
                                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                                 trailingIcon = {
                                     if (productQueryLocal.isNotEmpty()) {
@@ -453,6 +457,15 @@ fun QuickSaleDialog(
                                     .weight(1f)
                                     .testTag("quick_sale_product_search_input")
                             )
+
+                            IconButton(
+                                onClick = { showBarcodeScanner = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("quick_sale_barcode_btn")
+                            ) {
+                                Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود الصنف")
+                            }
                         }
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1048,6 +1061,42 @@ fun QuickSaleDialog(
                 showNotesOcr = false
             },
             onDismiss = { showNotesOcr = false }
+        )
+    }
+
+    if (showBarcodeScanner) {
+        BarcodeScannerDialog(
+            onBarcodeScanned = { code ->
+                showBarcodeScanner = false
+                if (onLookupBarcodeForQuickSale != null) {
+                    onLookupBarcodeForQuickSale(
+                        code,
+                        { found ->
+                            if (found.quantity <= 0.0) {
+                                validationError = "الصنف ${found.name} غير متوفر حالياً (نفد من المخزون)"
+                            } else {
+                                addOrIncrementTool(found)
+                            }
+                        },
+                        { missedCode ->
+                            productQueryLocal = missedCode
+                            onQuickSaleSearchChange(missedCode)
+                            validationError = "لم يتم العثور على صنف بالباركود: $missedCode"
+                        }
+                    )
+                } else {
+                    val localMatch = (uiState.products + categoryTools).firstOrNull {
+                        it.barcode?.equals(code.trim(), ignoreCase = true) == true
+                    }
+                    if (localMatch != null && localMatch.quantity > 0.0) {
+                        addOrIncrementTool(localMatch)
+                    } else {
+                        productQueryLocal = code
+                        onQuickSaleSearchChange(code)
+                    }
+                }
+            },
+            onDismiss = { showBarcodeScanner = false }
         )
     }
 }

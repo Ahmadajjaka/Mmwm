@@ -12,6 +12,7 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.InventoryRepository
 import com.example.data.repository.RepricePreviewItem
 import com.example.data.repository.TransactionRepository
+import com.example.domain.model.CurrencyCode
 import com.example.domain.model.StockStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -268,6 +269,33 @@ class InventoryViewModel @Inject constructor(
                     _statusMessage.value = label
                 }
                 .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun mergeProducts(
+        primaryProductId: String,
+        secondaryProductId: String,
+        updatedRetailPrice: Double?,
+        updatedRetailCurrency: CurrencyCode?,
+        updatedWholesalePrice: Double?,
+        updatedWholesaleCurrency: CurrencyCode?
+    ) {
+        viewModelScope.launch {
+            val user = authRepository.activeSession.value?.user ?: return@launch
+            inventoryRepository.mergeProducts(
+                primaryProductId = primaryProductId,
+                secondaryProductId = secondaryProductId,
+                updatedRetailPrice = updatedRetailPrice,
+                updatedRetailCurrency = updatedRetailCurrency,
+                updatedWholesalePrice = updatedWholesalePrice,
+                updatedWholesaleCurrency = updatedWholesaleCurrency,
+                userId = user.id,
+                userName = user.name
+            ).onSuccess { merged ->
+                _statusMessage.value = "تم دمج الصنفين في «${merged.name}» بمتوسط شراء جديد ✓"
+            }.onFailure {
+                _statusMessage.value = it.localizedMessage
+            }
         }
     }
 }

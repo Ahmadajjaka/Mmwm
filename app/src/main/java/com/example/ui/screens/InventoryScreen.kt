@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.automirrored.filled.Rule
@@ -127,7 +128,8 @@ fun InventoryScreen(
     onRecordStocktake: (String, Double, String?) -> Unit,
     observeMovements: (String) -> Flow<List<StockMovementEntity>>,
     onOpenBulkImport: (() -> Unit)? = null,
-    onLoadMoreProducts: () -> Unit = {}
+    onLoadMoreProducts: () -> Unit = {},
+    onMergeProducts: ((String, String, Double?, CurrencyCode?, Double?, CurrencyCode?) -> Unit)? = null
 ) {
     val canSeeCost = session.role == UserRole.ADMIN || session.permissions.canViewCostPrice
     val canEditPrices = session.role == UserRole.ADMIN || session.permissions.canEditPrices
@@ -138,6 +140,7 @@ fun InventoryScreen(
     var showMultiAdd by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
     var showRepriceDialog by remember { mutableStateOf(false) }
+    var showMergeDialog by remember { mutableStateOf(false) }
     var stocktakeProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var movementsProduct by remember { mutableStateOf<ProductEntity?>(null) }
 
@@ -232,6 +235,18 @@ fun InventoryScreen(
                             Icon(Icons.Filled.Category, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("تصنيف جديد")
+                        }
+                    }
+                    if (onMergeProducts != null) {
+                        item {
+                            OutlinedButton(
+                                onClick = { showMergeDialog = true },
+                                modifier = Modifier.testTag("inventory_merge_products_btn")
+                            ) {
+                                Icon(Icons.Filled.MergeType, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("دمج صنفين")
+                            }
                         }
                     }
                 }
@@ -448,6 +463,19 @@ fun InventoryScreen(
                 showRepriceDialog = false
             },
             onDismiss = { showRepriceDialog = false }
+        )
+    }
+
+    if (showMergeDialog && onMergeProducts != null) {
+        val mergeCandidates = uiState.filteredProducts.ifEmpty { uiState.products }
+        MergeProductsDialog(
+            products = mergeCandidates,
+            exchangeRate = uiState.currentExchangeRate,
+            onConfirmMerge = { primaryId, secondaryId, rPrice, rCurr, wPrice, wCurr ->
+                onMergeProducts(primaryId, secondaryId, rPrice, rCurr, wPrice, wCurr)
+                showMergeDialog = false
+            },
+            onDismiss = { showMergeDialog = false }
         )
     }
 

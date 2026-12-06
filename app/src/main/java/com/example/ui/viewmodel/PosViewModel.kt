@@ -462,6 +462,24 @@ class PosViewModel @Inject constructor(
         }
     }
 
+    fun lookupProductByBarcodeForQuickSale(
+        barcode: String,
+        onFound: (ProductEntity) -> Unit,
+        onNotFound: (String) -> Unit = {}
+    ) {
+        val clean = barcode.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val match = inventoryRepository.getProductByBarcodeOrSku(clean)
+            if (match != null) {
+                onFound(match)
+            } else {
+                _statusMessage.value = "لم يتم العثور على صنف بالباركود: $clean"
+                onNotFound(clean)
+            }
+        }
+    }
+
     fun updateItemQuantity(productId: String, newQty: Double) {
         if (newQty <= 0.0) {
             _cart.value = _cart.value.filterNot { it.productId == productId }

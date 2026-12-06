@@ -24,6 +24,7 @@ import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.SupplierEntity
 import com.example.domain.engine.CurrencyConverter
 import com.example.domain.engine.NumberFormatter
+import com.example.domain.engine.ProfitEngine
 import com.example.domain.model.AnalyzedImportRow
 import com.example.domain.model.BulkImportExecutionReport
 import com.example.domain.model.BulkImportField
@@ -149,6 +150,38 @@ class InventoryRepository @Inject constructor(
     suspend fun getProductByBarcodeOrSku(code: String): ProductEntity? = withContext(Dispatchers.IO) {
         val clean = code.trim()
         if (clean.isEmpty()) null else inventoryDao.getProductByBarcodeOrSku(clean)
+    }
+
+    suspend fun findExistingProductForPurchase(
+        nameOrQuery: String,
+        barcode: String? = null
+    ): ProductEntity? = withContext(Dispatchers.IO) {
+        val cleanBc = barcode?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanBc != null) {
+            inventoryDao.getProductByBarcode(cleanBc)?.let { return@withContext it }
+        }
+        val cleanName = nameOrQuery.trim()
+        if (cleanName.isEmpty()) return@withContext null
+        // Check exact barcode match if the user typed a barcode into the name/search box
+        inventoryDao.getProductByBarcode(cleanName)?.let { return@withContext it }
+        val normalizedTarget = SpreadsheetEngine.normalizeArabicNameKey(cleanName)
+        val candidates = inventoryDao.getProductsPagedOnce(
+            query = cleanName,
+            categoryId = null,
+            onlyInStock = 0,
+            stockFilter = "ALL",
+            stagnantCutoff = 0L,
+            limit = 40,
+            offset = 0
+        )
+        candidates.firstOrNull {
+            SpreadsheetEngine.normalizeArabicNameKey(it.name) == normalizedTarget
+        } ?: run {
+            if (normalizedTarget.isEmpty()) null
+            else inventoryDao.getProductsOnce().firstOrNull {
+                SpreadsheetEngine.normalizeArabicNameKey(it.name) == normalizedTarget
+            }
+        }
     }
 
     fun observeInventorySummaryStats(rate: Double, stagnantCutoff: Long): Flow<InventorySummaryStatsRow> =
@@ -1344,5 +1377,141 @@ class InventoryRepository @Inject constructor(
             )
         }
         delta
+    }
+
+    /**
+     * Merges a secondary duplicate product into a primary product:
+     * sums quantities, computes Weighted Average Cost (WAC), applies optional manual selling prices,
+     * logs stock movements and price history, and soft-deletes the secondary product.
+     */
+    suspend fun mergeProducts(
+        primaryProductId: String,
+        secondaryProductId: String,
+        updatedRetailPrice: Double? = null,
+        updatedRetailCurrency: CurrencyCode? = null,
+        updatedWholesalePrice: Double? = null,
+        updatedWholesaleCurrency: CurrencyCode? = null,
+        userId: String,
+        userName: String
+    ): Result<ProductEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(primaryProductId != secondaryProductId) {
+                "يرجى اختيار صنفين مختلفين للدمج"
+            }
+            val rate = getCurrentRateOrDefault()
+            val now = System.currentTimeMillis()
+
+            db.withTransaction {
+                val primary = inventoryDao.getProductById(primaryProductId)
+                    ?: error("الصنف الأساسي غير موجود")
+                val secondary = inventoryDao.getProductById(secondaryProductId)
+                    ?: error("الصنف الثانوي المراد دمجه غير موجود")
+
+                val primaryCostUsd = CurrencyConverter.toUsd(
+                    primary.purchasePrice,
+                    CurrencyCode.fromCode(primary.purchaseCurrency),
+                    rate
+                )
+                val secondaryCostUsd = CurrencyConverter.toUsd(
+                    secondary.purchasePrice,
+                    CurrencyCode.fromCode(secondary.purchaseCurrency),
+                    rate
+                )
+                val newWacUsd = ProfitEngine.calculateWeightedAverageCostUsd(
+                    currentQty = primary.quantity,
+                    currentUnitCostUsd = primaryCostUsd,
+                    addedQty = secondary.quantity,
+                    addedUnitCostUsd = secondaryCostUsd
+                )
+                val primaryCurr = CurrencyCode.fromCode(primary.purchaseCurrency)
+                val newWacInPrimaryCurr = CurrencyConverter.fromUsd(newWacUsd, primaryCurr, rate)
+                val mergedQty = primary.quantity + secondary.quantity
+
+                val finalRetailPrice = updatedRetailPrice?.coerceAtLeast(0.0) ?: primary.retailPrice
+                val finalRetailCurr = updatedRetailCurrency?.code ?: primary.retailCurrency
+                val finalWholesalePrice = updatedWholesalePrice?.coerceAtLeast(0.0) ?: primary.wholesalePrice
+                val finalWholesaleCurr = updatedWholesaleCurrency?.code ?: primary.wholesaleCurrency
+                val mergedBarcode = primary.barcode?.takeIf { it.isNotBlank() } ?: secondary.barcode
+
+                val mergedPrimary = primary.copy(
+                    barcode = mergedBarcode,
+                    quantity = mergedQty,
+                    purchasePrice = newWacInPrimaryCurr,
+                    retailPrice = finalRetailPrice,
+                    retailCurrency = finalRetailCurr,
+                    wholesalePrice = finalWholesalePrice,
+                    wholesaleCurrency = finalWholesaleCurr,
+                    updatedAt = now
+                )
+                inventoryDao.updateProduct(mergedPrimary)
+                inventoryDao.softDeleteProduct(secondary.id, now)
+
+                if (secondary.quantity > 0.0) {
+                    inventoryDao.insertMovement(
+                        StockMovementEntity(
+                            productId = primary.id,
+                            productName = primary.name,
+                            movementType = "MERGE_IN",
+                            quantityDelta = secondary.quantity,
+                            quantityBefore = primary.quantity,
+                            quantityAfter = mergedQty,
+                            unitCostUsd = secondaryCostUsd,
+                            note = "دمج كمية من الصنف (${secondary.name}) بمتوسط تكلفة جديد",
+                            userId = userId,
+                            userName = userName,
+                            createdAt = now,
+                            createdBy = userId
+                        )
+                    )
+                    inventoryDao.insertMovement(
+                        StockMovementEntity(
+                            productId = secondary.id,
+                            productName = secondary.name,
+                            movementType = "MERGE_OUT",
+                            quantityDelta = -secondary.quantity,
+                            quantityBefore = secondary.quantity,
+                            quantityAfter = 0.0,
+                            unitCostUsd = secondaryCostUsd,
+                            note = "تم دمجه في الصنف (${primary.name})",
+                            userId = userId,
+                            userName = userName,
+                            createdAt = now,
+                            createdBy = userId
+                        )
+                    )
+                }
+
+                inventoryDao.insertPriceHistory(
+                    ProductPriceEntity(
+                        productId = mergedPrimary.id,
+                        purchasePrice = mergedPrimary.purchasePrice,
+                        purchaseCurrency = mergedPrimary.purchaseCurrency,
+                        wholesalePrice = mergedPrimary.wholesalePrice,
+                        wholesaleCurrency = mergedPrimary.wholesaleCurrency,
+                        retailPrice = mergedPrimary.retailPrice,
+                        retailCurrency = mergedPrimary.retailCurrency,
+                        exchangeRateAtChange = rate,
+                        reason = "دمج صنفين واحتساب متوسط التكلفة (${secondary.name})",
+                        createdAt = now,
+                        createdBy = userId
+                    )
+                )
+
+                systemDao.insertAuditLog(
+                    AuditLogEntity(
+                        userId = userId,
+                        userName = userName,
+                        actionType = "MERGE_PRODUCTS",
+                        entityType = "products",
+                        entityId = mergedPrimary.id,
+                        details = "دمج (${secondary.name}: ${secondary.quantity}) في (${primary.name}: ${primary.quantity}) -> الإجمالي $mergedQty بمتوسط شراء ${NumberFormatter.formatNumber(newWacInPrimaryCurr, 2)} ${primaryCurr.symbolAr}",
+                        createdAt = now,
+                        createdBy = userId
+                    )
+                )
+
+                mergedPrimary
+            }
+        }
     }
 }

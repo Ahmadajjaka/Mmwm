@@ -14,6 +14,7 @@ import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
+import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.DebtEntity
 import com.example.data.local.entity.ExpenseEntity
@@ -22,6 +23,8 @@ import com.example.data.local.entity.NotificationEntity
 import com.example.data.local.entity.OtherAssetEntity
 import com.example.data.local.entity.OwnerWithdrawalEntity
 import com.example.data.local.entity.PaymentEntity
+import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.ProductPriceEntity
 import com.example.data.local.entity.PurchaseInvoiceEntity
 import com.example.data.local.entity.PurchaseInvoiceItemEntity
 import com.example.data.local.entity.ReturnEntity
@@ -43,11 +46,30 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class NewPurchaseProductSpec(
+    val name: String,
+    val barcode: String? = null,
+    val categoryId: String? = null,
+    val newCategoryName: String? = null,
+    val retailUnit: String = "قطعة",
+    val wholesaleUnit: String = "كرتونة",
+    val retailPrice: Double = 0.0,
+    val retailCurrency: CurrencyCode = CurrencyCode.USD,
+    val wholesalePrice: Double = 0.0,
+    val wholesaleCurrency: CurrencyCode = CurrencyCode.USD,
+    val minAlertQuantity: Double = 5.0
+)
+
 data class PurchaseLineInput(
     val productId: String,
     val quantity: Double,
     val unitCostOriginal: Double,
-    val costCurrency: CurrencyCode
+    val costCurrency: CurrencyCode,
+    val newProductSpec: NewPurchaseProductSpec? = null,
+    val updatedRetailPrice: Double? = null,
+    val updatedRetailCurrency: CurrencyCode? = null,
+    val updatedWholesalePrice: Double? = null,
+    val updatedWholesaleCurrency: CurrencyCode? = null
 )
 
 data class StocktakeLineInput(
@@ -402,9 +424,108 @@ class TransactionRepository @Inject constructor(
             var subtotalUsd = 0.0
             val itemEntities = mutableListOf<PurchaseInvoiceItemEntity>()
 
-            for (line in lines) {
+            val existingCategories = inventoryDao.getCategoriesOnce().toMutableList()
+            val pendingCreatedProductsByKey = mutableMapOf<String, ProductEntity>()
+
+            suspend fun resolveCategoryForNewProduct(spec: NewPurchaseProductSpec): String {
+                val explicitCatId = spec.categoryId?.takeIf { id -> existingCategories.any { it.id == id } }
+                if (explicitCatId != null) return explicitCatId
+
+                val newCatRaw = spec.newCategoryName?.trim()?.takeIf { it.isNotBlank() }
+                if (newCatRaw != null) {
+                    val normNew = NumberFormatter.normalizeArabicForSearch(newCatRaw)
+                    existingCategories.firstOrNull {
+                        NumberFormatter.normalizeArabicForSearch(it.name) == normNew
+                    }?.let { return it.id }
+
+                    val createdCat = CategoryEntity(
+                        name = newCatRaw,
+                        colorHex = "#1C377E",
+                        sortOrder = existingCategories.size + 1,
+                        createdAt = now,
+                        updatedAt = now,
+                        createdBy = userId
+                    )
+                    inventoryDao.insertCategory(createdCat)
+                    existingCategories += createdCat
+                    return createdCat.id
+                }
+
+                existingCategories.firstOrNull()?.let { return it.id }
+                val defaultCat = CategoryEntity(
+                    name = "عام",
+                    colorHex = "#1C377E",
+                    sortOrder = 1,
+                    createdAt = now,
+                    updatedAt = now,
+                    createdBy = userId
+                )
+                inventoryDao.insertCategory(defaultCat)
+                existingCategories += defaultCat
+                return defaultCat.id
+            }
+
+            for ((lineIdx, line) in lines.withIndex()) {
                 require(line.quantity > 0.0) { "الكمية المشتراة يجب أن تكون أكبر من صفر" }
-                val product = inventoryDao.getProductById(line.productId) ?: error("الصنف غير موجود")
+
+                val resolvedSpec = line.newProductSpec
+                val product: ProductEntity = if (resolvedSpec != null) {
+                    val cleanName = resolvedSpec.name.trim()
+                    require(cleanName.isNotBlank()) { "يرجى إدخال اسم الصنف المراد تعريفه" }
+                    val cleanBarcode = resolvedSpec.barcode?.trim()?.takeIf { it.isNotBlank() }
+                    val cacheKey = cleanBarcode?.lowercase() ?: NumberFormatter.normalizeArabicForSearch(cleanName)
+
+                    val alreadyInDb = (if (cleanBarcode != null) inventoryDao.getProductByBarcode(cleanBarcode) else null)
+                        ?: pendingCreatedProductsByKey[cacheKey]
+
+                    if (alreadyInDb != null) {
+                        alreadyInDb
+                    } else {
+                        val catId = resolveCategoryForNewProduct(resolvedSpec)
+                        val safeRetail = resolvedSpec.retailPrice.coerceAtLeast(0.0)
+                        val safeWholesale = resolvedSpec.wholesalePrice.coerceAtLeast(0.0)
+                            .let { if (it > 0.0) it else safeRetail }
+                        val createdProd = ProductEntity(
+                            id = line.productId.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                            name = cleanName,
+                            sku = "MAMO-${(now + lineIdx).toString().takeLast(6)}",
+                            barcode = cleanBarcode,
+                            categoryId = catId,
+                            retailUnit = resolvedSpec.retailUnit.ifBlank { "قطعة" },
+                            wholesaleUnit = resolvedSpec.wholesaleUnit.ifBlank { "كرتونة" },
+                            purchasePrice = line.unitCostOriginal,
+                            purchaseCurrency = line.costCurrency.code,
+                            wholesalePrice = safeWholesale,
+                            wholesaleCurrency = resolvedSpec.wholesaleCurrency.code,
+                            retailPrice = safeRetail,
+                            retailCurrency = resolvedSpec.retailCurrency.code,
+                            quantity = 0.0,
+                            minAlertQuantity = resolvedSpec.minAlertQuantity.coerceAtLeast(0.0),
+                            defaultSupplierId = supplierId,
+                            createdAt = now,
+                            updatedAt = now,
+                            createdBy = userId
+                        )
+                        inventoryDao.insertProduct(createdProd)
+                        pendingCreatedProductsByKey[cacheKey] = createdProd
+                        systemDao.insertAuditLog(
+                            AuditLogEntity(
+                                userId = userId,
+                                userName = userName,
+                                actionType = "CREATE_PRODUCT_FROM_PURCHASE",
+                                entityType = "products",
+                                entityId = createdProd.id,
+                                details = "تعريف صنف جديد من فاتورة الشراء #$nextNumber: ${createdProd.name}",
+                                createdAt = now,
+                                createdBy = userId
+                            )
+                        )
+                        createdProd
+                    }
+                } else {
+                    inventoryDao.getProductById(line.productId) ?: error("الصنف غير موجود في المخزون")
+                }
+
                 val incomingUnitCostUsd = CurrencyConverter.toUsd(line.unitCostOriginal, line.costCurrency, rate)
                 val existingUnitCostUsd = CurrencyConverter.toUsd(
                     product.purchasePrice,
@@ -412,12 +533,16 @@ class TransactionRepository @Inject constructor(
                     rate
                 )
 
-                val newWacUsd = ProfitEngine.calculateWeightedAverageCostUsd(
-                    currentQty = product.quantity,
-                    currentUnitCostUsd = existingUnitCostUsd,
-                    addedQty = line.quantity,
-                    addedUnitCostUsd = incomingUnitCostUsd
-                )
+                val newWacUsd = if (product.quantity <= 0.0) {
+                    incomingUnitCostUsd
+                } else {
+                    ProfitEngine.calculateWeightedAverageCostUsd(
+                        currentQty = product.quantity,
+                        currentUnitCostUsd = existingUnitCostUsd,
+                        addedQty = line.quantity,
+                        addedUnitCostUsd = incomingUnitCostUsd
+                    )
+                }
                 val newWacInProductCurr = CurrencyConverter.fromUsd(
                     newWacUsd,
                     CurrencyCode.fromCode(product.purchaseCurrency),
@@ -427,14 +552,53 @@ class TransactionRepository @Inject constructor(
                 val lineTotalUsd = incomingUnitCostUsd * line.quantity
                 subtotalUsd += lineTotalUsd
 
-                inventoryDao.updateProduct(
-                    product.copy(
-                        quantity = newQty,
-                        purchasePrice = newWacInProductCurr,
-                        defaultSupplierId = supplierId ?: product.defaultSupplierId,
-                        updatedAt = now
-                    )
+                val finalRetailPrice = line.updatedRetailPrice?.coerceAtLeast(0.0) ?: product.retailPrice
+                val finalRetailCurrency = line.updatedRetailCurrency?.code ?: product.retailCurrency
+                val finalWholesalePrice = line.updatedWholesalePrice?.coerceAtLeast(0.0) ?: product.wholesalePrice
+                val finalWholesaleCurrency = line.updatedWholesaleCurrency?.code ?: product.wholesaleCurrency
+
+                val updatedProduct = product.copy(
+                    quantity = newQty,
+                    purchasePrice = newWacInProductCurr,
+                    retailPrice = finalRetailPrice,
+                    retailCurrency = finalRetailCurrency,
+                    wholesalePrice = finalWholesalePrice,
+                    wholesaleCurrency = finalWholesaleCurrency,
+                    defaultSupplierId = supplierId ?: product.defaultSupplierId,
+                    updatedAt = now
                 )
+                inventoryDao.updateProduct(updatedProduct)
+                pendingCreatedProductsByKey.entries
+                    .filter { it.value.id == updatedProduct.id }
+                    .forEach { it.setValue(updatedProduct) }
+
+                if (resolvedSpec != null ||
+                    kotlin.math.abs(product.purchasePrice - newWacInProductCurr) > 0.0001 ||
+                    kotlin.math.abs(product.retailPrice - finalRetailPrice) > 0.0001 ||
+                    kotlin.math.abs(product.wholesalePrice - finalWholesalePrice) > 0.0001
+                ) {
+                    inventoryDao.insertPriceHistory(
+                        ProductPriceEntity(
+                            productId = updatedProduct.id,
+                            purchasePrice = updatedProduct.purchasePrice,
+                            purchaseCurrency = updatedProduct.purchaseCurrency,
+                            wholesalePrice = updatedProduct.wholesalePrice,
+                            wholesaleCurrency = updatedProduct.wholesaleCurrency,
+                            retailPrice = updatedProduct.retailPrice,
+                            retailCurrency = updatedProduct.retailCurrency,
+                            exchangeRateAtChange = rate,
+                            reason = if (resolvedSpec != null) {
+                                "تعريف صنف من فاتورة شراء #$nextNumber"
+                            } else {
+                                "تحديث متوسط التكلفة من فاتورة شراء #$nextNumber"
+                            },
+                            createdAt = now,
+                            updatedAt = now,
+                            createdBy = userId
+                        )
+                    )
+                }
+
                 inventoryDao.insertMovement(
                     StockMovementEntity(
                         productId = product.id,
@@ -843,6 +1007,41 @@ class TransactionRepository @Inject constructor(
         )
         partyDao.insertSupplier(supplier)
         supplier
+    }
+
+    suspend fun deleteSupplier(
+        supplierId: String,
+        userId: String,
+        userName: String
+    ): Result<Unit> = runCatching {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val supplier = partyDao.getSupplierById(supplierId)
+                ?: error("المورّد غير موجود")
+            val openDebts = financeDao.getOpenDebtsForParty(supplierId)
+                .filter { it.partyType == "SUPPLIER" && it.remainingAmountUsd > 0.005 }
+            val debtAmountUsd = maxOf(
+                supplier.currentBalanceUsd,
+                openDebts.sumOf { it.remainingAmountUsd }
+            )
+            require(debtAmountUsd <= 0.005) {
+                "لا يمكن حذف المورّد «${supplier.name}» لأن عليه ديناً مفتوحاً بقيمة ${NumberFormatter.formatNumber(debtAmountUsd, 2)}$؛ يرجى سداده أولاً."
+            }
+
+            partyDao.softDeleteSupplier(supplierId, now)
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = userId,
+                    userName = userName,
+                    actionType = "DELETE_SUPPLIER",
+                    entityType = "suppliers",
+                    entityId = supplierId,
+                    details = "أرشفة/حذف المورّد: ${supplier.name}",
+                    createdAt = now,
+                    createdBy = userId
+                )
+            )
+        }
     }
 
     suspend fun updateDebtDueDate(debtId: String, dueDateAt: Long?): Result<Unit> = runCatching {

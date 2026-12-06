@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
@@ -60,10 +62,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.DebtEntity
+import com.example.data.local.entity.SupplierEntity
 import com.example.data.preferences.AppPreferences
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
@@ -86,13 +90,15 @@ fun PartiesAndDebtsScreen(
     onAddSupplier: (String, String?, String?) -> Unit,
     onPayDebt: (String, Double, CurrencyCode, String?) -> Unit,
     onShareStatementPdf: (String, String, Boolean, Double) -> Unit,
-    onUpdateDebtDueDate: (String, Long?) -> Unit = { _, _ -> }
+    onUpdateDebtDueDate: (String, Long?) -> Unit = { _, _ -> },
+    onDeleteSupplier: ((String, () -> Unit) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
     var tab by remember { mutableIntStateOf(0) }
     var showAddCustomer by remember { mutableStateOf(false) }
     var showAddSupplier by remember { mutableStateOf(false) }
+    var supplierToDelete by remember { mutableStateOf<SupplierEntity?>(null) }
     var payingDebt by remember { mutableStateOf<DebtEntity?>(null) }
     var editingDueDebt by remember { mutableStateOf<DebtEntity?>(null) }
 
@@ -191,10 +197,24 @@ fun PartiesAndDebtsScreen(
                                                 color = if (sup.currentBalanceUsd > 0) ext.loss else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        IconButton(onClick = {
-                                            onShareStatementPdf(sup.id, sup.name, false, sup.currentBalanceUsd)
-                                        }) {
-                                            Icon(Icons.Filled.Share, contentDescription = "مشاركة كشف حساب")
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(onClick = {
+                                                onShareStatementPdf(sup.id, sup.name, false, sup.currentBalanceUsd)
+                                            }) {
+                                                Icon(Icons.Filled.Share, contentDescription = "مشاركة كشف حساب")
+                                            }
+                                            if (onDeleteSupplier != null) {
+                                                IconButton(
+                                                    onClick = { supplierToDelete = sup },
+                                                    modifier = Modifier.size(48.dp).testTag("supplier_delete_btn_${sup.id}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Delete,
+                                                        contentDescription = "حذف المورّد",
+                                                        tint = ext.loss
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -321,6 +341,29 @@ fun PartiesAndDebtsScreen(
                 }) { Text("حفظ") }
             },
             dismissButton = { TextButton(onClick = { showAddSupplier = false }) { Text("إلغاء") } }
+        )
+    }
+
+    supplierToDelete?.let { sup ->
+        AlertDialog(
+            onDismissRequest = { supplierToDelete = null },
+            title = { Text("تأكيد حذف المورّد") },
+            text = {
+                Text(
+                    "هل تريد حذف/أرشفة المورّد «${sup.name}» من القائمة؟ ستبقى فواتيره السابقة محفوظة في السجل، وسيُمنع الحذف إذا كان عليه دين مفتوح."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSupplier?.invoke(sup.id) {}
+                        supplierToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.loss),
+                    modifier = Modifier.testTag("parties_confirm_delete_supplier_btn")
+                ) { Text("حذف المورّد") }
+            },
+            dismissButton = { TextButton(onClick = { supplierToDelete = null }) { Text("إلغاء") } }
         )
     }
 

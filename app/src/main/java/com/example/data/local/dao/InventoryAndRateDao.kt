@@ -266,7 +266,7 @@ interface InventoryDao {
         offset: Int
     ): List<ProductEntity>
 
-    @Query("SELECT * FROM products WHERE isDeleted = 0 AND (barcode = :code OR LOWER(sku) = LOWER(:code)) LIMIT 1")
+    @Query("SELECT * FROM products WHERE isDeleted = 0 AND (LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(TRIM(:code)) OR LOWER(TRIM(sku)) = LOWER(TRIM(:code))) ORDER BY CASE WHEN LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(TRIM(:code)) THEN 0 ELSE 1 END LIMIT 1")
     suspend fun getProductByBarcodeOrSku(code: String): ProductEntity?
 
     @Query("SELECT * FROM products WHERE categoryId = :categoryId AND isDeleted = 0 ORDER BY name ASC")
@@ -275,7 +275,7 @@ interface InventoryDao {
     @Query("SELECT * FROM products WHERE id = :id AND isDeleted = 0 LIMIT 1")
     suspend fun getProductById(id: String): ProductEntity?
 
-    @Query("SELECT * FROM products WHERE barcode = :barcode AND isDeleted = 0 LIMIT 1")
+    @Query("SELECT * FROM products WHERE LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(TRIM(:barcode)) AND isDeleted = 0 LIMIT 1")
     suspend fun getProductByBarcode(barcode: String): ProductEntity?
 
     @Query("SELECT * FROM products WHERE sku = :sku AND isDeleted = 0 LIMIT 1")
