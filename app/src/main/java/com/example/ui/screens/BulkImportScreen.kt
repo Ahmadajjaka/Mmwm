@@ -347,7 +347,7 @@ fun BulkImportScreen(
 
                             AnimatedVisibility(visible = showColumnMapper) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    BulkImportField.entries.forEach { field ->
+                                    BulkImportField.entries.filter { it != BulkImportField.SKU }.forEach { field ->
                                         ColumnMappingDropdown(
                                             field = field,
                                             headers = uiState.rawTable.headers,
@@ -671,7 +671,7 @@ private fun AnalyzedImportRowCard(
             }
 
             Text(
-                "الرمز: ${row.sku.ifBlank { "تلقائي" }} • التصنيف: ${row.categoryNameDisplay} • الوحدة: ${row.unit} • الكمية: ${NumberFormatter.formatNumber(row.quantity, 0, prefs.digitStyle)}",
+                "التصنيف: ${row.categoryNameDisplay} • الوحدة: ${row.unit} • الكمية: ${NumberFormatter.formatNumber(row.quantity, 0, prefs.digitStyle)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

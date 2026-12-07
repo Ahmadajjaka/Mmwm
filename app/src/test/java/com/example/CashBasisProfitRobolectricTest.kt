@@ -665,4 +665,96 @@ class CashBasisProfitRobolectricTest {
         assertTrue(advisorReply.contains("60"))
         assertTrue(advisorReply.contains("50"))
     }
+
+    @Test
+    fun `cash sale return zeroes returned profit, refunds cash box, updates top products, and blocks over-return`() = runTest {
+        val (admin, prod) = seedAdminAndProduct(costUsd = 60.0, retailUsd = 100.0, qty = 20.0)
+
+        // Cash sale: 2 units @ $100 (cost $60 -> $80 total profit, $200 cash in)
+        val (sale, _) = txRepo.completeSale(
+            cartItems = listOf(
+                SaleCartItem(
+                    productId = prod.id,
+                    productName = prod.name,
+                    sku = prod.sku,
+                    unitName = prod.retailUnit,
+                    quantity = 2.0,
+                    availableQuantity = 20.0,
+                    unitPrice = 100.0,
+                    priceCurrency = CurrencyCode.USD,
+                    costPriceInUsd = 60.0,
+                    costPriceOriginal = 60.0,
+                    costCurrency = CurrencyCode.USD,
+                    isWholesale = false
+                )
+            ),
+            customerId = null,
+            customerName = "زبون نقدي",
+            salePriceMode = SalePriceMode.RETAIL,
+            displayCurrency = CurrencyCode.USD,
+            paymentMethod = PaymentMethodType.CASH,
+            paidAmountInDisplayCurrency = 200.0,
+            invoiceDiscountInDisplayCurrency = 0.0,
+            notes = null,
+            userId = admin.id,
+            userName = admin.name
+        ).getOrThrow()
+
+        // Return 1st unit -> net sales drops to $100, profit drops to $40, cash box refunds $100 leaving $100
+        txRepo.processReturn(
+            isSaleReturn = true,
+            originalInvoiceId = sale.id,
+            productId = prod.id,
+            quantity = 1.0,
+            reason = "مرتجع قطعة",
+            userId = admin.id,
+            userName = admin.name
+        ).getOrThrow()
+
+        val afterFirstReturn = ComprehensiveFinancialEngine.buildReport(loadDataset(), currentMonthWindow())
+        assertEquals(100.0, afterFirstReturn.profitBreakdown.netSalesUsd, 0.001)
+        assertEquals(40.0, afterFirstReturn.profitBreakdown.realizedGrossProfitUsd, 0.001)
+        assertEquals(40.0, afterFirstReturn.profitBreakdown.realizedNetProfitUsd, 0.001)
+        assertEquals(40.0, afterFirstReturn.profitBreakdown.totalAccountingGrossProfitUsd, 0.001)
+        assertEquals(100.0, afterFirstReturn.cashFlow.customerReturnRefundsUsd, 0.001)
+        assertEquals(100.0, afterFirstReturn.cashFlow.totalOutflowsUsd, 0.001)
+        assertEquals(100.0, afterFirstReturn.cashFlow.closingCashUsd, 0.001)
+        assertEquals(1.0, afterFirstReturn.salesSummary.topSellingProducts.single().quantityMoved, 0.001)
+        assertEquals(40.0, afterFirstReturn.salesSummary.topSellingProducts.single().profitUsd, 0.001)
+
+        // Return 2nd unit -> net sales = $0, realized & accounting profit = $0, closing cash = $0, top products empty
+        txRepo.processReturn(
+            isSaleReturn = true,
+            originalInvoiceId = sale.id,
+            productId = prod.id,
+            quantity = 1.0,
+            reason = "إرجاع القطعة الثانية",
+            userId = admin.id,
+            userName = admin.name
+        ).getOrThrow()
+
+        val afterFullReturn = ComprehensiveFinancialEngine.buildReport(loadDataset(), currentMonthWindow())
+        assertEquals(0.0, afterFullReturn.profitBreakdown.netSalesUsd, 0.001)
+        assertEquals(0.0, afterFullReturn.profitBreakdown.realizedGrossProfitUsd, 0.001)
+        assertEquals(0.0, afterFullReturn.profitBreakdown.realizedNetProfitUsd, 0.001)
+        assertEquals(0.0, afterFullReturn.profitBreakdown.totalAccountingGrossProfitUsd, 0.001)
+        assertEquals(200.0, afterFullReturn.cashFlow.customerReturnRefundsUsd, 0.001)
+        assertEquals(0.0, afterFullReturn.cashFlow.closingCashUsd, 0.001)
+        assertTrue(afterFullReturn.salesSummary.topSellingProducts.isEmpty())
+
+        // Verify inventory quantity restored to full 20.0
+        assertEquals(20.0, db.inventoryDao().getProductById(prod.id)!!.quantity, 0.001)
+
+        // Verify over-return beyond sold quantity is strictly blocked
+        val overReturn = txRepo.processReturn(
+            isSaleReturn = true,
+            originalInvoiceId = sale.id,
+            productId = prod.id,
+            quantity = 1.0,
+            reason = "محاولة إرجاع زائدة",
+            userId = admin.id,
+            userName = admin.name
+        )
+        assertTrue(overReturn.isFailure)
+    }
 }

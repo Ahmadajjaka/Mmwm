@@ -130,7 +130,7 @@ fun LazyListScope.warehouseStocktakeItems(
                 value = query,
                 onValueChange = onQueryChange,
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                placeholder = { Text("ابحث بالاسم، رمز الصنف SKU، أو الباركود") },
+                placeholder = { Text("ابحث بالاسم أو الباركود") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -280,7 +280,7 @@ private fun StocktakeDraftRowCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(row.productName, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                     Text(
-                        "SKU: ${row.sku} • ${row.categoryName} • المتاح دفترياً: ${NumberFormatter.formatNumber(row.systemQty, 2, digitStyle)} ${row.baseUnit}",
+                        "${row.categoryName} • المتاح دفترياً: ${NumberFormatter.formatNumber(row.systemQty, 2, digitStyle)} ${row.baseUnit}",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -497,7 +497,7 @@ fun WarehouseStocktakeSection(
             value = query,
             onValueChange = onQueryChange,
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            placeholder = { Text("ابحث بالاسم، رمز الصنف SKU، أو الباركود") },
+            placeholder = { Text("ابحث بالاسم أو الباركود") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("stocktake_search_input")
         )

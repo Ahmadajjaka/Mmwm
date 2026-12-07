@@ -23,6 +23,9 @@ interface FinanceDao {
     @Query("SELECT * FROM payments WHERE partyId = :partyId AND isDeleted = 0 ORDER BY createdAt DESC")
     fun observePaymentsForParty(partyId: String): Flow<List<PaymentEntity>>
 
+    @Query("SELECT * FROM payments WHERE invoiceId = :invoiceId AND isDeleted = 0 ORDER BY createdAt ASC")
+    suspend fun getPaymentsByInvoiceId(invoiceId: String): List<PaymentEntity>
+
     @Upsert
     suspend fun insertPayment(payment: PaymentEntity)
 

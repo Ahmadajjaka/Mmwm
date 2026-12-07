@@ -1164,6 +1164,7 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("pos_product_p-elec").assertExists().performClick()
         composeRule.onNodeWithTag("pos_product_p-hand").assertDoesNotExist()
 
+        composeRule.onNodeWithTag("pos_main_list").performScrollToNode(hasTestTag("pos_customer_name_input"))
         composeRule.onNodeWithTag("pos_customer_name_input").performScrollTo().performTextReplacement("خالد الشامي")
         assertEquals(listOf("p-elec"), addedIds)
         assertEquals("خالد الشامي", latestCustomerName)

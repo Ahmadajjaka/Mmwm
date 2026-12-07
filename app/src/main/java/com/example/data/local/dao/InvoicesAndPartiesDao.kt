@@ -140,6 +140,9 @@ interface InvoiceDao {
     @Query("SELECT * FROM returns WHERE isDeleted = 0 ORDER BY createdAt DESC")
     fun observeReturns(): Flow<List<ReturnEntity>>
 
+    @Query("SELECT * FROM returns WHERE originalInvoiceId = :invoiceId AND isDeleted = 0 ORDER BY createdAt DESC")
+    suspend fun getReturnsByInvoiceId(invoiceId: String): List<ReturnEntity>
+
     @Query("SELECT COALESCE(MAX(returnNumber), 3000) FROM returns")
     suspend fun getMaxReturnNumber(): Long
 

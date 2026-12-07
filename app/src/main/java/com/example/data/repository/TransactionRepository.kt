@@ -34,6 +34,7 @@ import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.StocktakeItemEntity
 import com.example.data.local.entity.StocktakeSessionEntity
 import com.example.data.local.entity.SupplierEntity
+import com.example.domain.engine.CashBasisProfitEngine
 import com.example.domain.engine.CurrencyConverter
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.engine.ProfitEngine
@@ -728,13 +729,32 @@ class TransactionRepository @Inject constructor(
 
             if (isSaleReturn) {
                 val saleInv = invoiceDao.getSalesInvoiceById(originalInvoiceId) ?: error("فاتورة المبيع غير موجودة")
+                require(!saleInv.isCancelled) { "لا يمكن تسجيل مرتجع لفاتورة ملغاة" }
                 val saleItem = invoiceDao.getSalesInvoiceItems(originalInvoiceId).firstOrNull { it.productId == productId }
-                val unitAmountUsd = saleItem?.unitPriceUsd ?: CurrencyConverter.toUsd(
-                    product.retailPrice,
-                    CurrencyCode.fromCode(product.retailCurrency),
-                    rate
-                )
-                val totalAmountUsd = unitAmountUsd * quantity
+                    ?: error("هذا الصنف غير موجود ضمن الفاتورة")
+                val priorSaleReturns = invoiceDao.getReturnsByInvoiceId(originalInvoiceId)
+                    .filter { it.returnType == "SALE_RETURN" }
+                val alreadyReturnedItemQty = priorSaleReturns
+                    .filter { it.productId == productId }
+                    .sumOf { it.quantity }
+                val maxReturnableQty = (saleItem.quantity - alreadyReturnedItemQty).coerceAtLeast(0.0)
+                require(quantity <= maxReturnableQty + 0.0001) {
+                    "الكمية المطلوب إرجاعها تتجاوز المتاح للإرجاع من الفاتورة ($maxReturnableQty)"
+                }
+
+                val baseLineUnitUsd = if (saleItem.quantity > 0.0001) {
+                    saleItem.lineTotalUsd / saleItem.quantity
+                } else {
+                    saleItem.unitPriceUsd
+                }
+                val invoiceNetFactor = if (saleInv.subtotalUsd > 0.0001) {
+                    (saleInv.totalUsd / saleInv.subtotalUsd).coerceIn(0.0, 1.0)
+                } else 1.0
+                val unitAmountUsd = (baseLineUnitUsd * invoiceNetFactor).coerceAtLeast(0.0)
+                val alreadyReturnedTotalUsd = priorSaleReturns.sumOf { it.totalAmountUsd }
+                val remainingInvoiceNetUsd = (saleInv.totalUsd - alreadyReturnedTotalUsd).coerceAtLeast(0.0)
+                val totalAmountUsd = (unitAmountUsd * quantity).coerceAtMost(remainingInvoiceNetUsd)
+
                 val newQty = product.quantity + quantity
                 inventoryDao.updateProduct(product.copy(quantity = newQty, updatedAt = now))
                 inventoryDao.insertMovement(
@@ -745,7 +765,7 @@ class TransactionRepository @Inject constructor(
                         quantityDelta = quantity,
                         quantityBefore = product.quantity,
                         quantityAfter = newQty,
-                        unitCostUsd = saleItem?.unitCostUsd ?: unitAmountUsd,
+                        unitCostUsd = saleItem.unitCostUsd,
                         referenceInvoiceId = originalInvoiceId,
                         note = "مرتجع مبيع #$retNumber",
                         userId = userId,
@@ -792,6 +812,41 @@ class TransactionRepository @Inject constructor(
                         }
                     }
                 }
+
+                // Deduct refunded cash from cash box when return exceeds open invoice debt
+                if (remainingReturnToOffset > 0.005) {
+                    val linkedPayments = financeDao.getPaymentsByInvoiceId(originalInvoiceId)
+                    val priorDebtCollectionsIn = linkedPayments
+                        .filter { it.direction == "IN" && !CashBasisProfitEngine.isInitialInvoicePayment(it) }
+                        .sumOf { it.amountUsd }
+                    val priorCashRefundsOut = linkedPayments
+                        .filter { it.direction == "OUT" && it.partyType == "CUSTOMER" }
+                        .sumOf { it.amountUsd }
+                    val maxCashRefundable = (saleInv.paidUsd + priorDebtCollectionsIn - priorCashRefundsOut)
+                        .coerceAtLeast(0.0)
+                    val cashRefundUsd = remainingReturnToOffset.coerceAtMost(maxCashRefundable)
+                    if (cashRefundUsd > 0.005) {
+                        val dispCurr = CurrencyCode.fromCode(saleInv.displayCurrency)
+                        financeDao.insertPayment(
+                            PaymentEntity(
+                                partyType = "CUSTOMER",
+                                partyId = saleInv.customerId ?: "CASH_CUSTOMER",
+                                partyName = saleInv.customerName,
+                                direction = "OUT",
+                                amountOriginal = CurrencyConverter.fromUsd(cashRefundUsd, dispCurr, rate),
+                                currency = dispCurr.code,
+                                exchangeRateAtCreation = rate,
+                                amountUsd = cashRefundUsd,
+                                invoiceId = originalInvoiceId,
+                                note = "رد نقدي مرتجع مبيع #$retNumber",
+                                userId = userId,
+                                createdAt = now,
+                                createdBy = userId
+                            )
+                        )
+                    }
+                }
+
                 val ret = ReturnEntity(
                     returnNumber = retNumber,
                     returnType = "SALE_RETURN",

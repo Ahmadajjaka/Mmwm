@@ -152,7 +152,8 @@ class DatabaseRagGroundingEngine @Inject constructor(
                 matchedProducts.values.take(6).forEach { p ->
                     val cat = categories[p.categoryId] ?: "غير مصنف"
                     val costPart = if (canViewCostPrice) " | شراء=${p.purchasePrice} ${p.purchaseCurrency}" else ""
-                    appendLine("• ${p.name} [SKU:${p.sku}${p.barcode?.let { b -> " باركود:$b" } ?: ""}] ($cat): المتوفر=${num(p.quantity)} ${p.retailUnit} (جملة:${p.wholesaleUnit}=${num(p.unitsPerWholesale)}) | حد الطلب=${num(p.minAlertQuantity)} | مفرق=${p.retailPrice} ${p.retailCurrency} | جملة=${p.wholesalePrice} ${p.wholesaleCurrency}$costPart")
+                    val barcodePart = p.barcode?.takeIf { it.isNotBlank() }?.let { b -> " [باركود:$b]" }.orEmpty()
+                    appendLine("• ${p.name}$barcodePart ($cat): المتوفر=${num(p.quantity)} ${p.retailUnit} (جملة:${p.wholesaleUnit}=${num(p.unitsPerWholesale)}) | حد الطلب=${num(p.minAlertQuantity)} | مفرق=${p.retailPrice} ${p.retailCurrency} | جملة=${p.wholesalePrice} ${p.wholesaleCurrency}$costPart")
                 }
             }
 

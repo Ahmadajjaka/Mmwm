@@ -2,13 +2,19 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -26,15 +32,25 @@ import com.example.data.repository.InventoryRepository
 import com.example.data.repository.NewPurchaseProductSpec
 import com.example.data.repository.PurchaseLineInput
 import com.example.data.repository.TransactionRepository
+import com.example.domain.model.ComprehensiveChartBundle
+import com.example.domain.model.ComprehensiveFinancialReport
 import com.example.domain.model.CurrencyCode
+import com.example.domain.model.DigitStyle
 import com.example.domain.model.PaymentMethodType
+import com.example.domain.model.ReportPeriodMode
+import com.example.domain.model.StocktakeDraftRow
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
+import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.NewPurchaseInvoiceDialog
 import com.example.ui.screens.PosScreen
 import com.example.ui.screens.QuickSaleDialog
+import com.example.ui.screens.reports.warehouseStocktakeItems
 import com.example.ui.theme.MamoAccountingTheme
+import com.example.ui.viewmodel.InventoryUiState
 import com.example.ui.viewmodel.PosUiState
+import com.example.ui.viewmodel.StocktakeFilter
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -452,5 +468,315 @@ class PurchaseAndBarcodeRobolectricTest {
         composeRule.onNodeWithTag("purchase_define_missing_product_btn").performClick()
         composeRule.onNodeWithTag("define_product_name_input").assertIsDisplayed()
         composeRule.onNodeWithTag("define_product_new_category_chip").assertIsDisplayed()
+    }
+
+    @Test
+    fun `quickSaleDialog tapping category opens fullscreen category view, adds item, and returns to cart without SKU`() {
+        val buildCat = CategoryEntity(id = "cat-build", name = "بناء", createdBy = "admin")
+        val cement = ProductEntity(
+            id = "p-cement",
+            name = "إسمنت أبيض",
+            sku = "INTERNAL-CEM-99",
+            barcode = "629111222333",
+            categoryId = buildCat.id,
+            retailPrice = 12.0,
+            wholesalePrice = 10.5,
+            purchasePrice = 8.0,
+            quantity = 30.0,
+            createdBy = "admin"
+        )
+        val posState = PosUiState(
+            categories = listOf(buildCat),
+            products = listOf(cement),
+            filteredProducts = listOf(cement),
+            quickSaleTools = listOf(cement),
+            inStockTotalCount = 1,
+            inStockCategoryCounts = mapOf(buildCat.id to 1)
+        )
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                QuickSaleDialog(
+                    uiState = posState,
+                    prefs = AppPreferences(),
+                    isSubmitting = false,
+                    onDismiss = {},
+                    onOpenFullPos = {},
+                    onSubmitCartSale = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Tapping category "بناء" opens full-screen category view
+        composeRule.onNodeWithTag("quick_sale_category_cat-build").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_sale_category_fullscreen_view").assertIsDisplayed()
+        composeRule.onNode(hasText("أصناف تصنيف: بناء", substring = true)).assertIsDisplayed()
+        // SKU must never appear in UI
+        assertEquals(0, composeRule.onAllNodes(hasText("INTERNAL-CEM-99", substring = true)).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodes(hasText("SKU", substring = true)).fetchSemanticsNodes().size)
+
+        // Add product from fullscreen view and return to cart
+        composeRule.onNodeWithTag("quick_sale_fs_tool_p-cement").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_sale_return_to_cart_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_sale_category_fullscreen_view").assertDoesNotExist()
+        composeRule.onNode(hasText("١. إسمنت أبيض", substring = true) or hasText("1. إسمنت أبيض", substring = true)).assertExists()
+    }
+
+    @Test
+    fun `posScreen tapping category opens fullscreen category view and returns to cart`() {
+        val adminUser = UserEntity(id = "u1", name = "أحمد", role = "ADMIN", pinHash = "hash", pinSalt = "salt", permissionsJson = "{}")
+        val session = ActiveSession(adminUser, UserRole.ADMIN, WorkerPermissions.ADMIN_ALL)
+        val buildCat = CategoryEntity(id = "cat-build", name = "بناء", createdBy = "u1")
+        val brick = ProductEntity(
+            id = "p-brick",
+            name = "طوب حراري",
+            sku = "INTERNAL-BRK-77",
+            barcode = "629444555666",
+            categoryId = buildCat.id,
+            retailPrice = 5.0,
+            wholesalePrice = 4.0,
+            purchasePrice = 3.0,
+            quantity = 100.0,
+            createdBy = "u1"
+        )
+        val addedIds = mutableListOf<String>()
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                PosScreen(
+                    uiState = PosUiState(
+                        categories = listOf(buildCat),
+                        filteredProducts = listOf(brick),
+                        categoryCounts = mapOf(buildCat.id to 1),
+                        filteredProductsTotalCount = 1
+                    ),
+                    session = session,
+                    prefs = AppPreferences(),
+                    isSubmitting = false,
+                    onSelectCategory = {},
+                    onSearchChange = {},
+                    onBarcodeScanned = {},
+                    onSaleModeChange = {},
+                    onDisplayCurrencyChange = {},
+                    onAddProduct = { addedIds += it.id },
+                    onUpdateQty = { _, _ -> },
+                    onUpdatePriceAndDiscount = { _, _, _ -> },
+                    onSelectCustomer = { _, _ -> },
+                    onQuickAddCustomer = { _, _ -> },
+                    onPaymentMethodChange = {},
+                    onPaidAmountChange = {},
+                    onDiscountChange = {},
+                    onNotesChange = {},
+                    onCompleteSale = { _, _ -> }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("pos_category_cat-build").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pos_category_fullscreen_view").assertIsDisplayed()
+        composeRule.onNode(hasText("أصناف تصنيف: بناء", substring = true)).assertIsDisplayed()
+        composeRule.onNodeWithTag("pos_fs_product_p-brick").performClick()
+        assertEquals(listOf("p-brick"), addedIds)
+
+        composeRule.onNodeWithTag("pos_return_to_cart_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pos_category_fullscreen_view").assertDoesNotExist()
+        composeRule.onNodeWithTag("pos_complete_btn").assertIsDisplayed()
+    }
+
+    @Test
+    fun `inventoryScreen and stocktake section remove visible SKU labels and fields`() {
+        val adminUser = UserEntity(id = "u1", name = "أحمد", role = "ADMIN", pinHash = "hash", pinSalt = "salt", permissionsJson = "{}")
+        val session = ActiveSession(adminUser, UserRole.ADMIN, WorkerPermissions.ADMIN_ALL)
+        val cat = CategoryEntity(id = "cat-1", name = "بناء", createdBy = "u1")
+        val prod = ProductEntity(
+            id = "p-1",
+            name = "حديد تسليح 12 مم",
+            sku = "HIDE-SKU-999",
+            barcode = "629777888999",
+            categoryId = cat.id,
+            purchasePrice = 10.0,
+            wholesalePrice = 12.0,
+            retailPrice = 14.0,
+            quantity = 20.0,
+            createdBy = "u1"
+        )
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                InventoryScreen(
+                    uiState = InventoryUiState(
+                        categories = listOf(cat),
+                        products = listOf(prod),
+                        filteredProducts = listOf(prod),
+                        totalProductsCount = 1,
+                        filteredTotalCount = 1
+                    ),
+                    session = session,
+                    prefs = AppPreferences(),
+                    repricePreview = emptyList(),
+                    onSearchChange = {},
+                    onSelectCategory = {},
+                    onSelectStatus = {},
+                    onSaveProduct = { _, _ -> },
+                    onSaveMultiProducts = {},
+                    onImportCsv = {},
+                    onDeleteProduct = {},
+                    onAddCategory = {},
+                    onPreviewReprice = { _, _ -> },
+                    onApplyReprice = { _, _ -> },
+                    onRecordStocktake = { _, _, _ -> },
+                    observeMovements = { emptyFlow() }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("بحث بالاسم أو الباركود...").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodes(hasText("HIDE-SKU-999", substring = true)).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodes(hasText("SKU", substring = true)).fetchSemanticsNodes().size)
+
+        // Opening ProductEditorDialog must NOT show "الكود SKU"
+        composeRule.onNodeWithTag("inventory_add_fab").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("product_barcode_input").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodes(hasText("الكود SKU", substring = true)).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `stocktake section hides SKU while keeping barcode search`() {
+        val row = StocktakeDraftRow(
+            productId = "p-1",
+            sku = "HIDE-STOCK-SKU",
+            barcode = "629111000222",
+            productName = "رمل مغسول",
+            categoryId = "cat-1",
+            categoryName = "بناء",
+            baseUnit = "متر",
+            unitsPerWholesale = 1.0,
+            systemQty = 15.0,
+            minAlertQuantity = 2.0,
+            unitCostUsd = 10.0,
+            retailPriceUsd = 15.0,
+            lastSoldAt = null,
+            countedQtyInputText = "15",
+            selectedUnit = "متر",
+            countedBaseQty = 15.0,
+            differenceQty = 0.0,
+            differenceValueUsd = 0.0,
+            isLowStock = false,
+            isOutOfStock = false,
+            isSlowMoving = false
+        )
+        val dummyReport = ComprehensiveFinancialReport(
+            generatedAt = 0L,
+            periodMode = ReportPeriodMode.MONTHLY.name,
+            periodTitle = "شهر",
+            dateRangeLabel = "2026-12",
+            periodStartMillis = 0L,
+            periodEndMillis = 1L,
+            exchangeRateUsed = 13500.0,
+            kpis = emptyList(),
+            salesSummary = com.example.domain.model.SalesReportSummary(
+                invoiceCount = 0,
+                grossSalesUsd = 0.0,
+                netSalesUsd = 0.0,
+                cashSalesUsd = 0.0,
+                creditSalesUsd = 0.0,
+                collectedFromCustomersUsd = 0.0,
+                discountsUsd = 0.0,
+                returnsUsd = 0.0,
+                totalCogsUsd = 0.0,
+                grossProfitUsd = 0.0,
+                topSellingProducts = emptyList(),
+                leastSellingProducts = emptyList(),
+                bestDays = emptyList()
+            ),
+            purchaseSummary = com.example.domain.model.PurchaseReportSummary(
+                invoiceCount = 0,
+                totalPurchasesUsd = 0.0,
+                cashPurchasesUsd = 0.0,
+                creditPurchasesUsd = 0.0,
+                paidToSuppliersUsd = 0.0,
+                remainingToSuppliersUsd = 0.0,
+                supplierReturnsUsd = 0.0,
+                purchasedGoodsCostUsd = 0.0,
+                topSuppliers = emptyList(),
+                topPurchasedProducts = emptyList()
+            ),
+            profitBreakdown = com.example.domain.model.TrueProfitBreakdown(
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+            ),
+            outflowCategories = emptyList(),
+            moneyMovements = emptyList(),
+            cashFlow = com.example.domain.model.CashFlowStatement(
+                openingCashUsd = 0.0,
+                cashSalesReceivedUsd = 0.0,
+                customerDebtCollectionsUsd = 0.0,
+                capitalAdditionsCashUsd = 0.0,
+                totalInflowsUsd = 0.0,
+                cashPurchasesPaidUsd = 0.0,
+                supplierDebtPaymentsUsd = 0.0,
+                customerReturnRefundsUsd = 0.0,
+                operatingExpensesPaidUsd = 0.0,
+                ownerWithdrawalsUsd = 0.0,
+                capitalReductionsUsd = 0.0,
+                totalOutflowsUsd = 0.0,
+                netPeriodCashFlowUsd = 0.0,
+                closingCashUsd = 0.0,
+                lines = emptyList()
+            ),
+            capitalSheet = com.example.domain.model.CapitalBalanceSheet(
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, true
+            ),
+            charts = ComprehensiveChartBundle(
+                emptyList(), emptyList(), emptyList(), emptyList(),
+                emptyList(), emptyList(), emptyList(), emptyList()
+            ),
+            smartInsights = emptyList(),
+            lowStockProductsCount = 0,
+            reorderAlertProductsCount = 0,
+            stagnantProductsCount = 0,
+            totalProductsCount = 1
+        )
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                LazyColumn(modifier = Modifier.testTag("stocktake_test_lazy")) {
+                    warehouseStocktakeItems(
+                        report = dummyReport,
+                        rows = listOf(row),
+                        filteredCount = 1,
+                        hasMoreRows = false,
+                        sessions = emptyList(),
+                        activeFilter = StocktakeFilter.ALL,
+                        query = "",
+                        digitStyle = DigitStyle.ENGLISH,
+                        canViewCostPrice = true,
+                        onFilterChange = {},
+                        onQueryChange = {},
+                        onCountChange = { _, _ -> },
+                        onUnitChange = { _, _ -> },
+                        onResetInputs = {},
+                        onRequestFinishStocktake = {},
+                        onLoadMoreRows = {},
+                        onOpenSessionDetails = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("ابحث بالاسم أو الباركود").assertExists()
+        composeRule.onNodeWithTag("stocktake_test_lazy").performScrollToNode(hasTestTag("stocktake_row_HIDE-STOCK-SKU"))
+        composeRule.onNodeWithTag("stocktake_row_HIDE-STOCK-SKU").assertExists()
+        assertEquals(0, composeRule.onAllNodes(hasText("SKU", substring = true)).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodes(hasText("HIDE-STOCK-SKU", substring = true)).fetchSemanticsNodes().size)
     }
 }

@@ -228,6 +228,7 @@ data class CashFlowStatement(
     val totalInflowsUsd: Double,
     val cashPurchasesPaidUsd: Double,
     val supplierDebtPaymentsUsd: Double,
+    val customerReturnRefundsUsd: Double = 0.0,
     val operatingExpensesPaidUsd: Double,
     val ownerWithdrawalsUsd: Double,
     val capitalReductionsUsd: Double,

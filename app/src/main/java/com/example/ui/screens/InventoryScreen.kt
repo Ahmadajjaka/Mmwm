@@ -182,7 +182,7 @@ fun InventoryScreen(
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("بحث بالاسم أو SKU أو الباركود...") },
+                    placeholder = { Text("بحث بالاسم أو الباركود...") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث") },
                     singleLine = true,
                     modifier = Modifier
@@ -569,7 +569,10 @@ private fun ProductInventoryCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(product.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "$categoryName • كود: ${product.sku}${product.barcode?.let { " • $it" } ?: ""}",
+                        buildString {
+                            append(categoryName)
+                            product.barcode?.takeIf { it.isNotBlank() }?.let { append(" • باركود: $it") }
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -642,7 +645,7 @@ private fun ProductEditorDialog(
 ) {
     val isNew = initial == null
     var name by remember { mutableStateOf(initial?.name ?: "") }
-    var sku by remember { mutableStateOf(initial?.sku ?: "") }
+    val existingSku = remember(initial?.id) { initial?.sku ?: "" }
     var barcode by remember { mutableStateOf(initial?.barcode ?: "") }
     var selectedCatId by remember { mutableStateOf(initial?.categoryId ?: categories.firstOrNull()?.id.orEmpty()) }
     var catExpanded by remember { mutableStateOf(false) }
@@ -698,27 +701,18 @@ private fun ProductEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("product_name_input")
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = sku,
-                        onValueChange = { sku = it },
-                        label = { Text("الكود SKU") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = barcode,
-                        onValueChange = { barcode = it },
-                        label = { Text("الباركود") },
-                        trailingIcon = {
-                            IconButton(onClick = { showScanner = true }) {
-                                Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح")
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                }
+                OutlinedTextField(
+                    value = barcode,
+                    onValueChange = { barcode = it },
+                    label = { Text("الباركود (اختياري)") },
+                    trailingIcon = {
+                        IconButton(onClick = { showScanner = true }) {
+                            Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح")
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_barcode_input")
+                )
 
                 ExposedDropdownMenuBox(
                     expanded = catExpanded,
@@ -870,7 +864,7 @@ private fun ProductEditorDialog(
                     val entity = ProductEntity(
                         id = initial?.id ?: UUID.randomUUID().toString(),
                         name = name.trim(),
-                        sku = sku.trim(),
+                        sku = existingSku.trim().ifBlank { "PRD-${System.currentTimeMillis()}" },
                         barcode = barcode.trim().takeIf { it.isNotBlank() },
                         categoryId = selectedCatId,
                         imageUri = imageUri,
@@ -908,7 +902,6 @@ private fun ProductEditorDialog(
             target = OcrScanTarget.PRODUCT,
             onApplyResult = { parsed, sourceUri ->
                 parsed.suggestedTitle?.takeIf { it.isNotBlank() }?.let { name = it }
-                parsed.suggestedSku?.takeIf { it.isNotBlank() }?.let { sku = it }
                 parsed.suggestedBarcode?.takeIf { it.isNotBlank() }?.let { barcode = it }
                 parsed.suggestedQuantity?.let { qty = it.toString() }
                 parsed.suggestedCurrency?.let { detectedCurr ->

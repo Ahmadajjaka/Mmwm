@@ -57,6 +57,7 @@ import javax.inject.Inject
 
 data class BackofficeUiState(
     val salesInvoices: List<SalesInvoiceEntity> = emptyList(),
+    val salesItems: List<SalesInvoiceItemEntity> = emptyList(),
     val purchaseInvoices: List<PurchaseInvoiceEntity> = emptyList(),
     val returns: List<ReturnEntity> = emptyList(),
     val customers: List<CustomerEntity> = emptyList(),
@@ -125,11 +126,12 @@ class InvoicesAndFinanceViewModel @Inject constructor(
 
     private val invoicesFlow = combine(
         transactionRepository.salesInvoices,
+        transactionRepository.allSalesItems,
         transactionRepository.purchaseInvoices,
         transactionRepository.returns,
         rateAndInventorySummaryFlow
-    ) { sales, pur, rets, rateAndSummary ->
-        arrayOf<Any?>(sales, pur, rets, rateAndSummary.first, rateAndSummary.second)
+    ) { sales, salesItems, pur, rets, rateAndSummary ->
+        arrayOf<Any?>(sales, salesItems, pur, rets, rateAndSummary.first, rateAndSummary.second)
     }
 
     private val partyDebtFlow = combine(
@@ -160,16 +162,17 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         inventoryRepository.categories
     ) { inv, party, admin, cats ->
         val unread = admin.second.second.count { !it.isRead }
-        val invSummary = inv[4] as com.example.data.local.dao.InventorySummaryStatsRow
+        val invSummary = inv[5] as com.example.data.local.dao.InventorySummaryStatsRow
         BackofficeUiState(
             salesInvoices = inv[0] as List<SalesInvoiceEntity>,
-            purchaseInvoices = inv[1] as List<PurchaseInvoiceEntity>,
-            returns = inv[2] as List<ReturnEntity>,
+            salesItems = inv[1] as List<SalesInvoiceItemEntity>,
+            purchaseInvoices = inv[2] as List<PurchaseInvoiceEntity>,
+            returns = inv[3] as List<ReturnEntity>,
             products = emptyList(),
             categories = cats,
             inventoryCostValueUsd = invSummary.totalCostUsd,
             activeProductsCount = invSummary.totalCount,
-            currentExchangeRate = inv[3] as Double,
+            currentExchangeRate = inv[4] as Double,
             customers = party.first.first,
             suppliers = party.first.second,
             debts = party.second.first,

@@ -534,7 +534,6 @@ class ComprehensiveReportExporter @Inject constructor(
                 add(
                     listOf(
                         "مبيع",
-                        p.sku,
                         p.productName,
                         p.categoryName,
                         String.format(Locale.US, "%.2f", p.quantityMoved),
@@ -548,7 +547,6 @@ class ComprehensiveReportExporter @Inject constructor(
                 add(
                     listOf(
                         "شراء",
-                        p.sku,
                         p.productName,
                         p.categoryName,
                         String.format(Locale.US, "%.2f", p.quantityMoved),
@@ -583,7 +581,6 @@ class ComprehensiveReportExporter @Inject constructor(
                 else -> "سليم"
             }
             listOf(
-                s.sku,
                 s.productName,
                 s.categoryName,
                 s.baseUnit,
@@ -619,9 +616,9 @@ class ComprehensiveReportExporter @Inject constructor(
 
         val sheets = listOf(
             WorkbookSheet("الملخص والمؤشرات", listOf("المؤشر", "القيمة USD", "القيمة SYP", "ملاحظات"), sheet1Rows),
-            WorkbookSheet("المبيعات والمشتريات", listOf("النوع", "الرمز", "الصنف", "التصنيف", "الكمية", "الوحدة", "المبلغ USD", "الربح USD"), sheet2Rows),
+            WorkbookSheet("المبيعات والمشتريات", listOf("النوع", "الصنف", "التصنيف", "الكمية", "الوحدة", "المبلغ USD", "الربح USD"), sheet2Rows),
             WorkbookSheet("المصاريف والسحوبات", listOf("التاريخ", "النوع", "الفئة", "المبلغ USD", "المبلغ SYP", "طريقة الدفع", "المسجل", "المرفق", "الملاحظة"), sheet3Rows),
-            WorkbookSheet("الجرد والتقييم", listOf("الرمز", "الصنف", "التصنيف", "الوحدة", "النظام", "الفعلي", "الفرق", "التكلفة USD", "البيع USD", "الحالة"), sheet4Rows),
+            WorkbookSheet("الجرد والتقييم", listOf("الصنف", "التصنيف", "الوحدة", "النظام", "الفعلي", "الفرق", "التكلفة USD", "البيع USD", "الحالة"), sheet4Rows),
             WorkbookSheet("الميزانية والتدفق", listOf("القسم", "البند", "الطبيعة", "المبلغ USD", "المبلغ SYP"), sheet5Rows)
         )
 

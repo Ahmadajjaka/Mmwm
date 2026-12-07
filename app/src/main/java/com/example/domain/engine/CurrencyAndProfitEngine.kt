@@ -378,15 +378,24 @@ object AccountingAnalyticsCalculator {
                 dateKey = dayKey,
                 exchangeRateForDay = dayRate,
                 invoiceCount = dayInvoices.size,
-                soldQuantity = dayInvoices.sumOf { qtyByInvoice[it.id] ?: 0.0 },
-                salesUsd = dayInvoices.sumOf { it.totalUsd },
-                salesSyp = dayInvoices.sumOf { it.totalUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate) },
+                soldQuantity = dayInvoices.sumOf {
+                    ((qtyByInvoice[it.id] ?: 0.0) - (ledger.returnedQtyByInvoice[it.id] ?: 0.0)).coerceAtLeast(0.0)
+                },
+                salesUsd = dayInvoices.sumOf { ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd },
+                salesSyp = dayInvoices.sumOf {
+                    val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
+                    netUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate)
+                },
                 costUsd = dayEvents.sumOf { it.realizedCostUsd },
                 costSyp = dayEvents.sumOf { it.realizedCostSyp },
                 profitUsd = dayEvents.sumOf { it.realizedProfitUsd },
                 profitSyp = dayEvents.sumOf { it.realizedProfitSyp },
                 cashCollectedUsd = dayEvents.sumOf { it.cashCollectedUsd },
-                creditSalesUsd = dayInvoices.sumOf { it.remainingUsd },
+                creditSalesUsd = dayInvoices.sumOf { inv ->
+                    val st = ledger.invoiceStatuses[inv.id]
+                    if (st != null) (st.netInvoiceTotalUsd - st.initialPaidAtSaleUsd).coerceAtLeast(0.0)
+                    else inv.remainingUsd
+                },
                 expectedProfitUsd = dayInvoices.sumOf { ledger.invoiceStatuses[it.id]?.expectedProfitUsd ?: 0.0 }
             )
         }
@@ -410,9 +419,14 @@ object AccountingAnalyticsCalculator {
             periodTitle = periodTitle,
             dateRangeLabel = dateRangeLabel,
             invoiceCount = activeInvoices.size,
-            totalSoldQuantity = activeInvoices.sumOf { qtyByInvoice[it.id] ?: 0.0 },
+            totalSoldQuantity = activeInvoices.sumOf {
+                ((qtyByInvoice[it.id] ?: 0.0) - (ledger.returnedQtyByInvoice[it.id] ?: 0.0)).coerceAtLeast(0.0)
+            },
             totalSalesUsd = totals.netSalesUsd,
-            totalSalesSyp = activeInvoices.sumOf { it.totalUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate) },
+            totalSalesSyp = activeInvoices.sumOf {
+                val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
+                netUsd * effectiveInvoiceRate(it, rateByDate, fallbackRate)
+            },
             totalCostUsd = totals.realizedCogsUsd,
             totalCostSyp = totals.realizedCogsSyp,
             grossProfitUsd = totals.realizedGrossProfitUsd,

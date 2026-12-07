@@ -54,7 +54,9 @@ data class CashProfitLedger(
     val events: List<CashCollectionProfitEvent>,
     val invoiceStatuses: Map<String, InvoiceCashStatus>,
     val totalOpenExpectedProfitUsd: Double,
-    val itemUnitCostByKey: Map<String, Double> = emptyMap()
+    val itemUnitCostByKey: Map<String, Double> = emptyMap(),
+    val returnedQtyByInvoice: Map<String, Double> = emptyMap(),
+    val returnedQtyByInvoiceProduct: Map<String, Double> = emptyMap()
 ) {
     private val eventsByInvoiceId: Map<String, List<CashCollectionProfitEvent>> by lazy(LazyThreadSafetyMode.NONE) {
         val grouped = HashMap<String, MutableList<CashCollectionProfitEvent>>(invoiceStatuses.size.coerceAtLeast(16))
@@ -391,12 +393,24 @@ object CashBasisProfitEngine {
             )
         }
 
+        val returnedQtyByInv = mutableMapOf<String, Double>()
+        val returnedQtyByInvProd = mutableMapOf<String, Double>()
+        saleReturnsByInvoice.forEach { (invId, rets) ->
+            returnedQtyByInv[invId] = rets.sumOf { it.quantity }
+            rets.forEach { r ->
+                val k = "$invId:${r.productId}"
+                returnedQtyByInvProd[k] = (returnedQtyByInvProd[k] ?: 0.0) + r.quantity
+            }
+        }
+
         val totalOpenExpected = statuses.values.sumOf { it.expectedProfitUsd }
         return CashProfitLedger(
             events = events.sortedBy { it.timestamp },
             invoiceStatuses = statuses,
             totalOpenExpectedProfitUsd = totalOpenExpected,
-            itemUnitCostByKey = itemCostByKey.mapValues { it.value.unitCostUsd }
+            itemUnitCostByKey = itemCostByKey.mapValues { it.value.unitCostUsd },
+            returnedQtyByInvoice = returnedQtyByInv,
+            returnedQtyByInvoiceProduct = returnedQtyByInvProd
         )
     }
 
@@ -430,8 +444,14 @@ object CashBasisProfitEngine {
         val accountingCogsUsd = (activePeriodSales.sumOf { it.totalCostUsd } - returnedCogsUsd).coerceAtLeast(0.0)
         val totalAccountingProfitUsd = netSalesUsd - accountingCogsUsd
 
-        val cashSalesUsd = activePeriodSales.sumOf { it.paidUsd }
-        val creditSalesUsd = activePeriodSales.sumOf { it.remainingUsd }
+        val cashSalesUsd = activePeriodSales.sumOf {
+            ledger.invoiceStatuses[it.id]?.initialPaidAtSaleUsd ?: it.paidUsd
+        }
+        val creditSalesUsd = activePeriodSales.sumOf { inv ->
+            val st = ledger.invoiceStatuses[inv.id]
+            if (st != null) (st.netInvoiceTotalUsd - st.initialPaidAtSaleUsd).coerceAtLeast(0.0)
+            else inv.remainingUsd
+        }
 
         val events = ledger.eventsInRange(startMillis, endMillis)
         val cashSaleEvents = events.filter { !it.isDebtCollection }
@@ -536,11 +556,19 @@ object CashBasisProfitEngine {
 
             invList.forEach { inv ->
                 val dayRate = AccountingAnalyticsCalculator.effectiveInvoiceRate(inv, rateByDate, fallbackRate)
-                salesUsd += inv.totalUsd
-                salesSyp += inv.totalUsd * dayRate
-                creditSalesUsd += inv.remainingUsd
-                soldQty += qtyByInvoiceId[inv.id] ?: 0.0
-                expectedProfitUsd += ledger.invoiceStatuses[inv.id]?.expectedProfitUsd ?: 0.0
+                val st = ledger.invoiceStatuses[inv.id]
+                val netInvUsd = st?.netInvoiceTotalUsd ?: inv.totalUsd
+                val netCreditUsd = if (st != null) {
+                    (st.netInvoiceTotalUsd - st.initialPaidAtSaleUsd).coerceAtLeast(0.0)
+                } else {
+                    inv.remainingUsd
+                }
+                val retQty = ledger.returnedQtyByInvoice[inv.id] ?: 0.0
+                salesUsd += netInvUsd
+                salesSyp += netInvUsd * dayRate
+                creditSalesUsd += netCreditUsd
+                soldQty += ((qtyByInvoiceId[inv.id] ?: 0.0) - retQty).coerceAtLeast(0.0)
+                expectedProfitUsd += st?.expectedProfitUsd ?: 0.0
             }
 
             val cashCollectedUsd = evList.sumOf { it.cashCollectedUsd }

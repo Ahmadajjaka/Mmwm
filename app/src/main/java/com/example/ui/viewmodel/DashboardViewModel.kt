@@ -984,7 +984,8 @@ class DashboardViewModel @Inject constructor(
         )
         val todaySales = todayTotals.netSalesUsd
         val todaySalesSyp = todayInvoices.sumOf {
-            it.totalUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+            val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
+            netUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
         }
         val todayProfit = todayTotals.realizedGrossProfitUsd
         val todayProfitSyp = todayTotals.realizedGrossProfitSyp
@@ -1010,7 +1011,8 @@ class DashboardViewModel @Inject constructor(
         )
         val monthSales = monthTotals.netSalesUsd
         val monthSalesSyp = monthInvoices.sumOf {
-            it.totalUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+            val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
+            netUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
         }
         val monthGross = monthTotals.realizedGrossProfitUsd
         val monthGrossSyp = monthTotals.realizedGrossProfitSyp
@@ -1053,7 +1055,7 @@ class DashboardViewModel @Inject constructor(
             DailyChartPoint(
                 dateKey = dk,
                 label = dayFmt.format(Date(c.timeInMillis)),
-                salesUsd = list.sumOf { it.totalUsd },
+                salesUsd = list.sumOf { ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd },
                 profitUsd = evs.sumOf { it.realizedProfitUsd }
             )
         }
@@ -1072,7 +1074,7 @@ class DashboardViewModel @Inject constructor(
             DailyChartPoint(
                 dateKey = wStartKey,
                 label = dayFmt.format(Date(wStartCal.timeInMillis)),
-                salesUsd = weekInvs.sumOf { it.totalUsd },
+                salesUsd = weekInvs.sumOf { ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd },
                 profitUsd = weekEvents.sumOf { it.realizedProfitUsd }
             )
         }
@@ -1080,21 +1082,46 @@ class DashboardViewModel @Inject constructor(
         val prodMap = base.referencedProducts.associateBy { it.id }
         val catMap = base.categories.associateBy { it.id }
 
-        val productRows = validItems.groupBy { it.productId }.map { (pid, lines) ->
+        val remReturnedByInvProd = ledger.returnedQtyByInvoiceProduct.toMutableMap()
+        val netLineMetricsByItemId = LinkedHashMap<String, Triple<Double, Double, Double>>(validItems.size)
+        for (line in validItems) {
+            val k = "${line.invoiceId}:${line.productId}"
+            val availRet = remReturnedByInvProd[k] ?: 0.0
+            val deducted = availRet.coerceIn(0.0, line.quantity)
+            if (deducted > 0.0) {
+                remReturnedByInvProd[k] = (availRet - deducted).coerceAtLeast(0.0)
+            }
+            val netQty = (line.quantity - deducted).coerceAtLeast(0.0)
+            val keepRatio = if (line.quantity > 0.0001) (netQty / line.quantity).coerceIn(0.0, 1.0) else 0.0
+            val netRev = line.lineTotalUsd * keepRatio
+            val netCost = line.unitCostUsd * netQty
+            netLineMetricsByItemId[line.id] = Triple(netQty, netRev, netCost)
+        }
+
+        val productRows = validItems.groupBy { it.productId }.mapNotNull { (pid, lines) ->
             val p = prodMap[pid]
             val catName = p?.let { catMap[it.categoryId]?.name } ?: "عام"
-            val qty = lines.sumOf { it.quantity }
-            val rev = lines.sumOf { it.lineTotalUsd }
-            val realizedCost = lines.sumOf {
-                it.unitCostUsd * it.quantity * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            var qty = 0.0
+            var rev = 0.0
+            var rawCost = 0.0
+            var realizedCost = 0.0
+            var realizedProfit = 0.0
+            var accountingProfit = 0.0
+            for (line in lines) {
+                val (netQty, netRev, netCost) = netLineMetricsByItemId[line.id] ?: continue
+                val ratio = CashBasisProfitEngine.realizedRatioForInvoice(ledger, line.invoiceId)
+                qty += netQty
+                rev += netRev
+                rawCost += netCost
+                realizedCost += netCost * ratio
+                val lineProf = netRev - netCost
+                accountingProfit += lineProf
+                realizedProfit += lineProf * ratio
             }
-            val realizedProfit = lines.sumOf {
-                it.lineProfitUsd * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
-            }
-            val rawCost = lines.sumOf { it.unitCostUsd * it.quantity }
+            if (qty <= 0.0001) return@mapNotNull null
             val pct = when (mode) {
-                ProfitFormulaMode.MARKUP_ON_COST -> if (rawCost > 0) (lines.sumOf { it.lineProfitUsd } / rawCost) * 100.0 else 0.0
-                ProfitFormulaMode.MARGIN_ON_SALE -> if (rev > 0) (lines.sumOf { it.lineProfitUsd } / rev) * 100.0 else 0.0
+                ProfitFormulaMode.MARKUP_ON_COST -> if (rawCost > 0) (accountingProfit / rawCost) * 100.0 else 0.0
+                ProfitFormulaMode.MARGIN_ON_SALE -> if (rev > 0) (accountingProfit / rev) * 100.0 else 0.0
             }
             ProfitAnalyticsRow(
                 key = pid,
@@ -1110,22 +1137,34 @@ class DashboardViewModel @Inject constructor(
 
         val categoryRows = validItems.groupBy { item ->
             prodMap[item.productId]?.categoryId ?: "other"
-        }.map { (cid, lines) ->
+        }.mapNotNull { (cid, lines) ->
             val catName = catMap[cid]?.name ?: "أخرى"
-            val qty = lines.sumOf { it.quantity }
-            val rev = lines.sumOf { it.lineTotalUsd }
-            val realizedCost = lines.sumOf {
-                it.unitCostUsd * it.quantity * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
+            var qty = 0.0
+            var rev = 0.0
+            var rawCost = 0.0
+            var realizedCost = 0.0
+            var realizedProfit = 0.0
+            var accountingProfit = 0.0
+            val activeProdIds = mutableSetOf<String>()
+            for (line in lines) {
+                val (netQty, netRev, netCost) = netLineMetricsByItemId[line.id] ?: continue
+                if (netQty <= 0.0001) continue
+                activeProdIds += line.productId
+                val ratio = CashBasisProfitEngine.realizedRatioForInvoice(ledger, line.invoiceId)
+                qty += netQty
+                rev += netRev
+                rawCost += netCost
+                realizedCost += netCost * ratio
+                val lineProf = netRev - netCost
+                accountingProfit += lineProf
+                realizedProfit += lineProf * ratio
             }
-            val realizedProfit = lines.sumOf {
-                it.lineProfitUsd * CashBasisProfitEngine.realizedRatioForInvoice(ledger, it.invoiceId)
-            }
-            val rawCost = lines.sumOf { it.unitCostUsd * it.quantity }
-            val pct = if (rawCost > 0) (lines.sumOf { it.lineProfitUsd } / rawCost) * 100.0 else 0.0
+            if (qty <= 0.0001) return@mapNotNull null
+            val pct = if (rawCost > 0) (accountingProfit / rawCost) * 100.0 else 0.0
             ProfitAnalyticsRow(
                 key = cid,
                 title = catName,
-                subtitle = "${lines.map { it.productId }.distinct().size} صنف",
+                subtitle = "${activeProdIds.size} صنف",
                 soldQty = qty,
                 revenueUsd = rev,
                 costUsd = realizedCost,

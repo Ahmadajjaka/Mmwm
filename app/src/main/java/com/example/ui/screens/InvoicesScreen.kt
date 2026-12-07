@@ -147,10 +147,10 @@ fun InvoicesScreen(
     val normalizedQuery = remember(searchQuery) { NumberFormatter.normalizeArabicForSearch(searchQuery) }
     val customerById = remember(uiState.customers) { uiState.customers.associateBy { it.id } }
     val supplierById = remember(uiState.suppliers) { uiState.suppliers.associateBy { it.id } }
-    val cashLedger = remember(uiState.salesInvoices, uiState.returns, uiState.payments, uiState.debts) {
+    val cashLedger = remember(uiState.salesInvoices, uiState.salesItems, uiState.returns, uiState.payments, uiState.debts) {
         CashBasisProfitEngine.buildLedger(
             salesInvoices = uiState.salesInvoices,
-            salesItems = emptyList(),
+            salesItems = uiState.salesItems,
             returns = uiState.returns,
             payments = uiState.payments,
             debts = uiState.debts
@@ -467,6 +467,8 @@ fun InvoicesScreen(
                                             Text("فاتورة #${inv.invoiceNumber} • ${inv.customerName}", fontWeight = FontWeight.Bold)
                                             StatusPill(lbl, bg, fg)
                                         }
+                                        val netTotal = st?.netInvoiceTotalUsd ?: inv.totalUsd
+                                        val returnedDelta = (inv.totalUsd - netTotal).coerceAtLeast(0.0)
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween
@@ -476,11 +478,20 @@ fun InvoicesScreen(
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
-                                            Text(
-                                                NumberFormatter.formatDualCurrency(inv.totalUsd, inv.exchangeRateAtCreation, prefs.digitStyle),
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    NumberFormatter.formatDualCurrency(netTotal, inv.exchangeRateAtCreation, prefs.digitStyle),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                if (returnedDelta > 0.005) {
+                                                    Text(
+                                                        "خصم مرتجع: -${NumberFormatter.formatCurrency(returnedDelta, CurrencyCode.USD, prefs.digitStyle)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ext.warning
+                                                    )
+                                                }
+                                            }
                                         }
                                         if (canSeeProfit && !inv.isCancelled) {
                                             val realized = st?.realizedProfitUsd ?: inv.totalProfitUsd
@@ -722,37 +733,78 @@ fun InvoicesScreen(
     }
 
     returnTargetSale?.let { inv ->
-        val firstItem = selectedSaleItems.firstOrNull()
-        if (firstItem != null) {
-            var qtyText by remember { mutableStateOf("1") }
+        if (selectedSaleItems.isNotEmpty()) {
+            var selectedItemId by remember(inv.id, selectedSaleItems) {
+                mutableStateOf(selectedSaleItems.first().id)
+            }
+            val targetItem = selectedSaleItems.firstOrNull { it.id == selectedItemId } ?: selectedSaleItems.first()
+            val alreadyReturned = remember(uiState.returns, inv.id, targetItem.productId) {
+                uiState.returns
+                    .filter { !it.isDeleted && it.returnType == "SALE_RETURN" && it.originalInvoiceId == inv.id && it.productId == targetItem.productId }
+                    .sumOf { it.quantity }
+            }
+            val remainingReturnable = (targetItem.quantity - alreadyReturned).coerceAtLeast(0.0)
+            var qtyText by remember(targetItem.id, remainingReturnable) {
+                mutableStateOf(if (remainingReturnable >= 1.0) "1" else remainingReturnable.toString())
+            }
             var reasonText by remember { mutableStateOf("") }
+            val parsedQty = qtyText.toDoubleOrNull() ?: 0.0
+            val qtyValid = parsedQty > 0.0 && parsedQty <= remainingReturnable + 0.0001
+
             AlertDialog(
                 onDismissRequest = { returnTargetSale = null },
                 title = { Text("مرتجع من فاتورة #${inv.invoiceNumber}") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("الصنف: ${firstItem.productName} (المباع: ${firstItem.quantity})")
+                        if (selectedSaleItems.size > 1) {
+                            Text("اختر الصنف المراد إرجاعه:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(selectedSaleItems, key = { it.id }) { line ->
+                                    FilterChip(
+                                        selected = line.id == targetItem.id,
+                                        onClick = { selectedItemId = line.id },
+                                        label = { Text(line.productName) },
+                                        modifier = Modifier.testTag("return_item_${line.productId}")
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            "الصنف: ${targetItem.productName} • المباع: ${NumberFormatter.formatNumber(targetItem.quantity, 1, prefs.digitStyle)}" +
+                                if (alreadyReturned > 0.0) " • المرتجع سابقاً: ${NumberFormatter.formatNumber(alreadyReturned, 1, prefs.digitStyle)}" else ""
+                        )
+                        Text(
+                            "المتاح للإرجاع: ${NumberFormatter.formatNumber(remainingReturnable, 1, prefs.digitStyle)} ${targetItem.unitName} (تُخصم قيمته وربحه بالكامل)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         OutlinedTextField(
                             value = qtyText,
                             onValueChange = { qtyText = it },
                             label = { Text("الكمية المرتجعة") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            isError = qtyText.isNotBlank() && !qtyValid,
+                            modifier = Modifier.fillMaxWidth().testTag("return_qty_input")
                         )
                         OutlinedTextField(
                             value = reasonText,
                             onValueChange = { reasonText = it },
-                            label = { Text("سبب الإرجاع") }
+                            label = { Text("سبب الإرجاع") },
+                            modifier = Modifier.fillMaxWidth().testTag("return_reason_input")
                         )
                     }
                 },
                 confirmButton = {
-                    Button(onClick = {
-                        val q = qtyText.toDoubleOrNull() ?: 0.0
-                        if (q > 0) {
-                            onProcessReturn(true, inv.id, firstItem.productId, q, reasonText)
-                            returnTargetSale = null
-                        }
-                    }) { Text("تثبيت المرتجع") }
+                    Button(
+                        onClick = {
+                            if (qtyValid) {
+                                onProcessReturn(true, inv.id, targetItem.productId, parsedQty, reasonText)
+                                returnTargetSale = null
+                            }
+                        },
+                        enabled = qtyValid,
+                        modifier = Modifier.testTag("return_confirm_btn")
+                    ) { Text("تثبيت المرتجع") }
                 },
                 dismissButton = { TextButton(onClick = { returnTargetSale = null }) { Text("إلغاء") } }
             )
