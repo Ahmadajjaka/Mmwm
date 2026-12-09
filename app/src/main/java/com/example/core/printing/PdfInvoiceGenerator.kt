@@ -251,9 +251,9 @@ class PdfInvoiceGenerator @Inject constructor(
         canvas.drawCircle(558f, metaY + 10f, 5.5f, navyFillPaint)
         drawRtlText(canvas, "العملة:", labelPaint, 82, 466f, metaY + 2f, Layout.Alignment.ALIGN_NORMAL)
         drawCheckbox(canvas, 444f, metaY + 4f, isSyp, navyColor)
-        drawRtlText(canvas, "SYP", smallPaint, 40, 400f, metaY + 2f, Layout.Alignment.ALIGN_NORMAL)
+        drawRtlText(canvas, prefs.localCurrencySymbol, smallPaint, 40, 400f, metaY + 2f, Layout.Alignment.ALIGN_NORMAL)
         drawCheckbox(canvas, 374f, metaY + 4f, !isSyp, navyColor)
-        drawRtlText(canvas, "USD", smallPaint, 40, 330f, metaY + 2f, Layout.Alignment.ALIGN_NORMAL)
+        drawRtlText(canvas, prefs.usdCurrencySymbol, smallPaint, 40, 330f, metaY + 2f, Layout.Alignment.ALIGN_NORMAL)
 
         // Left Column: Buyer Info Card (x = 28..296, y = 176..290)
         val buyerBox = RectF(28f, y, 296f, y + 114f)
@@ -371,9 +371,9 @@ class PdfInvoiceGenerator @Inject constructor(
                 item.productName,
                 item.unitName,
                 NumberFormatter.formatNumber(item.quantity, 2, prefs.digitStyle),
-                NumberFormatter.formatInvoiceCurrency(unitDisp, dispCurr, prefs.digitStyle),
-                NumberFormatter.formatInvoiceCurrency(discDisp, dispCurr, prefs.digitStyle),
-                NumberFormatter.formatInvoiceCurrency(lineDisp, dispCurr, prefs.digitStyle)
+                NumberFormatter.formatInvoiceCurrency(unitDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol),
+                NumberFormatter.formatInvoiceCurrency(discDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol),
+                NumberFormatter.formatInvoiceCurrency(lineDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)
             )
             cells.forEachIndexed { cIdx, txt ->
                 val rightX = colBounds[cIdx]
@@ -422,10 +422,10 @@ class PdfInvoiceGenerator @Inject constructor(
         val remDisp = CurrencyConverter.fromUsd(invoice.remainingUsd, dispCurr, invoice.exchangeRateAtCreation)
 
         val totalsRows = listOf(
-            Triple("إجمالي قيمة المواد:", NumberFormatter.formatInvoiceCurrency(subtotalDisp, dispCurr, prefs.digitStyle), false),
-            Triple("المجموع النهائي:", NumberFormatter.formatInvoiceCurrency(totalDisp, dispCurr, prefs.digitStyle), true),
-            Triple("المبلغ المدفوع:", NumberFormatter.formatInvoiceCurrency(paidDisp, dispCurr, prefs.digitStyle), false),
-            Triple("المبلغ المتبقي:", NumberFormatter.formatInvoiceCurrency(remDisp, dispCurr, prefs.digitStyle), false)
+            Triple("إجمالي قيمة المواد:", NumberFormatter.formatInvoiceCurrency(subtotalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false),
+            Triple("المجموع النهائي:", NumberFormatter.formatInvoiceCurrency(totalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), true),
+            Triple("المبلغ المدفوع:", NumberFormatter.formatInvoiceCurrency(paidDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false),
+            Triple("المبلغ المتبقي:", NumberFormatter.formatInvoiceCurrency(remDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false)
         )
 
         val totLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -462,7 +462,8 @@ class PdfInvoiceGenerator @Inject constructor(
         }
         canvas.drawPath(wordsHdr, navyFillPaint)
         drawRtlText(canvas, "المبلغ المستحق كتابة:", whiteHeaderPaint, 250, 38f, y + 11f, Layout.Alignment.ALIGN_CENTER)
-        val tafqeet = ArabicNumberToWords.formatAmountInWords(totalDisp, dispCurr)
+        val activeCurrSymbol = if (dispCurr == CurrencyCode.USD) prefs.usdCurrencySymbol else prefs.localCurrencySymbol
+        val tafqeet = ArabicNumberToWords.formatAmountInWords(totalDisp, dispCurr, customSymbol = activeCurrSymbol)
         drawRtlText(canvas, tafqeet, valuePaint, 252, 36f, y + 44f, Layout.Alignment.ALIGN_CENTER)
 
         // Anchor Official Circular Blue Store Stamp + Notes + Footer cleanly to the bottom of the page (No Signatures)
@@ -592,7 +593,7 @@ class PdfInvoiceGenerator @Inject constructor(
         y = drawRtlText(
             canvas,
             "المورّد: ${invoice.supplierName}  |  التاريخ: ${NumberFormatter.formatDateTime(invoice.createdAt, prefs.digitStyle)}\n" +
-                "سعر الصرف: ${NumberFormatter.formatNumber(invoice.exchangeRateAtCreation, 0, prefs.digitStyle)} ل.س",
+                "سعر الصرف: ${NumberFormatter.formatNumber(invoice.exchangeRateAtCreation, 0, prefs.digitStyle)} ${prefs.localCurrencySymbol}",
             bodyPaint,
             pageWidth - 72,
             36f,
@@ -604,7 +605,7 @@ class PdfInvoiceGenerator @Inject constructor(
             y = drawRtlText(
                 canvas,
                 "• ${item.productName}: ${NumberFormatter.formatNumber(item.quantity, 2, prefs.digitStyle)} ${item.unitName} × " +
-                    NumberFormatter.formatCurrency(item.unitCostUsd, CurrencyCode.USD, prefs.digitStyle),
+                    NumberFormatter.formatCurrency(item.unitCostUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol),
                 bodyPaint,
                 pageWidth - 72,
                 36f,
@@ -615,8 +616,8 @@ class PdfInvoiceGenerator @Inject constructor(
         y += 12f
         drawRtlText(
             canvas,
-            "الإجمالي: ${NumberFormatter.formatDualCurrency(invoice.totalUsd, invoice.exchangeRateAtCreation, prefs.digitStyle)}\n" +
-                "المدفوع: ${NumberFormatter.formatCurrency(invoice.paidUsd, CurrencyCode.USD, prefs.digitStyle)}  |  المتبقي: ${NumberFormatter.formatCurrency(invoice.remainingUsd, CurrencyCode.USD, prefs.digitStyle)}",
+            "الإجمالي: ${NumberFormatter.formatDualCurrency(invoice.totalUsd, invoice.exchangeRateAtCreation, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}\n" +
+                "المدفوع: ${NumberFormatter.formatCurrency(invoice.paidUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}  |  المتبقي: ${NumberFormatter.formatCurrency(invoice.remainingUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}",
             bodyPaint,
             pageWidth - 72,
             36f,
@@ -655,7 +656,7 @@ class PdfInvoiceGenerator @Inject constructor(
         y = drawRtlText(canvas, "${prefs.storeName}\n$roleLabel: $partyName", titlePaint, pageWidth - 72, 36f, y, Layout.Alignment.ALIGN_CENTER)
         y = drawRtlText(
             canvas,
-            "الرصيد الحالي: ${NumberFormatter.formatDualCurrency(balanceUsd, rate, prefs.digitStyle)}",
+            "الرصيد الحالي: ${NumberFormatter.formatDualCurrency(balanceUsd, rate, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}",
             bodyPaint,
             pageWidth - 72,
             36f,
@@ -665,8 +666,8 @@ class PdfInvoiceGenerator @Inject constructor(
         y += 10f
         debts.forEach { d ->
             val line = "${NumberFormatter.formatDateTime(d.createdAt, prefs.digitStyle)} — المتبقي: " +
-                "${NumberFormatter.formatCurrency(d.remainingAmountUsd, CurrencyCode.USD, prefs.digitStyle)} " +
-                "(الأصل: ${NumberFormatter.formatCurrency(d.originalAmountUsd, CurrencyCode.USD, prefs.digitStyle)})"
+                "${NumberFormatter.formatCurrency(d.remainingAmountUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)} " +
+                "(الأصل: ${NumberFormatter.formatCurrency(d.originalAmountUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)})"
             y = drawRtlText(canvas, line, bodyPaint, pageWidth - 72, 36f, y + 6f, Layout.Alignment.ALIGN_NORMAL)
         }
         doc.finishPage(page)
@@ -707,12 +708,99 @@ class PdfInvoiceGenerator @Inject constructor(
                 y = 36f
             }
             val text = "${row.title} (${row.subtitle}) | مبيع: ${NumberFormatter.formatNumber(row.soldQty, 1, prefs.digitStyle)} | " +
-                "مبيعات: ${NumberFormatter.formatCurrency(row.revenueUsd, CurrencyCode.USD, prefs.digitStyle)} | " +
-                "ربح: ${NumberFormatter.formatCurrency(row.profitUsd, CurrencyCode.USD, prefs.digitStyle)} (${NumberFormatter.formatPercent(row.marginPercent, prefs.digitStyle)})"
+                "مبيعات: ${NumberFormatter.formatCurrency(row.revenueUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)} | " +
+                "ربح: ${NumberFormatter.formatCurrency(row.profitUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)} (${NumberFormatter.formatPercent(row.marginPercent, prefs.digitStyle)})"
             y = drawRtlText(canvas, text, bodyPaint, pageWidth - 72, 36f, y + 6f, Layout.Alignment.ALIGN_NORMAL)
         }
         doc.finishPage(page)
         val outFile = File(exportsDir(), "profit_report_${System.currentTimeMillis()}.pdf")
+        FileOutputStream(outFile).use { doc.writeTo(it) }
+        doc.close()
+        return outFile
+    }
+
+    fun generateQrLabelsPdf(
+        items: List<QrLabelPrintItem>,
+        prefs: AppPreferences
+    ): File {
+        val expanded = items
+            .filter { it.internalCode.isNotBlank() }
+            .flatMap { item -> List(item.copies.coerceIn(1, 100)) { item } }
+        val doc = PdfDocument()
+        val pageWidth = 595
+        val pageHeight = 842
+        val marginX = 22f
+        val marginY = 24f
+        val cols = 3
+        val rows = 7
+        val gapX = 10f
+        val gapY = 8f
+        val cellW = (pageWidth - marginX * 2 - gapX * (cols - 1)) / cols
+        val cellH = (pageHeight - marginY * 2 - gapY * (rows - 1)) / rows
+        val perPage = cols * rows
+
+        val storeHeader = prefs.storeName.ifBlank { "متجر خردوات المامو" }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = "#94A3B8".toColorInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 0.9f
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(5f, 3f), 0f)
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = 7.8f
+            color = "#475569".toColorInt()
+        }
+        val namePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = 9.5f
+            color = "#0F172A".toColorInt()
+            isFakeBoldText = true
+        }
+        val codePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 9.5f
+            color = "#1A334D".toColorInt()
+            isFakeBoldText = true
+        }
+
+        val qrCache = mutableMapOf<String, android.graphics.Bitmap>()
+        val chunks = if (expanded.isEmpty()) listOf(emptyList()) else expanded.chunked(perPage)
+        chunks.forEachIndexed { pageIndex, chunk ->
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageIndex + 1).create())
+            val canvas = page.canvas
+            canvas.drawColor("#F8FAFC".toColorInt())
+            chunk.forEachIndexed { idx, labelItem ->
+                val r = idx / cols
+                val c = idx % cols
+                val left = marginX + c * (cellW + gapX)
+                val top = marginY + r * (cellH + gapY)
+                val rect = RectF(left, top, left + cellW, top + cellH)
+                canvas.drawRoundRect(rect, 6f, 6f, bgPaint)
+                canvas.drawRoundRect(rect, 6f, 6f, borderPaint)
+
+                drawRtlText(canvas, storeHeader, headerPaint, (cellW - 10f).toInt(), left + 5f, top + 4f, Layout.Alignment.ALIGN_CENTER)
+
+                val qrSize = 54f
+                val qrBmp = qrCache.getOrPut(labelItem.internalCode) {
+                    QrCodeGenerator.generateQrBitmap(labelItem.internalCode, 180)
+                }
+                val qrLeft = left + (cellW - qrSize) / 2f
+                val qrTop = top + 16f
+                canvas.drawBitmap(qrBmp, null, RectF(qrLeft, qrTop, qrLeft + qrSize, qrTop + qrSize), null)
+
+                val safeName = labelItem.productName.take(36)
+                drawRtlText(canvas, safeName, namePaint, (cellW - 10f).toInt(), left + 5f, qrTop + qrSize + 2f, Layout.Alignment.ALIGN_CENTER)
+                drawRtlText(canvas, labelItem.internalCode, codePaint, (cellW - 10f).toInt(), left + 5f, top + cellH - 16f, Layout.Alignment.ALIGN_CENTER)
+            }
+            doc.finishPage(page)
+        }
+
+        val outFile = File(exportsDir(), "qr_labels_${System.currentTimeMillis()}.pdf")
         FileOutputStream(outFile).use { doc.writeTo(it) }
         doc.close()
         return outFile

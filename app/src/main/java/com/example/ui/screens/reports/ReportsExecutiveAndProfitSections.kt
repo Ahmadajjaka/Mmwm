@@ -318,6 +318,14 @@ fun SalesReportSection(
             }
         }
 
+        if (report.categoryProfits.isNotEmpty()) {
+            CategoryProfitsCard(
+                categories = report.categoryProfits,
+                digitStyle = digitStyle,
+                canViewProfits = canViewProfits
+            )
+        }
+
         if (ss.bestDays.isNotEmpty()) {
             ReportSummaryCard(title = "أفضل أيام البيع") {
                 ss.bestDays.forEach { day ->
@@ -532,6 +540,32 @@ fun TrueProfitAccountingSection(
                 fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+
+        if (report.categoryProfits.isNotEmpty()) {
+            CategoryProfitsCard(
+                categories = report.categoryProfits,
+                digitStyle = digitStyle,
+                canViewProfits = canViewProfits
+            )
+        }
+
+        report.momComparison?.let { mom ->
+            PeriodComparisonCard(
+                title = "مقارنة بالفترة / الشهر السابق (MoM)",
+                comparison = mom,
+                digitStyle = digitStyle,
+                canViewProfits = canViewProfits
+            )
+        }
+
+        report.yoyComparison?.let { yoy ->
+            PeriodComparisonCard(
+                title = "مقارنة مع نفس الفترة العام الماضي (YoY)",
+                comparison = yoy,
+                digitStyle = digitStyle,
+                canViewProfits = canViewProfits
             )
         }
     }

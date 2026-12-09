@@ -142,7 +142,8 @@ fun BackupAndRestoreScreen(
     onSelectDriveAccount: (String) -> Unit = {},
     onUnlinkDriveAccount: () -> Unit = {},
     onSaveCloudPassphrase: (String) -> Unit = {},
-    onDeleteLocalStorePreservingAuth: () -> Unit = {}
+    onDeleteLocalStorePreservingAuth: () -> Unit = {},
+    onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -159,6 +160,7 @@ fun BackupAndRestoreScreen(
     var pendingDeleteLocalEntry by remember { mutableStateOf<LocalBackupEntry?>(null) }
     var pendingDriveRestoreItem by remember { mutableStateOf<CloudBackupItem?>(null) }
     var pendingDriveDeleteItem by remember { mutableStateOf<CloudBackupItem?>(null) }
+    var pendingAdminPinAction by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
 
     // Double Confirmation State for Store-Only Wipe (Keep Auth), Full Local DB Wipe & Firebase Wipe
     var storeKeepAuthWipeStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
@@ -1108,7 +1110,16 @@ fun BackupAndRestoreScreen(
                     onClick = {
                         val chosenPass = restorePassphrase.trim()
                         pendingDriveRestoreItem = null
-                        onDriveAction(PendingDriveAction.Restore(item, chosenPass), true)
+                        if (onVerifyAdminPin != null) {
+                            pendingAdminPinAction = Triple(
+                                "استعادة من Google Drive",
+                                "استعادة النسخة السحابية (${item.name}) واستبدال البيانات يتطلب رمز PIN المدير."
+                            ) {
+                                onDriveAction(PendingDriveAction.Restore(item, chosenPass), true)
+                            }
+                        } else {
+                            onDriveAction(PendingDriveAction.Restore(item, chosenPass), true)
+                        }
                     },
                     enabled = restorePassphrase.trim().isNotEmpty(),
                     modifier = Modifier.testTag("drive_restore_confirm_btn")
@@ -1175,7 +1186,16 @@ fun BackupAndRestoreScreen(
                 Button(
                     onClick = {
                         storeKeepAuthWipeStep = 0
-                        onDeleteLocalStorePreservingAuth()
+                        if (onVerifyAdminPin != null) {
+                            pendingAdminPinAction = Triple(
+                                "تفريغ بيانات المتجر",
+                                "حذف بيانات المتجر المحلية (مع إبقاء الحسابات) يتطلب رمز PIN المدير."
+                            ) {
+                                onDeleteLocalStorePreservingAuth()
+                            }
+                        } else {
+                            onDeleteLocalStorePreservingAuth()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ext.loss),
                     modifier = Modifier.testTag("wipe_keep_auth_step2_confirm")
@@ -1221,7 +1241,16 @@ fun BackupAndRestoreScreen(
                 Button(
                     onClick = {
                         localWipeStep = 0
-                        onDeleteLocalStoreDatabase()
+                        if (onVerifyAdminPin != null) {
+                            pendingAdminPinAction = Triple(
+                                "حذف قاعدة البيانات بالكامل",
+                                "حذف جميع قواعد البيانات المحلية والحسابات يتطلب رمز PIN المدير."
+                            ) {
+                                onDeleteLocalStoreDatabase()
+                            }
+                        } else {
+                            onDeleteLocalStoreDatabase()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ext.loss),
                     modifier = Modifier.testTag("wipe_local_db_step2_confirm")
@@ -1305,7 +1334,18 @@ fun BackupAndRestoreScreen(
                         Text(JsonRestoreMode.SMART_MERGE.labelAr)
                     }
                     OutlinedButton(
-                        onClick = { onConfirmJsonImport(JsonRestoreMode.FULL_REPLACE) },
+                        onClick = {
+                            if (onVerifyAdminPin != null) {
+                                pendingAdminPinAction = Triple(
+                                    "استبدال كامل من JSON",
+                                    "استبدال قاعدة البيانات بالكامل بملف JSON يتطلب رمز PIN المدير."
+                                ) {
+                                    onConfirmJsonImport(JsonRestoreMode.FULL_REPLACE)
+                                }
+                            } else {
+                                onConfirmJsonImport(JsonRestoreMode.FULL_REPLACE)
+                            }
+                        },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.loss),
                         modifier = Modifier.fillMaxWidth().testTag("json_confirm_full_replace_btn")
                     ) {
@@ -1317,6 +1357,21 @@ fun BackupAndRestoreScreen(
                 }
             }
         )
+    }
+
+    pendingAdminPinAction?.let { (title, desc, action) ->
+        if (onVerifyAdminPin != null) {
+            com.example.ui.components.AdminPinVerificationDialog(
+                title = title,
+                actionDescription = desc,
+                onVerifyPin = { pin -> onVerifyAdminPin(pin, title) },
+                onVerified = {
+                    pendingAdminPinAction = null
+                    action()
+                },
+                onDismiss = { pendingAdminPinAction = null }
+            )
+        }
     }
 }
 

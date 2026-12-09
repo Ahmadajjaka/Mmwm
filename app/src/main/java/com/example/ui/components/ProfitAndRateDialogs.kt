@@ -454,13 +454,13 @@ fun PeriodProfitReportDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = NumberFormatter.formatCurrency(summary.netProfitUsd, CurrencyCode.USD, digits),
+                            text = NumberFormatter.formatCurrency(summary.netProfitUsd, CurrencyCode.USD, digits, prefs.usdCurrencySymbol, prefs.localCurrencySymbol),
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Black,
                             color = if (summary.netProfitUsd >= 0) ext.profit else ext.loss
                         )
                         Text(
-                            text = NumberFormatter.formatCurrency(summary.netProfitSyp, CurrencyCode.SYP, digits),
+                            text = NumberFormatter.formatCurrency(summary.netProfitSyp, CurrencyCode.SYP, digits, prefs.usdCurrencySymbol, prefs.localCurrencySymbol),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (summary.netProfitUsd >= 0) ext.profit else ext.loss

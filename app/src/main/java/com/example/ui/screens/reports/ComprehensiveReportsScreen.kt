@@ -153,7 +153,8 @@ fun ComprehensiveReportsScreen(
         "رأس المال والميزانية",
         "الرسوم البيانية (8)",
         "المستشار الذكي",
-        "الأرشيف الشهري"
+        "الأرشيف الشهري",
+        "أداء الموظفين"
     )
 
     Scaffold(
@@ -281,6 +282,26 @@ fun ComprehensiveReportsScreen(
                                     modifier = Modifier.testTag("next_month_btn")
                                 ) {
                                     Icon(Icons.Filled.ChevronLeft, contentDescription = "الشهر التالي")
+                                }
+                            }
+                        } else if (state.periodMode == ReportPeriodMode.YEARLY) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { viewModel.shiftYear(-1) },
+                                    modifier = Modifier.testTag("prev_year_btn")
+                                ) {
+                                    Icon(Icons.Filled.ChevronRight, contentDescription = "السنة السابقة")
+                                }
+                                Text(
+                                    text = NumberFormatter.formatNumber(state.selectedYear.toDouble(), 0, state.preferences.digitStyle),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp
+                                )
+                                IconButton(
+                                    onClick = { viewModel.shiftYear(1) },
+                                    modifier = Modifier.testTag("next_year_btn")
+                                ) {
+                                    Icon(Icons.Filled.ChevronLeft, contentDescription = "السنة التالية")
                                 }
                             }
                         } else {
@@ -431,6 +452,11 @@ fun ComprehensiveReportsScreen(
                                     onSaveArchive = { viewModel.saveCurrentReportToArchive() },
                                     onOpenArchive = { viewModel.openArchivedReport(it) },
                                     onDeleteArchive = { viewModel.deleteArchive(it) }
+                                )
+                                11 -> EmployeePerformanceReportSection(
+                                    report = report,
+                                    digitStyle = state.preferences.digitStyle,
+                                    canViewProfits = state.canViewProfits || state.isAdmin
                                 )
                             }
                         }

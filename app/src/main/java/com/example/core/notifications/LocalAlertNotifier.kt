@@ -48,12 +48,14 @@ class LocalAlertNotifier private constructor(
         const val CHANNEL_LOW_STOCK = "mamo_low_stock_channel"
         const val CHANNEL_DEBT_REMINDERS = "mamo_debt_reminders_channel"
         const val CHANNEL_SYSTEM_ALERTS = "mamo_alerts_channel"
+        const val CHANNEL_SECURITY_ALERTS = "mamo_security_alerts_channel"
 
         const val NOTIF_ID_EXCHANGE_RATE = 1001
         const val NOTIF_ID_PERIODIC_LOW_STOCK = 1002
         const val NOTIF_ID_DEBT_REMINDERS = 1003
 
         private const val IMMEDIATE_LOW_STOCK_BASE_ID = 2200
+        private const val UNUSUAL_SECURITY_ALERT_BASE_ID = 3400
 
         fun noop(): LocalAlertNotifier =
             LocalAlertNotifier(null, null, true)
@@ -103,9 +105,19 @@ class LocalAlertNotifier private constructor(
                     "تنبيهات سعر الصرف والنسخ الاحتياطي"
             }
 
+            val securityChannel = NotificationChannel(
+                CHANNEL_SECURITY_ALERTS,
+                "الرقابة الإدارية والتنبيهات الأمنية",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description =
+                    "تنبيهات فورية للعمليات الحساسة أو المحاولات غير الاعتيادية"
+            }
+
             nm.createNotificationChannel(lowStockChannel)
             nm.createNotificationChannel(debtChannel)
             nm.createNotificationChannel(systemChannel)
+            nm.createNotificationChannel(securityChannel)
         }
     }
 
@@ -335,6 +347,26 @@ class LocalAlertNotifier private constructor(
             title = "تنبيه سعر الصرف اليومي",
             message = "لم يتم تحديد سعر صرف الدولار اليوم ($todayKey). يرجى تحديثه من الشاشة الرئيسية.",
             priority = NotificationCompat.PRIORITY_DEFAULT
+        )
+    }
+
+    fun notifyUnusualActivity(
+        title: String,
+        message: String,
+        isCritical: Boolean = true
+    ) {
+        if (isNoop) return
+        val ctx = context ?: return
+        if (!hasPostNotificationPermission(ctx)) return
+        ensureChannels(ctx)
+        val notifId = UNUSUAL_SECURITY_ALERT_BASE_ID + abs((title + message).hashCode() % 900)
+        post(
+            ctx = ctx,
+            channelId = CHANNEL_SECURITY_ALERTS,
+            notifId = notifId,
+            title = title,
+            message = message,
+            priority = if (isCritical) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT
         )
     }
 

@@ -16,6 +16,7 @@ import com.example.data.backup.JsonDatabasePortabilityManager
 import com.example.data.backup.JsonPortableDatabaseBundle
 import com.example.data.backup.JsonRestoreMode
 import com.example.data.local.dao.InventorySummaryStatsRow
+import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
 import com.example.data.local.entity.CategoryEntity
@@ -34,6 +35,7 @@ import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.local.entity.SalesInvoiceItemEntity
 import com.example.data.local.entity.StocktakeItemEntity
 import com.example.data.local.entity.StocktakeSessionEntity
+import com.example.data.local.entity.UserEntity
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.ActiveSession
@@ -149,7 +151,9 @@ private data class BaseDatasetBundle(
     val cashClosings: List<CashClosingEntity>,
     val otherAssets: List<OtherAssetEntity>,
     val rateHistory: List<ExchangeRateEntity>,
-    val currentRate: Double
+    val currentRate: Double,
+    val users: List<UserEntity> = emptyList(),
+    val auditLogs: List<AuditLogEntity> = emptyList()
 )
 
 private data class StocktakeQuerySpec(
@@ -290,11 +294,19 @@ class ComprehensiveReportsViewModel @Inject constructor(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val inventoryStatsAndValFlow = inventoryRepository.latestRate.flatMapLatest { rate ->
+    private val inventoryStatsAndValFlow = combine(
+        inventoryRepository.latestRate,
+        preferencesRepository.preferences
+            .map { it.applyGlobalLowStockThreshold to it.lowStockThreshold }
+            .distinctUntilChanged()
+    ) { rate, thresholdPair ->
+        rate to thresholdPair
+    }.flatMapLatest { (rate, thresholdPair) ->
         val rateVal = rate?.usdToSypRate ?: 13500.0
+        val (useGlobal, globalThreshold) = thresholdPair
         val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
         combine(
-            inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysAgo),
+            inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysAgo, useGlobal, globalThreshold),
             inventoryRepository.observeInventoryValueByCategory(rateVal)
         ) { summary, catVals ->
             Triple(summary, catVals.associate { it.categoryId to it.totalCostUsd }, rateVal)
@@ -337,9 +349,14 @@ class ComprehensiveReportsViewModel @Inject constructor(
         transactionRepository.debts,
         transactionRepository.expenses,
         transactionRepository.withdrawals,
-        combine(transactionRepository.capitalEntries, transactionRepository.cashClosings) { cap, close -> cap to close }
-    ) { payments, debts, expenses, withdrawals, capClose ->
-        arrayOf(payments, debts, expenses, withdrawals, capClose.first, capClose.second)
+        combine(
+            transactionRepository.capitalEntries,
+            transactionRepository.cashClosings,
+            transactionRepository.auditLogs,
+            authRepository.allUsers
+        ) { cap, close, audits, users -> arrayOf(cap, close, audits, users) }
+    ) { payments, debts, expenses, withdrawals, extra ->
+        arrayOf(payments, debts, expenses, withdrawals, extra[0], extra[1], extra[2], extra[3])
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -363,7 +380,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
             expenses = p2[2] as List<ExpenseEntity>,
             withdrawals = p2[3] as List<OwnerWithdrawalEntity>,
             capitalEntries = p2[4] as List<CapitalEntity>,
-            cashClosings = p2[5] as List<CashClosingEntity>
+            cashClosings = p2[5] as List<CashClosingEntity>,
+            auditLogs = p2[6] as List<AuditLogEntity>,
+            users = p2[7] as List<UserEntity>
         )
     }
 
@@ -391,7 +410,13 @@ class ComprehensiveReportsViewModel @Inject constructor(
             rateHistory = data.rateHistory,
             currentExchangeRate = data.currentRate,
             inventorySummaryOverride = data.inventorySummary,
-            categoryValuationOverride = data.categoryValuations
+            categoryValuationOverride = data.categoryValuations,
+            useGlobalLowStockThreshold = prefs.applyGlobalLowStockThreshold,
+            globalLowStockThreshold = prefs.lowStockThreshold,
+            usdCurrencySymbol = prefs.usdCurrencySymbol,
+            localCurrencySymbol = prefs.localCurrencySymbol,
+            users = data.users,
+            auditLogs = data.auditLogs
         )
         val window = ComprehensiveFinancialEngine.resolvePeriodWindow(
             mode = period.mode,
@@ -437,10 +462,13 @@ class ComprehensiveReportsViewModel @Inject constructor(
         debouncedStocktakeQueryFlow,
         stocktakeFilterFlow,
         _stocktakeLimit,
-        stocktakeInputs
-    ) { q, filter, limit, inputs ->
-        StocktakeQuerySpec(q, filter, limit, inputs.keys.toList())
-    }.flatMapLatest { spec ->
+        stocktakeInputs,
+        preferencesRepository.preferences
+            .map { it.applyGlobalLowStockThreshold to it.lowStockThreshold }
+            .distinctUntilChanged()
+    ) { q, filter, limit, inputs, thresh ->
+        Triple(StocktakeQuerySpec(q, filter, limit, inputs.keys.toList()), thresh.first, thresh.second)
+    }.flatMapLatest { (spec, useGlobal, globalThreshold) ->
         val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
         if (spec.filter == StocktakeFilter.VARIANCES) {
             flow {
@@ -449,6 +477,7 @@ class ComprehensiveReportsViewModel @Inject constructor(
                 val matched = edited.filter { p ->
                     !p.isDeleted && (qLower.isBlank() ||
                         p.name.lowercase().contains(qLower) ||
+                        p.internalCode.lowercase().contains(qLower) ||
                         p.sku.lowercase().contains(qLower) ||
                         p.barcode.orEmpty().lowercase().contains(qLower))
                 }
@@ -468,14 +497,18 @@ class ComprehensiveReportsViewModel @Inject constructor(
                     onlyInStock = false,
                     stockFilter = sqlFilter,
                     stagnantCutoff = thirtyDaysAgo,
-                    limit = spec.limit
+                    limit = spec.limit,
+                    useGlobalThreshold = useGlobal,
+                    globalThreshold = globalThreshold
                 ),
                 inventoryRepository.observeFilteredProductsCount(
                     query = spec.query,
                     categoryId = null,
                     onlyInStock = false,
                     stockFilter = sqlFilter,
-                    stagnantCutoff = thirtyDaysAgo
+                    stagnantCutoff = thirtyDaysAgo,
+                    useGlobalThreshold = useGlobal,
+                    globalThreshold = globalThreshold
                 )
             ) { list, count -> Triple(list, count, spec.limit) }
         }
@@ -485,9 +518,12 @@ class ComprehensiveReportsViewModel @Inject constructor(
         stocktakeInputs,
         stocktakeUnitOverrides,
         stocktakeFilterFlow,
-        stocktakeQueryFlow
-    ) { inputs, units, filter, query ->
-        arrayOf(inputs, units, filter, query)
+        stocktakeQueryFlow,
+        preferencesRepository.preferences
+            .map { it.applyGlobalLowStockThreshold to it.lowStockThreshold }
+            .distinctUntilChanged()
+    ) { inputs, units, filter, query, thresh ->
+        arrayOf(inputs, units, filter, query, thresh.first, thresh.second)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -502,6 +538,8 @@ class ComprehensiveReportsViewModel @Inject constructor(
         val unitOverrides = ctrl[1] as Map<String, String>
         val stFilter = ctrl[2] as StocktakeFilter
         val stQuery = ctrl[3] as String
+        val useGlobal = ctrl[4] as Boolean
+        val globalThreshold = ctrl[5] as Double
 
         val categoryMap = cats.associateBy { it.id }
         val currentRate = latestRate?.usdToSypRate ?: 13500.0
@@ -514,7 +552,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
                 currentRate = currentRate,
                 inputCounts = inputCounts,
                 unitOverrides = unitOverrides,
-                thirtyDaysAgo = thirtyDaysAgo
+                thirtyDaysAgo = thirtyDaysAgo,
+                useGlobalThreshold = useGlobal,
+                globalThreshold = globalThreshold
             )
         }
         val finalRows = if (stFilter == StocktakeFilter.VARIANCES) {
@@ -607,6 +647,15 @@ class ComprehensiveReportsViewModel @Inject constructor(
                 mode = ReportPeriodMode.MONTHLY,
                 year = cal.get(Calendar.YEAR),
                 monthZeroBased = cal.get(Calendar.MONTH)
+            )
+        }
+    }
+
+    fun shiftYear(delta: Int) {
+        periodSelection.update { cur ->
+            cur.copy(
+                mode = ReportPeriodMode.YEARLY,
+                year = (cur.year + delta).coerceIn(2000, 2100)
             )
         }
     }
@@ -719,7 +768,11 @@ class ComprehensiveReportsViewModel @Inject constructor(
     }
 
     fun setStocktakeQuery(query: String) {
-        stocktakeQueryFlow.value = query
+        stocktakeQueryFlow.value = if (query.trim().startsWith(com.example.core.printing.QrCodeGenerator.PAYLOAD_PREFIX, ignoreCase = true)) {
+            com.example.core.printing.QrCodeGenerator.extractLookupCode(query)
+        } else {
+            query
+        }
         _stocktakeLimit.value = STOCKTAKE_PAGE_SIZE
     }
 
@@ -950,7 +1003,8 @@ class ComprehensiveReportsViewModel @Inject constructor(
                     report = report,
                     stocktakeRows = exportRows,
                     showProfits = state.canViewProfits,
-                    showCosts = state.canViewCostPrice
+                    showCosts = state.canViewCostPrice,
+                    prefs = state.preferences
                 )
             }
             isBusyFlow.value = false
@@ -976,7 +1030,8 @@ class ComprehensiveReportsViewModel @Inject constructor(
                             report = report,
                             stocktakeRows = exportRows,
                             showProfits = state.canViewProfits,
-                            showCosts = state.canViewCostPrice
+                            showCosts = state.canViewCostPrice,
+                            prefs = state.preferences
                         )
                     } ?: error("تعذر فتح الملف لحفظ Excel")
                 }
@@ -1074,6 +1129,7 @@ class ComprehensiveReportsViewModel @Inject constructor(
         currentRate: Double,
         categories: List<CategoryEntity>
     ): List<StocktakeDraftRow> = withContext(Dispatchers.IO) {
+        val prefs = preferencesRepository.preferences.first()
         val categoryMap = categories.associateBy { it.id }
         val inputCounts = stocktakeInputs.value
         val unitOverrides = stocktakeUnitOverrides.value
@@ -1092,7 +1148,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
                         currentRate = currentRate,
                         inputCounts = inputCounts,
                         unitOverrides = unitOverrides,
-                        thirtyDaysAgo = thirtyDaysAgo
+                        thirtyDaysAgo = thirtyDaysAgo,
+                        useGlobalThreshold = prefs.applyGlobalLowStockThreshold,
+                        globalThreshold = prefs.lowStockThreshold
                     )
                 )
             }
@@ -1108,7 +1166,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
         currentRate: Double,
         inputCounts: Map<String, String>,
         unitOverrides: Map<String, String>,
-        thirtyDaysAgo: Long
+        thirtyDaysAgo: Long,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
     ): StocktakeDraftRow {
         val baseUnit = prod.retailUnit.ifBlank { SupportedStocktakeUnit.PIECE.labelAr }
         val wholesaleUnit = prod.wholesaleUnit.ifBlank { SupportedStocktakeUnit.CARTON.labelAr }
@@ -1138,8 +1198,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
         )
         val diffQty = countedBase - prod.quantity
         val diffUsd = diffQty * unitCostUsd
+        val effectiveThreshold = if (useGlobalThreshold) globalThreshold else prod.minAlertQuantity
         val isOut = prod.quantity <= 0.0001
-        val isLow = prod.quantity > 0.0001 && prod.quantity <= prod.minAlertQuantity
+        val isLow = prod.quantity > 0.0001 && prod.quantity <= effectiveThreshold
         val isSlow = prod.quantity > 0.0 && (prod.lastSoldAt == null || prod.lastSoldAt < thirtyDaysAgo)
 
         return StocktakeDraftRow(
@@ -1152,7 +1213,7 @@ class ComprehensiveReportsViewModel @Inject constructor(
             baseUnit = baseUnit,
             unitsPerWholesale = prod.unitsPerWholesale.coerceAtLeast(1.0),
             systemQty = prod.quantity,
-            minAlertQuantity = prod.minAlertQuantity,
+            minAlertQuantity = effectiveThreshold,
             unitCostUsd = unitCostUsd,
             retailPriceUsd = retailPriceUsd,
             lastSoldAt = prod.lastSoldAt,

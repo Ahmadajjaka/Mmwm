@@ -3,8 +3,11 @@ package com.example.ui.viewmodel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.export.WhatsAppShareHelper
+import com.example.core.export.WhatsAppShareRequest
 import com.example.core.printing.EscPosPrinterManager
 import com.example.core.printing.PdfInvoiceGenerator
+import com.example.core.printing.QrCodeGenerator
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.ProductEntity
@@ -18,6 +21,7 @@ import com.example.data.repository.TransactionRepository
 import com.example.domain.engine.CurrencyConverter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PaymentMethodType
+import com.example.domain.model.PrinterConnectionType
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -118,7 +122,16 @@ class PosViewModel @Inject constructor(
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
     private val _generatedPdfFile = MutableStateFlow<File?>(null)
+
+    fun requiresBluetoothPrintPermission(prefs: AppPreferences): Boolean =
+        prefs.printerType == PrinterConnectionType.BLUETOOTH && !printerManager.hasBluetoothConnectPermission()
+
+    fun requiredBluetoothPermissions(): Array<String> =
+        printerManager.requiredBluetoothPermissions()
     val generatedPdfFile: StateFlow<File?> = _generatedPdfFile.asStateFlow()
+
+    private val _whatsAppShareRequest = MutableStateFlow<WhatsAppShareRequest?>(null)
+    val whatsAppShareRequest: StateFlow<WhatsAppShareRequest?> = _whatsAppShareRequest.asStateFlow()
 
     private val _lastCompletedInvoice = MutableStateFlow<Pair<SalesInvoiceEntity, List<SalesInvoiceItemEntity>>?>(null)
     val lastCompletedInvoice: StateFlow<Pair<SalesInvoiceEntity, List<SalesInvoiceItemEntity>>?> = _lastCompletedInvoice.asStateFlow()
@@ -313,6 +326,7 @@ class PosViewModel @Inject constructor(
 
     fun clearMessage() { _statusMessage.value = null }
     fun clearGeneratedPdf() { _generatedPdfFile.value = null }
+    fun clearWhatsAppShare() { _whatsAppShareRequest.value = null }
     fun clearLastInvoice() {
         _lastCompletedInvoice.value = null
         _lastCompletedCustomerInfo.value = null to null
@@ -450,14 +464,14 @@ class PosViewModel @Inject constructor(
     }
 
     fun addByBarcode(barcode: String) {
-        val clean = barcode.trim()
+        val clean = QrCodeGenerator.extractLookupCode(barcode)
         if (clean.isBlank()) return
         viewModelScope.launch {
             val match = inventoryRepository.getProductByBarcodeOrSku(clean)
             if (match != null) {
                 addProductToCart(match)
             } else {
-                _statusMessage.value = "لم يتم العثور على صنف بالباركود: $barcode"
+                _statusMessage.value = "لم يتم العثور على صنف بالكود أو الباركود: $clean"
             }
         }
     }
@@ -467,14 +481,14 @@ class PosViewModel @Inject constructor(
         onFound: (ProductEntity) -> Unit,
         onNotFound: (String) -> Unit = {}
     ) {
-        val clean = barcode.trim()
+        val clean = QrCodeGenerator.extractLookupCode(barcode)
         if (clean.isBlank()) return
         viewModelScope.launch {
             val match = inventoryRepository.getProductByBarcodeOrSku(clean)
             if (match != null) {
                 onFound(match)
             } else {
-                _statusMessage.value = "لم يتم العثور على صنف بالباركود: $clean"
+                _statusMessage.value = "لم يتم العثور على صنف بالكود أو الباركود: $clean"
                 onNotFound(clean)
             }
         }
@@ -572,6 +586,34 @@ class PosViewModel @Inject constructor(
                 prefs = prefs,
                 customerPhone = customerPhone ?: cust?.phone,
                 customerAddress = customerAddress ?: cust?.address
+            )
+        }
+    }
+
+    fun shareInvoiceToWhatsApp(
+        invoice: SalesInvoiceEntity,
+        items: List<SalesInvoiceItemEntity>,
+        customerPhone: String? = null,
+        customerAddress: String? = null
+    ) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            val cust = invoice.customerId?.let { transactionRepository.getCustomerById(it) }
+            val resolvedPhone = customerPhone ?: cust?.phone
+            val resolvedAddress = customerAddress ?: cust?.address
+            val pdfFile = pdfGenerator.generateSalesInvoicePdf(
+                invoice = invoice,
+                items = items,
+                prefs = prefs,
+                customerPhone = resolvedPhone,
+                customerAddress = resolvedAddress
+            )
+            val text = WhatsAppShareHelper.buildSalesInvoiceWhatsAppText(invoice, items, prefs)
+            _whatsAppShareRequest.value = WhatsAppShareRequest(
+                pdfFile = pdfFile,
+                messageText = text,
+                phoneNumber = resolvedPhone,
+                chooserTitle = "إرسال الفاتورة #${invoice.invoiceNumber} عبر واتساب"
             )
         }
     }

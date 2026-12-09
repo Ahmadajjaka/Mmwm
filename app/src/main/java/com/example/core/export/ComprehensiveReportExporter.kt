@@ -87,10 +87,10 @@ class ComprehensiveReportExporter @Inject constructor(
         }
         drawRtlText(
             canvas,
-            "المبيعات: ${NumberFormatter.formatCurrency(archive.totalSalesUsd, CurrencyCode.USD, prefs.digitStyle)}\n" +
-                "المشتريات: ${NumberFormatter.formatCurrency(archive.totalPurchasesUsd, CurrencyCode.USD, prefs.digitStyle)}\n" +
-                "المصاريف التشغيلية: ${NumberFormatter.formatCurrency(archive.operatingExpensesUsd, CurrencyCode.USD, prefs.digitStyle)}\n" +
-                if (showProfits) "صافي الربح: ${NumberFormatter.formatCurrency(archive.netProfitUsd, CurrencyCode.USD, prefs.digitStyle)}" else "",
+            "المبيعات: ${NumberFormatter.formatCurrency(archive.totalSalesUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}\n" +
+                "المشتريات: ${NumberFormatter.formatCurrency(archive.totalPurchasesUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}\n" +
+                "المصاريف التشغيلية: ${NumberFormatter.formatCurrency(archive.operatingExpensesUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}\n" +
+                if (showProfits) "صافي الربح: ${NumberFormatter.formatCurrency(archive.netProfitUsd, CurrencyCode.USD, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}" else "",
             bodyPaint,
             530,
             32f,
@@ -123,6 +123,8 @@ class ComprehensiveReportExporter @Inject constructor(
         val logicalW = 595f
         val logicalH = 842f
         val d = prefs.digitStyle
+        val uSym = prefs.usdCurrencySymbol
+        val lSym = prefs.localCurrencySymbol
 
         val navyColor = "#1A334D".toColorInt()
         val goldColor = "#C89B4B".toColorInt()
@@ -158,7 +160,7 @@ class ComprehensiveReportExporter @Inject constructor(
             logicalH,
             prefs,
             "التقرير المالي الشامل — ${report.periodTitle}",
-            "${report.dateRangeLabel}  |  سعر الصرف: ${NumberFormatter.formatNumber(report.exchangeRateUsed, 0, d)} ل.س",
+            "${report.dateRangeLabel}  |  سعر الصرف: ${NumberFormatter.formatNumber(report.exchangeRateUsed, 0, d)} $lSym",
             pageNum
         )
 
@@ -211,32 +213,32 @@ class ComprehensiveReportExporter @Inject constructor(
         drawSectionTitle("1. المؤشرات المالية الرئيسية (14 مؤشر)")
         val kpiRows = report.kpis.map { kpi ->
             val formatted = redactIfHidden(
-                NumberFormatter.formatDualCurrencyExact(kpi.valueUsd, kpi.valueSyp, d),
+                NumberFormatter.formatDualCurrencyExact(kpi.valueUsd, kpi.valueSyp, d, uSym, lSym),
                 kpi.keyName
             )
             kpi.titleAr to formatted
         }
-        drawTwoColTable("المؤشر المالي" to "القيمة بالدولار وما يعادلها بالليرة", kpiRows)
+        drawTwoColTable("المؤشر المالي" to "القيمة ($uSym / $lSym)", kpiRows)
 
         // Section 2: True Cash-Basis Profit P&L
         if (showProfits && showCosts) {
             drawSectionTitle("2. قائمة الدخل والأرباح النقدية الحقيقية (الربح المحقق عند التحصيل)")
             val pb = report.profitBreakdown
             val plRows = listOf(
-                "إجمالي المبيعات قبل الخصم" to NumberFormatter.formatDualCurrency(pb.grossSalesUsd, report.exchangeRateUsed, d),
-                "الخصومات ومرتجعات المبيعات" to NumberFormatter.formatCurrency(pb.discountsUsd + pb.salesReturnsUsd, CurrencyCode.USD, d),
-                "إجمالي المبيعات (الصافي)" to NumberFormatter.formatDualCurrency(pb.netSalesUsd, report.exchangeRateUsed, d),
-                "المبيعات النقدية" to NumberFormatter.formatDualCurrency(pb.cashSalesUsd, report.exchangeRateUsed, d),
-                "المبيعات الآجلة (الديون)" to NumberFormatter.formatDualCurrency(pb.creditSalesUsd, report.exchangeRateUsed, d),
-                "تحصيل ديون العملاء في الفترة" to NumberFormatter.formatDualCurrency(pb.debtCollectionsUsd, report.exchangeRateUsed, d),
-                "إجمالي المبالغ المحصلة فعلياً" to NumberFormatter.formatDualCurrency(pb.totalCollectedCashUsd, report.exchangeRateUsed, d),
-                "إجمالي ديون العملاء المفتوحة" to NumberFormatter.formatDualCurrency(pb.customerReceivablesUsd, report.exchangeRateUsed, d),
-                "الربح المتوقع من المبيعات غير المحصلة" to NumberFormatter.formatDualCurrency(pb.expectedProfitFromUncollectedUsd, report.exchangeRateUsed, d),
-                "تكلفة البضاعة المحققة فعلياً (COGS)" to NumberFormatter.formatDualCurrency(pb.movingWacCogsUsd, report.exchangeRateUsed, d),
-                "الربح النقدي المحقق فعلياً (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedGrossProfitUsd, report.exchangeRateUsed, d),
-                "المصاريف التشغيلية والتالف والخسائر" to NumberFormatter.formatCurrency(pb.operatingExpensesUsd + pb.operatingLossesUsd, CurrencyCode.USD, d),
-                "صافي الربح النقدي بعد المصاريف (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedNetProfitUsd, report.exchangeRateUsed, d),
-                "الربح الكامن غير المحقق بالمخزون" to NumberFormatter.formatDualCurrency(pb.unrealizedInventoryPotentialProfitUsd, report.exchangeRateUsed, d)
+                "إجمالي المبيعات قبل الخصم" to NumberFormatter.formatDualCurrency(pb.grossSalesUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "الخصومات ومرتجعات المبيعات" to NumberFormatter.formatCurrency(pb.discountsUsd + pb.salesReturnsUsd, CurrencyCode.USD, d, uSym, lSym),
+                "إجمالي المبيعات (الصافي)" to NumberFormatter.formatDualCurrency(pb.netSalesUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "المبيعات النقدية" to NumberFormatter.formatDualCurrency(pb.cashSalesUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "المبيعات الآجلة (الديون)" to NumberFormatter.formatDualCurrency(pb.creditSalesUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "تحصيل ديون العملاء في الفترة" to NumberFormatter.formatDualCurrency(pb.debtCollectionsUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "إجمالي المبالغ المحصلة فعلياً" to NumberFormatter.formatDualCurrency(pb.totalCollectedCashUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "إجمالي ديون العملاء المفتوحة" to NumberFormatter.formatDualCurrency(pb.customerReceivablesUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "الربح المتوقع من المبيعات غير المحصلة" to NumberFormatter.formatDualCurrency(pb.expectedProfitFromUncollectedUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "تكلفة البضاعة المحققة فعلياً (COGS)" to NumberFormatter.formatDualCurrency(pb.movingWacCogsUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "الربح النقدي المحقق فعلياً (هامش ${NumberFormatter.formatPercent(pb.grossMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedGrossProfitUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "المصاريف التشغيلية والتالف والخسائر" to NumberFormatter.formatCurrency(pb.operatingExpensesUsd + pb.operatingLossesUsd, CurrencyCode.USD, d, uSym, lSym),
+                "صافي الربح النقدي بعد المصاريف (هامش ${NumberFormatter.formatPercent(pb.netMarginPercent, d)})" to NumberFormatter.formatDualCurrency(pb.realizedNetProfitUsd, report.exchangeRateUsed, d, uSym, lSym),
+                "الربح الكامن غير المحقق بالمخزون" to NumberFormatter.formatDualCurrency(pb.unrealizedInventoryPotentialProfitUsd, report.exchangeRateUsed, d, uSym, lSym)
             )
             drawTwoColTable("بند قائمة الدخل النقدية" to "المبلغ", plRows)
         }
@@ -247,7 +249,7 @@ class ComprehensiveReportExporter @Inject constructor(
             report.outflowCategories.take(5)
         }.map { cat ->
             "${cat.category} (${cat.count} حركة • ${NumberFormatter.formatPercent(cat.sharePercent, d)})" to
-                NumberFormatter.formatDualCurrencyExact(cat.totalUsd, cat.totalSyp, d)
+                NumberFormatter.formatDualCurrencyExact(cat.totalUsd, cat.totalSyp, d, uSym, lSym)
         }
         drawTwoColTable("البند (9 فئات معتمدة)" to "الإجمالي المصروف", outflowRows)
 
@@ -255,7 +257,7 @@ class ComprehensiveReportExporter @Inject constructor(
         drawSectionTitle("4. قائمة التدفقات النقدية الحقيقية (الكاش الفعلي)")
         val cfRows = report.cashFlow.lines.map { line ->
             val sign = if (line.isInflow) "+" else "-"
-            line.label to "$sign ${NumberFormatter.formatDualCurrencyExact(line.amountUsd, line.amountSyp, d)}"
+            line.label to "$sign ${NumberFormatter.formatDualCurrencyExact(line.amountUsd, line.amountSyp, d, uSym, lSym)}"
         }
         drawTwoColTable("حركة التدفق النقدي" to "المبلغ", cfRows)
 
@@ -263,13 +265,13 @@ class ComprehensiveReportExporter @Inject constructor(
         drawSectionTitle("5. رأس المال والميزانية العمومية")
         val bs = report.capitalSheet
         val balanceRows = listOf(
-            "رصيد الصندوق النقدي" to NumberFormatter.formatDualCurrency(bs.cashBalanceUsd, report.exchangeRateUsed, d),
-            "المخزون الحالي بالتكلفة" to if (showCosts) NumberFormatter.formatDualCurrency(bs.inventoryCostValueUsd, report.exchangeRateUsed, d) else "***",
-            "ذمم الزبائن المدينة (لنا)" to NumberFormatter.formatDualCurrency(bs.customerReceivablesUsd, report.exchangeRateUsed, d),
-            "الأصول والمعدات الأخرى" to NumberFormatter.formatDualCurrency(bs.otherAssetsUsd, report.exchangeRateUsed, d),
-            "إجمالي الأصول" to NumberFormatter.formatDualCurrency(bs.totalAssetsUsd, report.exchangeRateUsed, d),
-            "التزامات الموردين (علينا)" to NumberFormatter.formatDualCurrency(bs.supplierPayablesUsd, report.exchangeRateUsed, d),
-            "صافي حقوق الملكية ورأس المال الحالي" to NumberFormatter.formatDualCurrency(bs.netCapitalEquityUsd, report.exchangeRateUsed, d),
+            "رصيد الصندوق النقدي" to NumberFormatter.formatDualCurrency(bs.cashBalanceUsd, report.exchangeRateUsed, d, uSym, lSym),
+            "المخزون الحالي بالتكلفة" to if (showCosts) NumberFormatter.formatDualCurrency(bs.inventoryCostValueUsd, report.exchangeRateUsed, d, uSym, lSym) else "***",
+            "ذمم الزبائن المدينة (لنا)" to NumberFormatter.formatDualCurrency(bs.customerReceivablesUsd, report.exchangeRateUsed, d, uSym, lSym),
+            "الأصول والمعدات الأخرى" to NumberFormatter.formatDualCurrency(bs.otherAssetsUsd, report.exchangeRateUsed, d, uSym, lSym),
+            "إجمالي الأصول" to NumberFormatter.formatDualCurrency(bs.totalAssetsUsd, report.exchangeRateUsed, d, uSym, lSym),
+            "التزامات الموردين (علينا)" to NumberFormatter.formatDualCurrency(bs.supplierPayablesUsd, report.exchangeRateUsed, d, uSym, lSym),
+            "صافي حقوق الملكية ورأس المال الحالي" to NumberFormatter.formatDualCurrency(bs.netCapitalEquityUsd, report.exchangeRateUsed, d, uSym, lSym),
             "حالة توازن المعادلة المحاسبية" to if (bs.equationBalanced) "متوازنة (الأصول = الالتزامات + الملكية) ✓" else "تحتاج مراجعة"
         )
         drawTwoColTable("بند المركز المالي" to "القيمة", balanceRows)
@@ -278,9 +280,9 @@ class ComprehensiveReportExporter @Inject constructor(
         if (report.salesSummary.topSellingProducts.isNotEmpty()) {
             drawSectionTitle("6. الأكثر مبيعاً وتنبيهات المخزون")
             val prodRows = report.salesSummary.topSellingProducts.take(10).map { p ->
-                val profitTxt = if (showProfits) " | ربح ${NumberFormatter.formatCurrency(p.profitUsd, CurrencyCode.USD, d)}" else ""
+                val profitTxt = if (showProfits) " | ربح ${NumberFormatter.formatCurrency(p.profitUsd, CurrencyCode.USD, d, uSym, lSym)}" else ""
                 "${p.productName} (${NumberFormatter.formatNumber(p.quantityMoved, 1, d)} ${p.unitName})" to
-                    "${NumberFormatter.formatCurrency(p.revenueOrCostUsd, CurrencyCode.USD, d)}$profitTxt"
+                    "${NumberFormatter.formatCurrency(p.revenueOrCostUsd, CurrencyCode.USD, d, uSym, lSym)}$profitTxt"
             }
             drawTwoColTable("الصنف" to "المبيعات والربح", prodRows)
         }
@@ -302,9 +304,64 @@ class ComprehensiveReportExporter @Inject constructor(
             }
         }
 
-        // Section 7: Local Smart Advisor Insights
+        // Section 7: Category Profitability
+        if (report.categoryProfits.isNotEmpty()) {
+            drawSectionTitle("7. الأرباح والمبيعات حسب التصنيف")
+            val catRows = report.categoryProfits.map { c ->
+                val profitTxt = if (showProfits) " | ربح ${NumberFormatter.formatCurrency(c.realizedProfitUsd, CurrencyCode.USD, d, uSym, lSym)}" else ""
+                "${c.categoryName} (${NumberFormatter.formatPercent(c.sharePercent, d)})" to
+                    "${NumberFormatter.formatCurrency(c.revenueUsd, CurrencyCode.USD, d, uSym, lSym)}$profitTxt"
+            }
+            drawTwoColTable("التصنيف" to "المبيعات والربح", catRows)
+        }
+
+        // Section 8: MoM & YoY Comparisons
+        val comparisons = listOfNotNull(
+            report.momComparison?.let { "مقارنة بالفترة/الشهر السابق (${it.previousPeriodLabel})" to it },
+            report.yoyComparison?.let { "مقارنة بنفس الفترة العام الماضي (${it.previousPeriodLabel})" to it }
+        )
+        if (comparisons.isNotEmpty()) {
+            drawSectionTitle("8. مقارنة الفترات والسنوات (MoM / YoY)")
+            comparisons.forEach { (heading, comp) ->
+                val compRows = listOfNotNull(
+                    comp.salesComparison,
+                    comp.purchasesComparison,
+                    if (showProfits) comp.grossProfitComparison else null,
+                    if (showProfits) comp.netProfitComparison else null,
+                    comp.collectedCashComparison,
+                    comp.expensesComparison
+                ).map { m ->
+                    val pctTxt = m.deltaPercent?.let { " (${if (it >= 0) "+" else ""}${NumberFormatter.formatNumber(it, 1, d)}%)" }.orEmpty()
+                    m.label to "${NumberFormatter.formatCurrency(m.currentUsd, CurrencyCode.USD, d, uSym, lSym)} ← السابق ${NumberFormatter.formatCurrency(m.previousUsd, CurrencyCode.USD, d, uSym, lSym)}$pctTxt"
+                }
+                drawTwoColTable(heading to "الحالي ← السابق", compRows)
+            }
+        }
+
+        // Section 9: Employee Performance & Cash Closings
+        if (report.employeePerformances.isNotEmpty()) {
+            drawSectionTitle("9. تقرير أداء العمال والرقابة")
+            val empRows = report.employeePerformances.map { e ->
+                val profPart = if (showProfits) " | ربح: ${NumberFormatter.formatCurrency(e.realizedProfitUsd, CurrencyCode.USD, d, uSym, lSym)}" else ""
+                "${e.userName} (${e.invoiceCount} فاتورة | تنبيهات: ${e.unusualAuditCount})" to
+                    "مبيعات ${NumberFormatter.formatCurrency(e.salesUsd, CurrencyCode.USD, d, uSym, lSym)} | تحصيل ${NumberFormatter.formatCurrency(e.cashCollectedUsd, CurrencyCode.USD, d, uSym, lSym)}$profPart"
+            }
+            drawTwoColTable("الموظف والانضباط" to "المبيعات والتحصيل", empRows)
+        }
+
+        if (report.cashClosingsInPeriod.isNotEmpty()) {
+            drawTwoColTable(
+                "إغلاقات الصندوق خلال الفترة (${report.cashClosingsInPeriod.size})" to "المتوقع / المعدود / الفرق",
+                report.cashClosingsInPeriod.map { cc ->
+                    "${cc.closingDateKey} — ${cc.closedByUserName}" to
+                        "${NumberFormatter.formatCurrency(cc.expectedCashUsd, CurrencyCode.USD, d, uSym, lSym)} / ${NumberFormatter.formatCurrency(cc.actualCountedUsd, CurrencyCode.USD, d, uSym, lSym)} (فارق ${NumberFormatter.formatCurrency(cc.varianceUsd, CurrencyCode.USD, d, uSym, lSym)})"
+                }
+            )
+        }
+
+        // Section 10: Local Smart Advisor Insights
         if (report.smartInsights.isNotEmpty()) {
-            drawSectionTitle("7. توصيات المستشار المحاسبي المحلي")
+            drawSectionTitle("10. توصيات المستشار المحاسبي المحلي")
             report.smartInsights.forEach { insight ->
                 ensureSpace(24f)
                 y = drawRtlText(canvas, "• $insight", subNotePaint, 532, 30f, y, Layout.Alignment.ALIGN_NORMAL) + 5f
@@ -480,11 +537,12 @@ class ComprehensiveReportExporter @Inject constructor(
         report: ComprehensiveFinancialReport,
         stocktakeRows: List<StocktakeDraftRow>,
         showProfits: Boolean,
-        showCosts: Boolean
+        showCosts: Boolean,
+        prefs: AppPreferences = AppPreferences()
     ): File {
         val file = File(exportsDir(), "mamo_report_${System.currentTimeMillis()}.xlsx")
         FileOutputStream(file).use { out ->
-            exportComprehensiveWorkbookXlsx(out, report, stocktakeRows, showProfits, showCosts)
+            exportComprehensiveWorkbookXlsx(out, report, stocktakeRows, showProfits, showCosts, prefs)
         }
         return file
     }
@@ -494,7 +552,8 @@ class ComprehensiveReportExporter @Inject constructor(
         report: ComprehensiveFinancialReport,
         stocktakeRows: List<StocktakeDraftRow>,
         showProfits: Boolean,
-        showCosts: Boolean
+        showCosts: Boolean,
+        prefs: AppPreferences = AppPreferences()
     ) {
         val pb = report.profitBreakdown
         val sheet1Rows = buildList {
@@ -614,12 +673,92 @@ class ComprehensiveReportExporter @Inject constructor(
             add(listOf("ميزانية", "صافي حقوق الملكية", "ملكية", String.format(Locale.US, "%.2f", bs.netCapitalEquityUsd), ""))
         }
 
+        val uSym = prefs.usdCurrencySymbol
+        val lSym = prefs.localCurrencySymbol
+
+        val sheet6Rows = report.categoryProfits.map { c ->
+            listOf(
+                c.categoryName,
+                String.format(Locale.US, "%.2f", c.soldQuantity),
+                String.format(Locale.US, "%.2f", c.revenueUsd),
+                if (showCosts) String.format(Locale.US, "%.2f", c.cogsUsd) else "***",
+                if (showProfits) String.format(Locale.US, "%.2f", c.realizedProfitUsd) else "***",
+                if (showProfits) String.format(Locale.US, "%.1f", c.marginPercent) else "***",
+                String.format(Locale.US, "%.1f", c.sharePercent)
+            )
+        }
+
+        val sheet7Rows = report.employeePerformances.map { e ->
+            listOf(
+                e.userName,
+                if (e.role == "ADMIN") "مدير" else "عامل",
+                e.invoiceCount.toString(),
+                String.format(Locale.US, "%.2f", e.salesUsd),
+                String.format(Locale.US, "%.2f", e.cashCollectedUsd),
+                String.format(Locale.US, "%.2f", e.creditSalesUsd),
+                if (showProfits) String.format(Locale.US, "%.2f", e.realizedProfitUsd) else "***",
+                String.format(Locale.US, "%.2f", e.returnsUsd),
+                String.format(Locale.US, "%.2f", e.discountGivenUsd),
+                e.sensitiveAuditCount.toString(),
+                e.unusualAuditCount.toString(),
+                e.evaluationSummary
+            )
+        }
+
+        val sheet8Rows = buildList {
+            report.momComparison?.let { comp ->
+                listOfNotNull(
+                    comp.salesComparison,
+                    comp.purchasesComparison,
+                    if (showProfits) comp.grossProfitComparison else null,
+                    if (showProfits) comp.netProfitComparison else null,
+                    comp.collectedCashComparison,
+                    comp.expensesComparison
+                ).forEach { m ->
+                    add(
+                        listOf(
+                            "شهري/فترة: ${comp.previousPeriodLabel}",
+                            m.label,
+                            String.format(Locale.US, "%.2f", m.currentUsd),
+                            String.format(Locale.US, "%.2f", m.previousUsd),
+                            String.format(Locale.US, "%.2f", m.deltaUsd),
+                            m.deltaPercent?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()
+                        )
+                    )
+                }
+            }
+            report.yoyComparison?.let { comp ->
+                listOfNotNull(
+                    comp.salesComparison,
+                    comp.purchasesComparison,
+                    if (showProfits) comp.grossProfitComparison else null,
+                    if (showProfits) comp.netProfitComparison else null,
+                    comp.collectedCashComparison,
+                    comp.expensesComparison
+                ).forEach { m ->
+                    add(
+                        listOf(
+                            "سنوي: ${comp.previousPeriodLabel}",
+                            m.label,
+                            String.format(Locale.US, "%.2f", m.currentUsd),
+                            String.format(Locale.US, "%.2f", m.previousUsd),
+                            String.format(Locale.US, "%.2f", m.deltaUsd),
+                            m.deltaPercent?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()
+                        )
+                    )
+                }
+            }
+        }
+
         val sheets = listOf(
-            WorkbookSheet("الملخص والمؤشرات", listOf("المؤشر", "القيمة USD", "القيمة SYP", "ملاحظات"), sheet1Rows),
-            WorkbookSheet("المبيعات والمشتريات", listOf("النوع", "الصنف", "التصنيف", "الكمية", "الوحدة", "المبلغ USD", "الربح USD"), sheet2Rows),
-            WorkbookSheet("المصاريف والسحوبات", listOf("التاريخ", "النوع", "الفئة", "المبلغ USD", "المبلغ SYP", "طريقة الدفع", "المسجل", "المرفق", "الملاحظة"), sheet3Rows),
-            WorkbookSheet("الجرد والتقييم", listOf("الصنف", "التصنيف", "الوحدة", "النظام", "الفعلي", "الفرق", "التكلفة USD", "البيع USD", "الحالة"), sheet4Rows),
-            WorkbookSheet("الميزانية والتدفق", listOf("القسم", "البند", "الطبيعة", "المبلغ USD", "المبلغ SYP"), sheet5Rows)
+            WorkbookSheet("الملخص والمؤشرات", listOf("المؤشر", "القيمة ($uSym)", "القيمة ($lSym)", "ملاحظات"), sheet1Rows),
+            WorkbookSheet("المبيعات والمشتريات", listOf("النوع", "الصنف", "التصنيف", "الكمية", "الوحدة", "المبلغ ($uSym)", "الربح ($uSym)"), sheet2Rows),
+            WorkbookSheet("المصاريف والسحوبات", listOf("التاريخ", "النوع", "الفئة", "المبلغ ($uSym)", "المبلغ ($lSym)", "طريقة الدفع", "المسجل", "المرفق", "الملاحظة"), sheet3Rows),
+            WorkbookSheet("الجرد والتقييم", listOf("الصنف", "التصنيف", "الوحدة", "النظام", "الفعلي", "الفرق", "التكلفة ($uSym)", "البيع ($uSym)", "الحالة"), sheet4Rows),
+            WorkbookSheet("الميزانية والتدفق", listOf("القسم", "البند", "الطبيعة", "المبلغ ($uSym)", "المبلغ ($lSym)"), sheet5Rows),
+            WorkbookSheet("أرباح التصنيفات", listOf("التصنيف", "الكمية", "المبيعات ($uSym)", "التكلفة ($uSym)", "الربح ($uSym)", "الهامش %", "الحصة %"), sheet6Rows),
+            WorkbookSheet("أداء الموظفين", listOf("الموظف", "الدور", "الفواتير", "المبيعات ($uSym)", "التحصيل ($uSym)", "الآجل ($uSym)", "الربح ($uSym)", "المرتجعات ($uSym)", "الخصومات ($uSym)", "حساسة", "غير اعتيادية", "التقييم"), sheet7Rows),
+            WorkbookSheet("مقارنة الفترات", listOf("نوع المقارنة", "البند", "الحالي ($uSym)", "السابق ($uSym)", "الفرق ($uSym)", "التغير %"), sheet8Rows)
         )
 
         writeMultiSheetXlsx(outputStream, sheets)
@@ -777,6 +916,173 @@ class ComprehensiveReportExporter @Inject constructor(
                 }
             }
         }
+    }
+
+    fun generateDailyEmployeeOperationsPdf(
+        dateKey: String,
+        logs: List<com.example.data.local.entity.AuditLogEntity>,
+        prefs: AppPreferences
+    ): File {
+        val doc = PdfDocument()
+        val pageW = 595
+        val pageH = 842
+        val logicalW = 595f
+        val logicalH = 842f
+        val d = prefs.digitStyle
+        val navyColor = "#1A334D".toColorInt()
+        val goldColor = "#C89B4B".toColorInt()
+
+        val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = cairoTypeface; textSize = 11.5f; color = navyColor; isFakeBoldText = true
+        }
+        val thPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = cairoTypeface; textSize = 9.0f; color = Color.WHITE; isFakeBoldText = true
+        }
+        val cellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = cairoTypeface; textSize = 8.4f; color = "#0F172A".toColorInt()
+        }
+        val boldPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = cairoTypeface; textSize = 8.6f; color = navyColor; isFakeBoldText = true
+        }
+        val navyFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navyColor; style = Paint.Style.FILL }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = "#CBD5E1".toColorInt(); style = Paint.Style.STROKE; strokeWidth = 0.7f }
+        val rowBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+        var canvas = page.canvas
+        var y = drawOfficialHeader(
+            canvas,
+            logicalW,
+            logicalH,
+            prefs,
+            "التقرير اليومي لعمليات الموظفين",
+            "التاريخ: $dateKey  |  إجمالي الحركات: ${NumberFormatter.formatNumber(logs.size.toDouble(), 0, d)}  |  غير اعتيادية: ${NumberFormatter.formatNumber(logs.count { it.isUnusual }.toDouble(), 0, d)}",
+            pageNum
+        )
+
+        fun ensureSpace(needed: Float) {
+            if (y + needed > logicalH - 72f) {
+                drawOfficialFooterAndStamp(canvas, logicalW, logicalH, prefs, pageNum, drawStamp = false)
+                doc.finishPage(page)
+                pageNum++
+                page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+                canvas = page.canvas
+                y = drawCompactContinuationHeader(canvas, logicalW, logicalH, prefs, "عمليات الموظفين $dateKey", pageNum)
+            }
+        }
+
+        // Per-employee summary
+        val byEmployee = logs.groupBy { it.userName.ifBlank { "النظام" } }
+        y = drawRtlText(canvas, "ملخص نشاط كل موظف ($dateKey)", sectionPaint, 535, 30f, y, Layout.Alignment.ALIGN_NORMAL) + 6f
+        ensureSpace(26f)
+        canvas.drawRect(28f, y, logicalW - 28f, y + 20f, navyFill)
+        drawRtlText(canvas, "الموظف", thPaint, 180, 380f, y + 4f, Layout.Alignment.ALIGN_NORMAL)
+        drawRtlText(canvas, "عدد العمليات", thPaint, 95, 275f, y + 4f, Layout.Alignment.ALIGN_CENTER)
+        drawRtlText(canvas, "تعديلات حساسة", thPaint, 110, 155f, y + 4f, Layout.Alignment.ALIGN_CENTER)
+        drawRtlText(canvas, "تنبيهات غير اعتيادية", thPaint, 115, 32f, y + 4f, Layout.Alignment.ALIGN_CENTER)
+        y += 20f
+
+        byEmployee.entries.forEachIndexed { idx, (empName, empLogs) ->
+            ensureSpace(22f)
+            rowBgPaint.color = if (idx % 2 == 0) "#F5F7FA".toColorInt() else Color.WHITE
+            canvas.drawRect(28f, y, logicalW - 28f, y + 20f, rowBgPaint)
+            canvas.drawRect(28f, y, logicalW - 28f, y + 20f, borderPaint)
+            val sensitiveCount = empLogs.count {
+                it.severity == "CRITICAL" || it.severity == "WARNING" ||
+                    it.actionType.contains("CANCEL") || it.actionType.contains("DELETE") ||
+                    it.actionType.contains("PRICE") || it.actionType.contains("STOCKTAKE")
+            }
+            val unusualCount = empLogs.count { it.isUnusual }
+            drawRtlText(canvas, empName, boldPaint, 180, 380f, y + 4f, Layout.Alignment.ALIGN_NORMAL)
+            drawRtlText(canvas, NumberFormatter.formatNumber(empLogs.size.toDouble(), 0, d), cellPaint, 95, 275f, y + 4f, Layout.Alignment.ALIGN_CENTER)
+            drawRtlText(canvas, NumberFormatter.formatNumber(sensitiveCount.toDouble(), 0, d), cellPaint, 110, 155f, y + 4f, Layout.Alignment.ALIGN_CENTER)
+            drawRtlText(canvas, NumberFormatter.formatNumber(unusualCount.toDouble(), 0, d), boldPaint, 115, 32f, y + 4f, Layout.Alignment.ALIGN_CENTER)
+            y += 20f
+        }
+        y += 14f
+
+        // Detailed Audit rows
+        y = drawRtlText(canvas, "التفاصيل الزمنية للعمليات والتعديلات", sectionPaint, 535, 30f, y, Layout.Alignment.ALIGN_NORMAL) + 6f
+        val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+        logs.forEachIndexed { idx, log ->
+            val diffLine = if (!log.oldValue.isNullOrBlank() || !log.newValue.isNullOrBlank()) {
+                "\nمن: ${log.oldValue ?: "—"}  ←  إلى: ${log.newValue ?: "—"}"
+            } else ""
+            val refPrefix = log.referenceCode?.takeIf { it.isNotBlank() }?.let { "[$it] " }.orEmpty()
+            val warnTag = if (log.isUnusual) " [غير اعتيادي]" else ""
+            val line = "${timeFmt.format(Date(log.createdAt))} • ${log.userName} • $refPrefix${log.actionType}$warnTag\n${log.details}$diffLine"
+            ensureSpace(46f)
+            rowBgPaint.color = when {
+                log.isUnusual -> "#FEF2F2".toColorInt()
+                idx % 2 == 0 -> "#F8FAFC".toColorInt()
+                else -> Color.WHITE
+            }
+            val startY = y
+            val endY = drawRtlText(canvas, line, cellPaint, 520, 36f, y + 6f, Layout.Alignment.ALIGN_NORMAL) + 6f
+            canvas.drawRect(28f, startY, logicalW - 28f, endY, borderPaint)
+            // subtle gold/navy tint divider
+            canvas.drawLine(28f, endY, logicalW - 28f, endY, Paint().apply { color = goldColor; strokeWidth = 0.5f })
+            y = endY + 3f
+        }
+
+        ensureSpace(96f)
+        drawOfficialFooterAndStamp(canvas, logicalW, logicalH, prefs, pageNum, drawStamp = true)
+        doc.finishPage(page)
+
+        val outFile = File(exportsDir(), "daily_employee_ops_${dateKey}_${System.currentTimeMillis()}.pdf")
+        FileOutputStream(outFile).use { doc.writeTo(it) }
+        doc.close()
+        return outFile
+    }
+
+    fun generateDailyEmployeeOperationsWorkbookFile(
+        dateKey: String,
+        logs: List<com.example.data.local.entity.AuditLogEntity>
+    ): File {
+        val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val byEmployee = logs.groupBy { it.userName.ifBlank { "النظام" } }.map { (name, empLogs) ->
+            val sensitive = empLogs.count {
+                it.severity == "CRITICAL" || it.severity == "WARNING" ||
+                    it.actionType.contains("CANCEL") || it.actionType.contains("DELETE") ||
+                    it.actionType.contains("PRICE") || it.actionType.contains("STOCKTAKE")
+            }
+            val unusual = empLogs.count { it.isUnusual }
+            listOf(
+                name,
+                empLogs.size.toString(),
+                sensitive.toString(),
+                unusual.toString()
+            )
+        }
+        val detailRows = logs.map { log ->
+            listOf(
+                timeFmt.format(Date(log.createdAt)),
+                log.userName,
+                log.actionType,
+                log.referenceCode.orEmpty(),
+                log.severity,
+                if (log.isUnusual) "نعم" else "لا",
+                log.oldValue.orEmpty(),
+                log.newValue.orEmpty(),
+                log.details
+            )
+        }
+        val sheets = listOf(
+            WorkbookSheet(
+                name = "ملخص الموظفين",
+                headers = listOf("الموظف", "إجمالي العمليات", "عمليات حساسة", "تنبيهات غير اعتيادية"),
+                rows = byEmployee
+            ),
+            WorkbookSheet(
+                name = "سجل التدقيق المفصل",
+                headers = listOf("الوقت", "الموظف", "نوع العملية", "المرجع", "الخطورة", "غير اعتيادي", "القيمة القديمة", "القيمة الجديدة", "التفاصيل"),
+                rows = detailRows
+            )
+        )
+        val outFile = File(exportsDir(), "daily_employee_ops_${dateKey}_${System.currentTimeMillis()}.xlsx")
+        FileOutputStream(outFile).use { writeMultiSheetXlsx(it, sheets) }
+        return outFile
     }
 
     fun buildShareFileIntent(file: File, mimeType: String): Intent {

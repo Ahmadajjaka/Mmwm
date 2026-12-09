@@ -51,6 +51,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -167,34 +169,59 @@ class JsonDatabasePortabilityManager @Inject constructor(
         json.encodeToString(bundle)
     }
 
-    suspend fun writeFullJsonToCacheFile(): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun writeFullJsonToCacheFile(compressed: Boolean = true): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = exportFullDatabaseJsonString()
             val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date())
             val outDir = File(context.cacheDir, "json_exports").apply { mkdirs() }
-            val file = File(outDir, "MAMO_FULL_DATA_$stamp.json")
-            file.writeText(payload, Charsets.UTF_8)
-            file
+            if (compressed) {
+                val file = File(outDir, "MAMO_FULL_DATA_$stamp.json.gz")
+                GZIPOutputStream(file.outputStream().buffered()).use { gz ->
+                    gz.write(payload.toByteArray(Charsets.UTF_8))
+                }
+                file
+            } else {
+                val file = File(outDir, "MAMO_FULL_DATA_$stamp.json")
+                file.writeText(payload, Charsets.UTF_8)
+                file
+            }
         }
     }
 
-    suspend fun writeFullJsonToSafUri(uri: Uri): Result<Long> = withContext(Dispatchers.IO) {
+    suspend fun writeFullJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = exportFullDatabaseJsonString()
-            val bytes = payload.toByteArray(Charsets.UTF_8)
+            val rawBytes = payload.toByteArray(Charsets.UTF_8)
+            val isGzTarget = compressed || uri.toString().lowercase(Locale.US).endsWith(".gz")
+            var writtenBytes = rawBytes.size.toLong()
             context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(bytes)
+                if (isGzTarget) {
+                    val baos = java.io.ByteArrayOutputStream()
+                    GZIPOutputStream(baos).use { it.write(rawBytes) }
+                    val gzBytes = baos.toByteArray()
+                    out.write(gzBytes)
+                    writtenBytes = gzBytes.size.toLong()
+                } else {
+                    out.write(rawBytes)
+                }
                 out.flush()
             } ?: error("تعذر فتح ملف الوجهة لحفظ JSON")
-            bytes.size.toLong()
+            writtenBytes
         }
     }
 
     suspend fun inspectJsonUri(uri: Uri): Result<JsonPortableDatabaseBundle> = withContext(Dispatchers.IO) {
         runCatching {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                it.readText()
-            } ?: error("تعذر قراءة ملف JSON المحدد")
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("تعذر قراءة ملف JSON المحدد")
+            val isGzip = rawBytes.size >= 2 &&
+                (rawBytes[0].toInt() and 0xFF) == 0x1F &&
+                (rawBytes[1].toInt() and 0xFF) == 0x8B
+            val raw = if (isGzip) {
+                GZIPInputStream(rawBytes.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } else {
+                rawBytes.toString(Charsets.UTF_8)
+            }
             parseAndValidateJson(raw)
         }
     }
@@ -228,7 +255,29 @@ class JsonDatabasePortabilityManager @Inject constructor(
                 if (bundle.categories.isNotEmpty()) inventoryDao.insertCategories(bundle.categories.map { it.toEntity() })
                 if (bundle.suppliers.isNotEmpty()) partyDao.insertSuppliers(bundle.suppliers.map { it.toEntity() })
                 if (bundle.customers.isNotEmpty()) partyDao.insertCustomers(bundle.customers.map { it.toEntity() })
-                if (bundle.products.isNotEmpty()) inventoryDao.insertProducts(bundle.products.map { it.toEntity() })
+                if (bundle.products.isNotEmpty()) {
+                    val existingCodes = if (mode == JsonRestoreMode.FULL_REPLACE) {
+                        HashSet()
+                    } else {
+                        inventoryDao.getAllInternalCodesOnce().toHashSet()
+                    }
+                    var nextSeq = existingCodes.size + 1
+                    val normalizedProducts = bundle.products.map { dto ->
+                        val candidate = dto.internalCode.trim()
+                        val safeCode = if (candidate.isNotEmpty() && existingCodes.add(candidate)) {
+                            candidate
+                        } else {
+                            var gen: String
+                            do {
+                                gen = "MM-${nextSeq.toString().padStart(6, '0')}"
+                                nextSeq++
+                            } while (!existingCodes.add(gen))
+                            gen
+                        }
+                        dto.toEntity(safeCode)
+                    }
+                    inventoryDao.insertProducts(normalizedProducts)
+                }
                 if (bundle.productPrices.isNotEmpty()) inventoryDao.insertPriceHistories(bundle.productPrices.map { it.toEntity() })
 
                 if (bundle.salesInvoices.isNotEmpty()) invoiceDao.upsertSalesInvoices(bundle.salesInvoices.map { it.toEntity() })
@@ -286,7 +335,7 @@ data class SupplierRowDto(val id: String, val name: String, val phone: String? =
 data class CustomerRowDto(val id: String, val name: String, val phone: String? = null, val address: String? = null, val creditLimitUsd: Double? = null, val currentBalanceUsd: Double = 0.0, val notes: String? = null, val createdAt: Long, val updatedAt: Long, val createdBy: String, val isDeleted: Boolean = false)
 @Serializable
 data class ProductRowDto(
-    val id: String, val name: String, val sku: String, val barcode: String? = null, val categoryId: String,
+    val id: String, val name: String, val sku: String, val barcode: String? = null, val internalCode: String = "", val categoryId: String,
     val subCategory: String? = null, val imageUri: String? = null, val retailUnit: String = "قطعة",
     val wholesaleUnit: String = "كرتونة", val unitsPerWholesale: Double = 1.0,
     val purchasePrice: Double, val purchaseCurrency: String = "USD",
@@ -381,6 +430,8 @@ data class CashClosingRowDto(
     val id: String, val dateKey: String, val expectedCashUsd: Double, val actualCountedUsd: Double,
     val varianceUsd: Double, val expectedCashSyp: Double, val actualCountedSyp: Double,
     val exchangeRateAtClosing: Double, val note: String? = null, val closedByUserId: String, val closedByUserName: String,
+    val openingCashUsd: Double = 0.0, val cashSalesUsd: Double = 0.0, val debtCollectionsUsd: Double = 0.0,
+    val outflowsAndExpensesUsd: Double = 0.0, val ownerWithdrawalsUsd: Double = 0.0, val isLocked: Boolean = true,
     val createdAt: Long, val updatedAt: Long, val createdBy: String, val isDeleted: Boolean = false
 )
 @Serializable
@@ -441,7 +492,10 @@ data class NotificationRowDto(
 @Serializable
 data class AuditLogRowDto(
     val id: String, val userId: String, val userName: String, val actionType: String, val entityType: String,
-    val entityId: String? = null, val details: String, val createdAt: Long, val updatedAt: Long, val createdBy: String, val isDeleted: Boolean = false
+    val entityId: String? = null, val details: String,
+    val referenceCode: String? = null, val oldValue: String? = null, val newValue: String? = null,
+    val severity: String = "INFO", val isUnusual: Boolean = false,
+    val createdAt: Long, val updatedAt: Long, val createdBy: String, val isDeleted: Boolean = false
 )
 @Serializable
 data class BackupLogRowDto(
@@ -462,8 +516,8 @@ private fun SupplierEntity.toDto() = SupplierRowDto(id, name, phone, address, cu
 private fun SupplierRowDto.toEntity() = SupplierEntity(id, name, phone, address, currentBalanceUsd, notes, createdAt, updatedAt, createdBy, isDeleted)
 private fun CustomerEntity.toDto() = CustomerRowDto(id, name, phone, address, creditLimitUsd, currentBalanceUsd, notes, createdAt, updatedAt, createdBy, isDeleted)
 private fun CustomerRowDto.toEntity() = CustomerEntity(id, name, phone, address, creditLimitUsd, currentBalanceUsd, notes, createdAt, updatedAt, createdBy, isDeleted)
-private fun ProductEntity.toDto() = ProductRowDto(id, name, sku, barcode, categoryId, subCategory, imageUri, retailUnit, wholesaleUnit, unitsPerWholesale, purchasePrice, purchaseCurrency, wholesalePrice, wholesaleCurrency, retailPrice, retailCurrency, quantity, minAlertQuantity, defaultSupplierId, notes, lastSoldAt, createdAt, updatedAt, createdBy, isDeleted)
-private fun ProductRowDto.toEntity() = ProductEntity(id, name, sku, barcode, categoryId, subCategory, imageUri, retailUnit, wholesaleUnit, unitsPerWholesale, purchasePrice, purchaseCurrency, wholesalePrice, wholesaleCurrency, retailPrice, retailCurrency, quantity, minAlertQuantity, defaultSupplierId, notes, lastSoldAt, createdAt, updatedAt, createdBy, isDeleted)
+private fun ProductEntity.toDto() = ProductRowDto(id, name, sku, barcode, internalCode, categoryId, subCategory, imageUri, retailUnit, wholesaleUnit, unitsPerWholesale, purchasePrice, purchaseCurrency, wholesalePrice, wholesaleCurrency, retailPrice, retailCurrency, quantity, minAlertQuantity, defaultSupplierId, notes, lastSoldAt, createdAt, updatedAt, createdBy, isDeleted)
+private fun ProductRowDto.toEntity(resolvedInternalCode: String = internalCode) = ProductEntity(id, name, sku, barcode, resolvedInternalCode, categoryId, subCategory, imageUri, retailUnit, wholesaleUnit, unitsPerWholesale, purchasePrice, purchaseCurrency, wholesalePrice, wholesaleCurrency, retailPrice, retailCurrency, quantity, minAlertQuantity, defaultSupplierId, notes, lastSoldAt, createdAt, updatedAt, createdBy, isDeleted)
 private fun ProductPriceEntity.toDto() = ProductPriceRowDto(id, productId, purchasePrice, purchaseCurrency, wholesalePrice, wholesaleCurrency, retailPrice, retailCurrency, exchangeRateAtChange, reason, createdAt, updatedAt, createdBy, isDeleted)
 private fun ProductPriceRowDto.toEntity() = ProductPriceEntity(id, productId, purchasePrice, purchaseCurrency, wholesalePrice, wholesaleCurrency, retailPrice, retailCurrency, exchangeRateAtChange, reason, createdAt, updatedAt, createdBy, isDeleted)
 private fun SalesInvoiceEntity.toDto() = SalesInvoiceRowDto(id, invoiceNumber, customerId, customerName, saleType, displayCurrency, exchangeRateAtCreation, subtotalUsd, discountUsd, totalUsd, paidUsd, remainingUsd, totalCostUsd, totalProfitUsd, paymentMethod, paymentStatus, isCancelled, notes, userId, userName, createdAt, updatedAt, createdBy, isDeleted)
@@ -486,8 +540,8 @@ private fun OwnerWithdrawalEntity.toDto() = WithdrawalRowDto(id, amountOriginal,
 private fun WithdrawalRowDto.toEntity() = OwnerWithdrawalEntity(id, amountOriginal, currency, exchangeRateAtCreation, amountUsd, paymentMethod, recordedByName, note, withdrawalDateAt, createdAt, updatedAt, createdBy, isDeleted)
 private fun CapitalEntity.toDto() = CapitalRowDto(id, entryType, amountOriginal, currency, exchangeRateAtCreation, amountUsd, paymentMethod, recordedByName, note, createdAt, updatedAt, createdBy, isDeleted)
 private fun CapitalRowDto.toEntity() = CapitalEntity(id, entryType, amountOriginal, currency, exchangeRateAtCreation, amountUsd, paymentMethod, recordedByName, note, createdAt, updatedAt, createdBy, isDeleted)
-private fun CashClosingEntity.toDto() = CashClosingRowDto(id, dateKey, expectedCashUsd, actualCountedUsd, varianceUsd, expectedCashSyp, actualCountedSyp, exchangeRateAtClosing, note, closedByUserId, closedByUserName, createdAt, updatedAt, createdBy, isDeleted)
-private fun CashClosingRowDto.toEntity() = CashClosingEntity(id, dateKey, expectedCashUsd, actualCountedUsd, varianceUsd, expectedCashSyp, actualCountedSyp, exchangeRateAtClosing, note, closedByUserId, closedByUserName, createdAt, updatedAt, createdBy, isDeleted)
+private fun CashClosingEntity.toDto() = CashClosingRowDto(id, dateKey, expectedCashUsd, actualCountedUsd, varianceUsd, expectedCashSyp, actualCountedSyp, exchangeRateAtClosing, note, closedByUserId, closedByUserName, openingCashUsd, cashSalesUsd, debtCollectionsUsd, outflowsAndExpensesUsd, ownerWithdrawalsUsd, isLocked, createdAt, updatedAt, createdBy, isDeleted)
+private fun CashClosingRowDto.toEntity() = CashClosingEntity(id, dateKey, expectedCashUsd, actualCountedUsd, varianceUsd, expectedCashSyp, actualCountedSyp, exchangeRateAtClosing, note, closedByUserId, closedByUserName, openingCashUsd, cashSalesUsd, debtCollectionsUsd, outflowsAndExpensesUsd, ownerWithdrawalsUsd, isLocked, createdAt, updatedAt, createdBy, isDeleted)
 private fun StockMovementEntity.toDto() = StockMovementRowDto(id, productId, productName, movementType, quantityDelta, quantityBefore, quantityAfter, unitCostUsd, referenceInvoiceId, note, userId, userName, createdAt, updatedAt, createdBy, isDeleted)
 private fun StockMovementRowDto.toEntity() = StockMovementEntity(id, productId, productName, movementType, quantityDelta, quantityBefore, quantityAfter, unitCostUsd, referenceInvoiceId, note, userId, userName, createdAt, updatedAt, createdBy, isDeleted)
 private fun StocktakeSessionEntity.toDto() = StocktakeSessionRowDto(id, title, statusMode, totalItemsCount, matchedItemsCount, varianceItemsCount, shortageUsd, surplusUsd, netVarianceUsd, exchangeRateAtStocktake, note, performedByUserId, performedByUserName, createdAt, updatedAt, createdBy, isDeleted)
@@ -504,7 +558,7 @@ private fun MonthlySummaryEntity.toDto() = MonthlySummaryRowDto(id, monthKey, to
 private fun MonthlySummaryRowDto.toEntity() = MonthlySummaryEntity(id, monthKey, totalSalesUsd, totalCostUsd, grossProfitUsd, totalExpensesUsd, netProfitUsd, withdrawalsUsd, createdAt, updatedAt, createdBy, isDeleted)
 private fun NotificationEntity.toDto() = NotificationRowDto(id, title, message, type, referenceId, isRead, createdAt, updatedAt, createdBy, isDeleted)
 private fun NotificationRowDto.toEntity() = NotificationEntity(id, title, message, type, referenceId, isRead, createdAt, updatedAt, createdBy, isDeleted)
-private fun AuditLogEntity.toDto() = AuditLogRowDto(id, userId, userName, actionType, entityType, entityId, details, createdAt, updatedAt, createdBy, isDeleted)
-private fun AuditLogRowDto.toEntity() = AuditLogEntity(id, userId, userName, actionType, entityType, entityId, details, createdAt, updatedAt, createdBy, isDeleted)
+private fun AuditLogEntity.toDto() = AuditLogRowDto(id, userId, userName, actionType, entityType, entityId, details, referenceCode, oldValue, newValue, severity, isUnusual, createdAt, updatedAt, createdBy, isDeleted)
+private fun AuditLogRowDto.toEntity() = AuditLogEntity(id, userId, userName, actionType, entityType, entityId, details, referenceCode, oldValue, newValue, severity, isUnusual, createdAt, updatedAt, createdBy, isDeleted)
 private fun BackupLogEntity.toDto() = BackupLogRowDto(id, backupType, fileName, filePathOrUri, sizeBytes, recordCount, integrityPassed, status, errorMessage, createdAt, updatedAt, createdBy, isDeleted)
 private fun BackupLogRowDto.toEntity() = BackupLogEntity(id, backupType, fileName, filePathOrUri, sizeBytes, recordCount, integrityPassed, status, errorMessage, createdAt, updatedAt, createdBy, isDeleted)

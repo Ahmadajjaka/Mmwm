@@ -61,12 +61,17 @@ class JsonPortabilityViewModel @Inject constructor(
         }
     }
 
-    fun shareDatabaseJson() {
+    fun shareDatabaseJson(compressed: Boolean = true) {
         viewModelScope.launch {
             _isBusy.value = true
-            jsonPortabilityManager.writeFullJsonToCacheFile()
+            jsonPortabilityManager.writeFullJsonToCacheFile(compressed = compressed)
                 .onSuccess { file ->
-                    _shareableFile.value = ShareableExportFile(file, "application/json")
+                    val mime = if (file.name.endsWith(".gz", ignoreCase = true)) {
+                        "application/gzip"
+                    } else {
+                        "application/json"
+                    }
+                    _shareableFile.value = ShareableExportFile(file, mime)
                 }
                 .onFailure {
                     _statusMessage.value = "فشل تجهيز ملف JSON: ${it.localizedMessage}"

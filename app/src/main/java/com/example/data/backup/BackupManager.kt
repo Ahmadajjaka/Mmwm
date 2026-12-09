@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.StatFs
 import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
@@ -20,8 +21,10 @@ import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BackupLogEntity
 import com.example.data.preferences.PreferencesRepository
 import com.example.domain.model.BackupFileInspection
+import com.example.domain.model.CompactionResultSummary
 import com.example.domain.model.LocalBackupEntry
 import com.example.domain.model.SafFolderTestResult
+import com.example.domain.model.StorageUsageSnapshot
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.firebase.Firebase
@@ -368,9 +371,47 @@ class BackupManager @Inject constructor(
         }
     }
 
+    private fun isGzipStream(file: File): Boolean {
+        if (!file.exists() || file.length() < 2L) return false
+        return runCatching {
+            file.inputStream().use { inp ->
+                val b0 = inp.read()
+                val b1 = inp.read()
+                b0 == 0x1F && b1 == 0x8B
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun decompressGzipToFile(gzFile: File, destDbFile: File) {
+        GZIPInputStream(gzFile.inputStream().buffered()).use { gzIn ->
+            destDbFile.outputStream().buffered().use { out ->
+                gzIn.copyTo(out)
+            }
+        }
+    }
+
+    private fun compressFileToGzip(sourceFile: File, destGzFile: File) {
+        GZIPOutputStream(destGzFile.outputStream().buffered()).use { gzOut ->
+            sourceFile.inputStream().buffered().use { inp ->
+                inp.copyTo(gzOut)
+            }
+        }
+    }
+
     suspend fun inspectLocalFile(file: File): Result<BackupFileInspection> = withContext(Dispatchers.IO) {
         runCatching {
-            inspectSqliteFileInternal(file, file.name, file.absolutePath)
+            if (isGzipStream(file) || file.name.endsWith(".gz", ignoreCase = true)) {
+                val staged = File(context.cacheDir, "inspect_gz_${System.currentTimeMillis()}.db")
+                try {
+                    decompressGzipToFile(file, staged)
+                    val report = inspectSqliteFileInternal(staged, file.name, file.absolutePath)
+                    report.copy(sizeBytes = file.length(), modifiedAt = file.lastModified())
+                } finally {
+                    staged.delete()
+                }
+            } else {
+                inspectSqliteFileInternal(file, file.name, file.absolutePath)
+            }
         }
     }
 
@@ -379,15 +420,24 @@ class BackupManager @Inject constructor(
             val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
             val displayName = doc?.name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "backup.db"
             val modifiedAt = doc?.lastModified()?.takeIf { it > 0 } ?: System.currentTimeMillis()
-            val staged = File(context.cacheDir, "inspect_saf_${System.currentTimeMillis()}.db")
+            val stagedRaw = File(context.cacheDir, "inspect_saf_${System.currentTimeMillis()}.tmp")
+            val stagedDb = File(context.cacheDir, "inspect_saf_${System.currentTimeMillis()}.db")
             try {
                 context.contentResolver.openInputStream(uri)?.use { inp ->
-                    staged.outputStream().use { out -> inp.copyTo(out) }
+                    stagedRaw.outputStream().buffered().use { out -> inp.copyTo(out) }
                 } ?: error("تعذر قراءة الملف المختار")
-                val report = inspectSqliteFileInternal(staged, displayName, uri.toString())
-                report.copy(modifiedAt = modifiedAt)
+                val report = if (isGzipStream(stagedRaw) || displayName.endsWith(".gz", ignoreCase = true)) {
+                    decompressGzipToFile(stagedRaw, stagedDb)
+                    inspectSqliteFileInternal(stagedDb, displayName, uri.toString())
+                        .copy(sizeBytes = stagedRaw.length(), modifiedAt = modifiedAt)
+                } else {
+                    inspectSqliteFileInternal(stagedRaw, displayName, uri.toString())
+                        .copy(modifiedAt = modifiedAt)
+                }
+                report
             } finally {
-                staged.delete()
+                stagedRaw.delete()
+                stagedDb.delete()
             }
         }
     }
@@ -402,8 +452,9 @@ class BackupManager @Inject constructor(
             systemDao.countExpenses()
     }
 
-    fun buildDefaultDatabaseExportFileName(): String =
-        "MAMO_BACKUP_${timeFmt.format(Date())}.db"
+    fun buildDefaultDatabaseExportFileName(compressed: Boolean = false): String =
+        if (compressed) "MAMO_BACKUP_${timeFmt.format(Date())}.db.gz"
+        else "MAMO_BACKUP_${timeFmt.format(Date())}.db"
 
     suspend fun exportRoomDatabaseToSafFile(
         targetUri: Uri,
@@ -490,8 +541,9 @@ class BackupManager @Inject constructor(
             runCatching {
                 val prefs = preferencesRepository.preferences.first()
                 val stamp = timeFmt.format(Date())
-                val fileName = "MAMO_BACKUP_$stamp.db"
-                val stagingFile = File(context.cacheDir, "stage_$fileName")
+                val useGzip = prefs.compressLocalBackups
+                val fileName = if (useGzip) "MAMO_BACKUP_$stamp.db.gz" else "MAMO_BACKUP_$stamp.db"
+                val stagingFile = File(context.cacheDir, "stage_$stamp.db")
 
                 val snapshotCount = createConsistentSnapshot(stagingFile)
                 val liveCount = countLiveCoreRecords()
@@ -501,7 +553,11 @@ class BackupManager @Inject constructor(
                 }
 
                 val outFile = File(backupDirectory(), fileName)
-                stagingFile.copyTo(outFile, overwrite = true)
+                if (useGzip) {
+                    compressFileToGzip(stagingFile, outFile)
+                } else {
+                    stagingFile.copyTo(outFile, overwrite = true)
+                }
                 stagingFile.delete()
 
                 var savedLocation = outFile.absolutePath
@@ -510,10 +566,11 @@ class BackupManager @Inject constructor(
                     val treeUri = prefs.safBackupTreeUri.toUri()
                     val treeDoc = DocumentFile.fromTreeUri(context, treeUri)
                         ?: error("تعذر الوصول إلى مجلد التخزين المحدد (SAF). النسخة المحلية محفوظة في ذاكرة التطبيق.")
-                    val docFile = treeDoc.createFile("application/octet-stream", fileName)
+                    val mime = if (useGzip) "application/gzip" else "application/octet-stream"
+                    val docFile = treeDoc.createFile(mime, fileName)
                         ?: error("تعذر إنشاء ملف النسخة داخل مجلد SAF المحدد.")
                     context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
-                        outFile.inputStream().use { inp -> inp.copyTo(out) }
+                        outFile.inputStream().buffered().use { inp -> inp.copyTo(out) }
                     } ?: error("تعذر الكتابة في مجلد SAF المحدد.")
                     savedLocation = docFile.uri.toString()
                     pruneSafBackups(treeDoc, prefs.backupRetentionCount)
@@ -557,9 +614,14 @@ class BackupManager @Inject constructor(
         }
     }
 
+    private fun isSqliteOrCompressedBackupExt(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower.endsWith(".db") || lower.endsWith(".db.gz")
+    }
+
     private fun isBackupFileName(name: String): Boolean {
         val isAutoOrManualName = name.startsWith("MAMO_BACKUP_") || name.startsWith("mamo_backup_")
-        return isAutoOrManualName && name.endsWith(".db")
+        return isAutoOrManualName && isSqliteOrCompressedBackupExt(name)
     }
 
     private fun pruneLocalBackups(keepCount: Int) {
@@ -583,7 +645,7 @@ class BackupManager @Inject constructor(
 
     fun listLocalBackupFiles(): List<File> {
         return backupDirectory()
-            .listFiles { f -> f.isFile && f.name.endsWith(".db") }
+            .listFiles { f -> f.isFile && isSqliteOrCompressedBackupExt(f.name) }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
     }
@@ -597,7 +659,7 @@ class BackupManager @Inject constructor(
             runCatching {
                 val treeDoc = DocumentFile.fromTreeUri(context, prefs.safBackupTreeUri.toUri())
                 treeDoc?.listFiles()
-                    ?.filter { it.isFile && it.name.orEmpty().endsWith(".db") }
+                    ?.filter { it.isFile && isSqliteOrCompressedBackupExt(it.name.orEmpty()) }
                     ?.forEach { doc ->
                         val name = doc.name ?: return@forEach
                         seenNames.add(name)
@@ -785,35 +847,186 @@ class BackupManager @Inject constructor(
     }
 
     /**
-     * Always inspects source DB + creates safety backup of current database BEFORE swapping.
+     * Always inspects source DB (decompressing .db.gz transparently if needed)
+     * + creates safety backup of current database BEFORE swapping.
      */
     suspend fun restoreFromLocalFile(sourceFile: File): Result<Long> = withContext(Dispatchers.IO) {
         backupMutex.withLock {
             runCatching {
-                val inspection = inspectSqliteFileInternal(sourceFile, sourceFile.name, sourceFile.absolutePath)
-                require(inspection.integrityOk && inspection.schemaCompatible) {
-                    "ملف النسخة الاحتياطية غير صالح أو غير متوافق: ${inspection.integrityMessage}"
+                val isCompressed = isGzipStream(sourceFile) || sourceFile.name.endsWith(".gz", ignoreCase = true)
+                val stagedDecompressed = if (isCompressed) {
+                    File(context.cacheDir, "restore_gz_${System.currentTimeMillis()}.db").also { tmp ->
+                        decompressGzipToFile(sourceFile, tmp)
+                    }
+                } else null
+
+                try {
+                    val actualDbFile = stagedDecompressed ?: sourceFile
+                    val inspection = inspectSqliteFileInternal(actualDbFile, sourceFile.name, sourceFile.absolutePath)
+                    require(inspection.integrityOk && inspection.schemaCompatible) {
+                        "ملف النسخة الاحتياطية غير صالح أو غير متوافق: ${inspection.integrityMessage}"
+                    }
+
+                    val safetyFile = File(backupDirectory(), "MAMO_SAFETY_PRE_RESTORE_${timeFmt.format(Date())}.db")
+                    createConsistentSnapshot(safetyFile)
+
+                    swapDatabaseFile(actualDbFile)
+                    inspection.recordCount
+                } finally {
+                    stagedDecompressed?.delete()
                 }
-
-                val safetyFile = File(backupDirectory(), "MAMO_SAFETY_PRE_RESTORE_${timeFmt.format(Date())}.db")
-                createConsistentSnapshot(safetyFile)
-
-                swapDatabaseFile(sourceFile)
-                inspection.recordCount
             }
         }
     }
 
     suspend fun restoreFromSafUri(uri: Uri): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
-            val staged = File(context.cacheDir, "restore_saf_${System.currentTimeMillis()}.db")
+            val doc = runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+            val nameHint = doc?.name ?: uri.lastPathSegment ?: "restore.db"
+            val ext = if (nameHint.endsWith(".gz", ignoreCase = true)) ".db.gz" else ".db"
+            val staged = File(context.cacheDir, "restore_saf_${System.currentTimeMillis()}$ext")
             try {
                 context.contentResolver.openInputStream(uri)?.use { inp ->
-                    staged.outputStream().use { out -> inp.copyTo(out) }
+                    staged.outputStream().buffered().use { out -> inp.copyTo(out) }
                 } ?: error("تعذر قراءة الملف المختار")
                 restoreFromLocalFile(staged).getOrThrow()
             } finally {
                 staged.delete()
+            }
+        }
+    }
+
+    private fun collectTemporaryCacheFiles(): List<File> {
+        val result = mutableListOf<File>()
+        val cache = context.cacheDir
+        listOf("exports", "json_exports").forEach { sub ->
+            val dir = File(cache, sub)
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.filter { it.isFile }?.let { result.addAll(it) }
+            }
+        }
+        val stagingPrefixes = listOf(
+            "mamo_import_",
+            "inspect_saf_",
+            "inspect_gz_",
+            "saf_export_",
+            "stage_",
+            "drive_stage_",
+            "restore_saf_",
+            "restore_drive_",
+            "restore_gz_"
+        )
+        cache.listFiles()?.filter { f ->
+            f.isFile && stagingPrefixes.any { f.name.startsWith(it) }
+        }?.let { result.addAll(it) }
+        return result
+    }
+
+    suspend fun measureStorageUsage(): StorageUsageSnapshot = withContext(Dispatchers.IO) {
+        val dbFile = context.getDatabasePath(MamoDatabase.DB_NAME)
+        val walFile = File("${dbFile.absolutePath}-wal")
+        val shmFile = File("${dbFile.absolutePath}-shm")
+        val dbMain = if (dbFile.exists()) dbFile.length() else 0L
+        val walSize = if (walFile.exists()) walFile.length() else 0L
+        val shmSize = if (shmFile.exists()) shmFile.length() else 0L
+
+        val backups = listLocalBackupFiles()
+        val backupsBytes = backups.sumOf { it.length() }
+        val compressedBackups = backups.count { it.name.endsWith(".gz", ignoreCase = true) }
+
+        val tempFiles = collectTemporaryCacheFiles()
+        val tempBytes = tempFiles.sumOf { it.length() }
+
+        val freeBytes = runCatching {
+            val stat = StatFs(android.os.Environment.getDataDirectory().path)
+            stat.availableBlocksLong * stat.blockSizeLong
+        }.getOrDefault(0L)
+
+        val prefs = preferencesRepository.preferences.first()
+        StorageUsageSnapshot(
+            dbTotalBytes = dbMain + walSize + shmSize,
+            dbMainBytes = dbMain,
+            walBytes = walSize,
+            shmBytes = shmSize,
+            backupsBytes = backupsBytes,
+            backupsCount = backups.size,
+            compressedBackupsCount = compressedBackups,
+            tempCacheBytes = tempBytes,
+            tempFilesCount = tempFiles.size,
+            freeStorageMb = freeBytes.toDouble() / (1024.0 * 1024.0),
+            lastCompactionAt = prefs.lastCompactionAt.takeIf { it > 0L },
+            lastCompactionSavedBytes = prefs.lastCompactionSavedBytes
+        )
+    }
+
+    suspend fun purgeTemporaryCaches(): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val tempFiles = collectTemporaryCacheFiles()
+        var deletedCount = 0
+        var freedBytes = 0L
+        tempFiles.forEach { file ->
+            val len = file.length()
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                deletedCount++
+                freedBytes += len
+            }
+        }
+        deletedCount to freedBytes
+    }
+
+    suspend fun compactAndVacuumDatabase(
+        operatorUserId: String = "ADMIN",
+        operatorUserName: String = "الإدارة",
+        purgeTempFiles: Boolean = true
+    ): Result<CompactionResultSummary> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val dbFile = context.getDatabasePath(MamoDatabase.DB_NAME)
+                val walFile = File("${dbFile.absolutePath}-wal")
+                val shmFile = File("${dbFile.absolutePath}-shm")
+                val beforeBytes = listOf(dbFile, walFile, shmFile).filter { it.exists() }.sumOf { it.length() }
+
+                val writableDb = db.openHelper.writableDatabase
+                writableDb.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                if (!writableDb.inTransaction()) {
+                    writableDb.execSQL("VACUUM")
+                }
+                writableDb.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                runCatching {
+                    writableDb.query("PRAGMA optimize").use { it.moveToFirst() }
+                }
+
+                val (deletedTemp, freedTemp) = if (purgeTempFiles) {
+                    purgeTemporaryCaches()
+                } else {
+                    0 to 0L
+                }
+
+                val afterBytes = listOf(dbFile, walFile, shmFile).filter { it.exists() }.sumOf { it.length() }
+                val savedDb = (beforeBytes - afterBytes).coerceAtLeast(0L)
+                val totalSaved = savedDb + freedTemp
+                preferencesRepository.recordStorageCompaction(totalSaved)
+
+                runCatching {
+                    systemDao.insertAuditLog(
+                        AuditLogEntity(
+                            userId = operatorUserId,
+                            userName = operatorUserName,
+                            actionType = "STORAGE_COMPACT_VACUUM",
+                            entityType = "system",
+                            entityId = "sqlite_storage",
+                            details = "ضغط قاعدة البيانات (WAL + VACUUM) وتنظيف $deletedTemp ملفات مؤقتة — إجمالي التوفير ${totalSaved / 1024} KB",
+                            createdBy = operatorUserId
+                        )
+                    )
+                }
+
+                CompactionResultSummary(
+                    beforeDbBytes = beforeBytes,
+                    afterDbBytes = afterBytes,
+                    savedDbBytes = savedDb,
+                    tempFilesDeleted = deletedTemp,
+                    freedTempBytes = freedTemp
+                )
             }
         }
     }

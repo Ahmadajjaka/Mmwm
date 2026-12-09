@@ -239,6 +239,12 @@ class SessionViewModel @Inject constructor(
         _gateState.value = AuthGateState.PinLogin
     }
 
+    suspend fun verifyAdminPin(pin: String, actionLabel: String): Boolean {
+        return withContext(Dispatchers.IO) {
+            authRepository.verifyAdminPin(pin, actionLabel).getOrDefault(false)
+        }
+    }
+
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
     fun setDigitStyle(style: DigitStyle) = viewModelScope.launch { preferencesRepository.setDigitStyle(style) }
     fun setProfitFormulaMode(mode: ProfitFormulaMode) = viewModelScope.launch { preferencesRepository.setProfitFormulaMode(mode) }

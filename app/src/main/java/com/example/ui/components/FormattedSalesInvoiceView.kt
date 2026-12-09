@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -103,6 +104,7 @@ fun FormattedSalesInvoiceDialog(
     onPrintThermal: () -> Unit,
     onPrintA4: () -> Unit,
     onSharePdf: () -> Unit,
+    onShareWhatsApp: (() -> Unit)? = null,
     onRequestReturn: (() -> Unit)? = null,
     onCancelInvoice: (() -> Unit)? = null,
     onDismiss: () -> Unit
@@ -198,6 +200,18 @@ fun FormattedSalesInvoiceDialog(
                             }
                         }
 
+                        if (onShareWhatsApp != null) {
+                            Button(
+                                onClick = onShareWhatsApp,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                                modifier = Modifier.fillMaxWidth().testTag("invoice_share_whatsapp_btn")
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("إرسال الفاتورة عبر واتساب", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
                         if ((canReturn && !invoice.isCancelled && items.isNotEmpty() && onRequestReturn != null) ||
                             (canCancel && !invoice.isCancelled && onCancelInvoice != null)
                         ) {
@@ -271,7 +285,8 @@ fun FormattedSalesInvoiceSheet(
     val totalDisp = CurrencyConverter.fromUsd(invoice.totalUsd, dispCurr, invoice.exchangeRateAtCreation)
     val paidDisp = CurrencyConverter.fromUsd(invoice.paidUsd, dispCurr, invoice.exchangeRateAtCreation)
     val remDisp = CurrencyConverter.fromUsd(invoice.remainingUsd, dispCurr, invoice.exchangeRateAtCreation)
-    val tafqeetText = ArabicNumberToWords.formatAmountInWords(totalDisp, dispCurr)
+    val activeCurrSymbol = if (dispCurr == CurrencyCode.USD) prefs.usdCurrencySymbol else prefs.localCurrencySymbol
+    val tafqeetText = ArabicNumberToWords.formatAmountInWords(totalDisp, dispCurr, customSymbol = activeCurrSymbol)
 
     val logoBitmap = remember {
         MamoInvoiceArtRenderer.renderLogoBitmap(240).asImageBitmap()
@@ -455,8 +470,8 @@ fun FormattedSalesInvoiceSheet(
                             InvoiceMetaIcon(Icons.Filled.CurrencyExchange)
                             Text("العملة:", color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
                             Spacer(Modifier.width(8.dp))
-                            InvoiceCheckBoxLabel("SYP", isSyp)
-                            InvoiceCheckBoxLabel("USD", !isSyp)
+                            InvoiceCheckBoxLabel(prefs.localCurrencySymbol, isSyp)
+                            InvoiceCheckBoxLabel(prefs.usdCurrencySymbol, !isSyp)
                         }
                     }
 
@@ -543,11 +558,11 @@ fun FormattedSalesInvoiceSheet(
                             TableDivider()
                             TableBodyCell(NumberFormatter.formatNumber(item.quantity, 2, prefs.digitStyle), 0.65f, bold = false)
                             TableDivider()
-                            TableBodyCell(NumberFormatter.formatInvoiceCurrency(unitDisp, dispCurr, prefs.digitStyle), 0.98f, bold = false)
+                            TableBodyCell(NumberFormatter.formatInvoiceCurrency(unitDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), 0.98f, bold = false)
                             TableDivider()
-                            TableBodyCell(NumberFormatter.formatInvoiceCurrency(discDisp, dispCurr, prefs.digitStyle), 0.85f, bold = false)
+                            TableBodyCell(NumberFormatter.formatInvoiceCurrency(discDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), 0.85f, bold = false)
                             TableDivider()
-                            TableBodyCell(NumberFormatter.formatInvoiceCurrency(lineDisp, dispCurr, prefs.digitStyle), 1.0f, bold = true)
+                            TableBodyCell(NumberFormatter.formatInvoiceCurrency(lineDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), 1.0f, bold = true)
                         }
                     }
                 }
@@ -566,13 +581,13 @@ fun FormattedSalesInvoiceSheet(
                             .border(1.dp, InvoiceNavy, RoundedCornerShape(4.dp))
                             .clip(RoundedCornerShape(4.dp))
                     ) {
-                        InvoiceTotalRow("إجمالي قيمة المواد:", NumberFormatter.formatInvoiceCurrency(subtotalDisp, dispCurr, prefs.digitStyle), highlight = false)
+                        InvoiceTotalRow("إجمالي قيمة المواد:", NumberFormatter.formatInvoiceCurrency(subtotalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), highlight = false)
                         HorizontalDivider(color = InvoiceNavy, thickness = 0.8.dp)
-                        InvoiceTotalRow("المجموع النهائي:", NumberFormatter.formatInvoiceCurrency(totalDisp, dispCurr, prefs.digitStyle), highlight = true)
+                        InvoiceTotalRow("المجموع النهائي:", NumberFormatter.formatInvoiceCurrency(totalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), highlight = true)
                         HorizontalDivider(color = InvoiceNavy, thickness = 0.8.dp)
-                        InvoiceTotalRow("المبلغ المدفوع:", NumberFormatter.formatInvoiceCurrency(paidDisp, dispCurr, prefs.digitStyle), highlight = false)
+                        InvoiceTotalRow("المبلغ المدفوع:", NumberFormatter.formatInvoiceCurrency(paidDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), highlight = false)
                         HorizontalDivider(color = InvoiceNavy, thickness = 0.8.dp)
-                        InvoiceTotalRow("المبلغ المتبقي:", NumberFormatter.formatInvoiceCurrency(remDisp, dispCurr, prefs.digitStyle), highlight = false)
+                        InvoiceTotalRow("المبلغ المتبقي:", NumberFormatter.formatInvoiceCurrency(remDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), highlight = false)
                     }
 
                     Surface(

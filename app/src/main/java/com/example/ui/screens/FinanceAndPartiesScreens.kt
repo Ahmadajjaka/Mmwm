@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.DateRange
@@ -62,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -91,7 +93,9 @@ fun PartiesAndDebtsScreen(
     onPayDebt: (String, Double, CurrencyCode, String?) -> Unit,
     onShareStatementPdf: (String, String, Boolean, Double) -> Unit,
     onUpdateDebtDueDate: (String, Long?) -> Unit = { _, _ -> },
-    onDeleteSupplier: ((String, () -> Unit) -> Unit)? = null
+    onDeleteSupplier: ((String, () -> Unit) -> Unit)? = null,
+    onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null,
+    onShareStatementWhatsApp: ((String, String, Boolean, Double, String?) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
@@ -99,6 +103,7 @@ fun PartiesAndDebtsScreen(
     var showAddCustomer by remember { mutableStateOf(false) }
     var showAddSupplier by remember { mutableStateOf(false) }
     var supplierToDelete by remember { mutableStateOf<SupplierEntity?>(null) }
+    var supplierPinTarget by remember { mutableStateOf<SupplierEntity?>(null) }
     var payingDebt by remember { mutableStateOf<DebtEntity?>(null) }
     var editingDueDebt by remember { mutableStateOf<DebtEntity?>(null) }
 
@@ -159,10 +164,29 @@ fun PartiesAndDebtsScreen(
                                                 color = if (cust.currentBalanceUsd > 0) ext.profit else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        IconButton(onClick = {
-                                            onShareStatementPdf(cust.id, cust.name, true, cust.currentBalanceUsd)
-                                        }) {
-                                            Icon(Icons.Filled.Share, contentDescription = "مشاركة كشف حساب")
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (onShareStatementWhatsApp != null) {
+                                                IconButton(
+                                                    onClick = {
+                                                        onShareStatementWhatsApp(cust.id, cust.name, true, cust.currentBalanceUsd, cust.phone)
+                                                    },
+                                                    modifier = Modifier.size(48.dp).testTag("customer_whatsapp_btn_${cust.id}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.Send,
+                                                        contentDescription = "إرسال كشف حساب عبر واتساب",
+                                                        tint = Color(0xFF16A34A)
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    onShareStatementPdf(cust.id, cust.name, true, cust.currentBalanceUsd)
+                                                },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Share, contentDescription = "مشاركة كشف حساب")
+                                            }
                                         }
                                     }
                                 }
@@ -198,9 +222,26 @@ fun PartiesAndDebtsScreen(
                                             )
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(onClick = {
-                                                onShareStatementPdf(sup.id, sup.name, false, sup.currentBalanceUsd)
-                                            }) {
+                                            if (onShareStatementWhatsApp != null) {
+                                                IconButton(
+                                                    onClick = {
+                                                        onShareStatementWhatsApp(sup.id, sup.name, false, sup.currentBalanceUsd, sup.phone)
+                                                    },
+                                                    modifier = Modifier.size(48.dp).testTag("supplier_whatsapp_btn_${sup.id}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.Send,
+                                                        contentDescription = "إرسال كشف حساب عبر واتساب",
+                                                        tint = Color(0xFF16A34A)
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    onShareStatementPdf(sup.id, sup.name, false, sup.currentBalanceUsd)
+                                                },
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
                                                 Icon(Icons.Filled.Share, contentDescription = "مشاركة كشف حساب")
                                             }
                                             if (onDeleteSupplier != null) {
@@ -356,8 +397,12 @@ fun PartiesAndDebtsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteSupplier?.invoke(sup.id) {}
                         supplierToDelete = null
+                        if (onVerifyAdminPin != null) {
+                            supplierPinTarget = sup
+                        } else {
+                            onDeleteSupplier?.invoke(sup.id) {}
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ext.loss),
                     modifier = Modifier.testTag("parties_confirm_delete_supplier_btn")
@@ -365,6 +410,21 @@ fun PartiesAndDebtsScreen(
             },
             dismissButton = { TextButton(onClick = { supplierToDelete = null }) { Text("إلغاء") } }
         )
+    }
+
+    supplierPinTarget?.let { sup ->
+        if (onVerifyAdminPin != null) {
+            com.example.ui.components.AdminPinVerificationDialog(
+                title = "رمز المدير لحذف المورّد",
+                actionDescription = "أرشفة أو حذف المورّد (${sup.name}) يتطلب رمز PIN المدير.",
+                onVerifyPin = { pin -> onVerifyAdminPin(pin, "حذف المورّد: ${sup.name}") },
+                onVerified = {
+                    supplierPinTarget = null
+                    onDeleteSupplier?.invoke(sup.id) {}
+                },
+                onDismiss = { supplierPinTarget = null }
+            )
+        }
     }
 
     payingDebt?.let { debt ->
@@ -454,7 +514,8 @@ fun CashLedgerAndExpensesScreen(
     onAddExpense: (String, Double, CurrencyCode, Boolean, String?, String?, String, String?) -> Unit,
     onAddWithdrawal: (Double, CurrencyCode, String?) -> Unit,
     onAddCapital: (String, Double, CurrencyCode, String?) -> Unit,
-    onCloseCash: (Double, Double, String?) -> Unit
+    onCloseCash: (Double, Double, String?) -> Unit,
+    onOpenCashClosingScreen: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
@@ -523,7 +584,13 @@ fun CashLedgerAndExpensesScreen(
                         }
                         item {
                             Button(
-                                onClick = { showCashClosingDialog = true },
+                                onClick = {
+                                    if (onOpenCashClosingScreen != null) {
+                                        onOpenCashClosingScreen()
+                                    } else {
+                                        showCashClosingDialog = true
+                                    }
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
                                 modifier = Modifier.fillMaxWidth().height(50.dp)
                             ) {

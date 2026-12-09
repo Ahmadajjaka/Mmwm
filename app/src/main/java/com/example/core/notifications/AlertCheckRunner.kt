@@ -53,9 +53,11 @@ class AlertCheckRunner @Inject constructor(
         // 50,000+ Scale-Safe Low Stock Check using SQL COUNT + LIMIT 5 preview
         var lowStockCount = 0
         if (prefs.lowStockNotificationsEnabled) {
-            lowStockCount = inventoryDao.getReorderProductsCountOnce()
+            val useGlobal = if (prefs.applyGlobalLowStockThreshold) 1 else 0
+            val threshold = prefs.lowStockThreshold.coerceAtLeast(0.0)
+            lowStockCount = inventoryDao.getReorderProductsCountOnce(useGlobal, threshold)
             if (lowStockCount > 0) {
-                val preview = inventoryDao.getReorderProductsPreviewOnce(5)
+                val preview = inventoryDao.getReorderProductsPreviewOnce(5, useGlobal, threshold)
                 val previewText = preview.joinToString(" • ") { p ->
                     val qStr = NumberFormatter.formatNumber(p.quantity, 1, prefs.digitStyle)
                     "${p.name} ($qStr ${p.retailUnit})"
@@ -89,7 +91,13 @@ class AlertCheckRunner @Inject constructor(
                 overdueDebtsCount = previewDebts.count { (it.dueDateAt ?: now) < now }
                 val lines = previewDebts.joinToString(" • ") { d ->
                     val role = if (d.partyType == "CUSTOMER") "لنا" else "علينا"
-                    val amt = NumberFormatter.formatDualCurrency(d.remainingAmountUsd, latestRate, prefs.digitStyle)
+                    val amt = NumberFormatter.formatDualCurrency(
+                        amountUsd = d.remainingAmountUsd,
+                        usdToSypRate = latestRate,
+                        digitStyle = prefs.digitStyle,
+                        usdSymbol = prefs.usdCurrencySymbol,
+                        localSymbol = prefs.localCurrencySymbol
+                    )
                     "${d.partyName} ($role: $amt)"
                 }
                 val title = if (overdueDebtsCount > 0) {

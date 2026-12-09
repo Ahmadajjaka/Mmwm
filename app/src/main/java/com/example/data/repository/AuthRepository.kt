@@ -16,7 +16,9 @@ import androidx.credentials.exceptions.GetCredentialProviderConfigurationExcepti
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.room.withTransaction
+import com.example.core.notifications.LocalAlertNotifier
 import com.example.core.security.PinSecurity
+import com.example.core.security.UnusualActivityDetector
 import com.example.data.local.MamoDatabase
 import com.example.data.local.dao.ExchangeRateDao
 import com.example.data.local.dao.InventoryDao
@@ -25,6 +27,7 @@ import com.example.data.local.dao.UserDao
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ExchangeRateEntity
+import com.example.data.local.entity.NotificationEntity
 import com.example.data.local.entity.UserEntity
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.UserRole
@@ -67,8 +70,25 @@ class AuthRepository @Inject constructor(
     private val userDao: UserDao,
     private val inventoryDao: InventoryDao,
     private val exchangeRateDao: ExchangeRateDao,
-    private val systemDao: SystemDao
+    private val systemDao: SystemDao,
+    private val localAlertNotifier: LocalAlertNotifier
 ) {
+    constructor(
+        context: Context,
+        db: MamoDatabase,
+        userDao: UserDao,
+        inventoryDao: InventoryDao,
+        exchangeRateDao: ExchangeRateDao,
+        systemDao: SystemDao
+    ) : this(
+        context = context,
+        db = db,
+        userDao = userDao,
+        inventoryDao = inventoryDao,
+        exchangeRateDao = exchangeRateDao,
+        systemDao = systemDao,
+        localAlertNotifier = LocalAlertNotifier.noop()
+    )
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -77,6 +97,9 @@ class AuthRepository @Inject constructor(
 
     private val _activeSession = MutableStateFlow<ActiveSession?>(null)
     val activeSession: StateFlow<ActiveSession?> = _activeSession.asStateFlow()
+
+    @Volatile
+    private var consecutiveFailedPinAttempts: Int = 0
 
     val allUsers: Flow<List<UserEntity>> = userDao.observeAllUsers()
     val activeUsers: Flow<List<UserEntity>> = userDao.observeActiveUsers()
@@ -229,9 +252,39 @@ class AuthRepository @Inject constructor(
             user.pinHash
         )
 
-        require(ok) {
-            "رمز PIN غير صحيح"
+        if (!ok) {
+            consecutiveFailedPinAttempts++
+            val isUnusual = consecutiveFailedPinAttempts >= UnusualActivityDetector.FAILED_PIN_ALERT_THRESHOLD
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = user.id,
+                    userName = user.name,
+                    actionType = "FAILED_PIN_LOGIN",
+                    entityType = "users",
+                    entityId = user.id,
+                    details = "محاولة دخول فاشلة برمز PIN للمستخدم: ${user.name} (محاولة #$consecutiveFailedPinAttempts)",
+                    severity = if (isUnusual) "CRITICAL" else "WARNING",
+                    isUnusual = isUnusual,
+                    createdBy = user.id
+                )
+            )
+            if (isUnusual) {
+                val title = "تنبيه أمني: محاولات PIN متكررة فاشلة"
+                val message = "تم تسجيل $consecutiveFailedPinAttempts محاولات دخول فاشلة للحساب (${user.name})."
+                systemDao.insertNotification(
+                    NotificationEntity(
+                        title = title,
+                        message = message,
+                        type = "SECURITY_ALERT",
+                        referenceId = user.id,
+                        createdBy = user.id
+                    )
+                )
+                localAlertNotifier.notifyUnusualActivity(title, message, isCritical = true)
+            }
+            error("رمز PIN غير صحيح")
         }
+        consecutiveFailedPinAttempts = 0
 
         val role = if (user.role == UserRole.ADMIN.name) {
             UserRole.ADMIN
@@ -398,6 +451,10 @@ class AuthRepository @Inject constructor(
             target.pinSalt to target.pinHash
         }
 
+        val oldPerms = runCatching {
+            json.decodeFromString(WorkerPermissions.serializer(), target.permissionsJson)
+        }.getOrDefault(WorkerPermissions.DEFAULT_WORKER)
+
         val updated = target.copy(
             role = UserRole.WORKER.name,
             pinSalt = salt,
@@ -411,6 +468,8 @@ class AuthRepository @Inject constructor(
 
         userDao.updateUser(updated)
 
+        val oldSummary = formatPermissionsSummary(oldPerms)
+        val newSummary = formatPermissionsSummary(permissions) + if (!newPin.isNullOrBlank()) " + تغيير PIN" else ""
         systemDao.insertAuditLog(
             AuditLogEntity(
                 userId = current.user.id,
@@ -419,10 +478,87 @@ class AuthRepository @Inject constructor(
                 entityType = "users",
                 entityId = workerId,
                 details = "تحديث صلاحيات العامل: ${target.name}",
+                oldValue = oldSummary,
+                newValue = newSummary,
+                severity = "WARNING",
                 createdBy = current.user.id
             )
         )
     }
+
+    /**
+     * Verifies the single store Admin PIN for sensitive operations, financial reports,
+     * and Settings protection — never modifies session role or allows worker elevation.
+     */
+    suspend fun verifyAdminPin(
+        pin: String,
+        actionLabel: String
+    ): Result<Boolean> = runCatching {
+        val admin = userDao.getAdminUser()
+            ?: error("حساب المدير غير مهيأ")
+        val current = _activeSession.value
+        val actorId = current?.user?.id ?: admin.id
+        val actorName = current?.user?.name ?: admin.name
+
+        val ok = PinSecurity.verifyPin(pin, admin.pinSalt, admin.pinHash)
+        if (ok) {
+            consecutiveFailedPinAttempts = 0
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = actorId,
+                    userName = actorName,
+                    actionType = "ADMIN_PIN_AUTHORIZED",
+                    entityType = "security",
+                    entityId = admin.id,
+                    details = "تفويض رمز PIN المدير لعملية: $actionLabel",
+                    severity = "INFO",
+                    isUnusual = false,
+                    createdBy = actorId
+                )
+            )
+            true
+        } else {
+            consecutiveFailedPinAttempts++
+            val unusual = consecutiveFailedPinAttempts >= UnusualActivityDetector.FAILED_PIN_ALERT_THRESHOLD
+            systemDao.insertAuditLog(
+                AuditLogEntity(
+                    userId = actorId,
+                    userName = actorName,
+                    actionType = "FAILED_ADMIN_PIN",
+                    entityType = "security",
+                    entityId = admin.id,
+                    details = "فشل التحقق من رمز PIN المدير لعملية: $actionLabel (محاولة #$consecutiveFailedPinAttempts)",
+                    severity = if (unusual) "CRITICAL" else "WARNING",
+                    isUnusual = unusual,
+                    createdBy = actorId
+                )
+            )
+            if (unusual) {
+                val title = "تنبيه: محاولات متكررة لرمز المدير"
+                val message = "فشل إدخال رمز PIN المدير $consecutiveFailedPinAttempts مرات أثناء ($actionLabel) بواسطة $actorName."
+                systemDao.insertNotification(
+                    NotificationEntity(
+                        title = title,
+                        message = message,
+                        type = "SECURITY_ALERT",
+                        referenceId = actorId,
+                        createdBy = actorId
+                    )
+                )
+                localAlertNotifier.notifyUnusualActivity(title, message, isCritical = true)
+            }
+            false
+        }
+    }
+
+    private fun formatPermissionsSummary(p: WorkerPermissions): String = buildList {
+        if (p.canCreateSale) add("بيع")
+        if (p.canViewCostPrice) add("تكلفة")
+        if (p.canViewProfits) add("أرباح")
+        if (p.canEditPrices) add("تعديل أسعار")
+        if (p.canCancelInvoice) add("إلغاء فواتير")
+        if (p.canViewReports) add("تقارير")
+    }.joinToString("، ").ifBlank { "دون صلاحيات" }
 
     suspend fun toggleWorkerActive(
         workerId: String,
@@ -457,6 +593,9 @@ class AuthRepository @Inject constructor(
                 entityType = "users",
                 entityId = workerId,
                 details = "${if (active) "تفعيل" else "إيقاف"} العامل: ${target.name}",
+                oldValue = if (target.isActive) "نشط" else "موقوف",
+                newValue = if (active) "نشط" else "موقوف",
+                severity = "WARNING",
                 createdBy = current.user.id
             )
         )
@@ -490,6 +629,10 @@ class AuthRepository @Inject constructor(
                 entityType = "users",
                 entityId = workerId,
                 details = "حذف حساب العامل: ${target.name}",
+                oldValue = "حساب عامل نشط",
+                newValue = "محذوف",
+                severity = "WARNING",
+                isUnusual = false,
                 createdBy = current.user.id
             )
         )

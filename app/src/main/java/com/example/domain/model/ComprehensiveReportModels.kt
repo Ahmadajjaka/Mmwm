@@ -313,6 +313,68 @@ data class ComprehensiveChartBundle(
 )
 
 @Serializable
+data class PeriodComparisonMetric(
+    val label: String,
+    val currentUsd: Double,
+    val previousUsd: Double,
+    val deltaUsd: Double,
+    val deltaPercent: Double? = null
+)
+
+@Serializable
+data class PeriodComparisonSummary(
+    val previousPeriodLabel: String = "",
+    val salesComparison: PeriodComparisonMetric? = null,
+    val purchasesComparison: PeriodComparisonMetric? = null,
+    val grossProfitComparison: PeriodComparisonMetric? = null,
+    val netProfitComparison: PeriodComparisonMetric? = null,
+    val collectedCashComparison: PeriodComparisonMetric? = null,
+    val expensesComparison: PeriodComparisonMetric? = null
+)
+
+@Serializable
+data class CategoryProfitMetric(
+    val categoryId: String,
+    val categoryName: String,
+    val soldQuantity: Double,
+    val revenueUsd: Double,
+    val cogsUsd: Double,
+    val realizedProfitUsd: Double,
+    val marginPercent: Double,
+    val sharePercent: Double
+)
+
+@Serializable
+data class EmployeePerformanceMetric(
+    val userId: String,
+    val userName: String,
+    val role: String = "WORKER",
+    val invoiceCount: Int,
+    val salesUsd: Double,
+    val costUsd: Double,
+    val realizedProfitUsd: Double,
+    val cashCollectedUsd: Double,
+    val creditSalesUsd: Double,
+    val returnsCount: Int = 0,
+    val returnsUsd: Double = 0.0,
+    val discountGivenUsd: Double = 0.0,
+    val sensitiveAuditCount: Int = 0,
+    val unusualAuditCount: Int = 0,
+    val evaluationSummary: String = ""
+)
+
+@Serializable
+data class CashClosingSummaryMetric(
+    val id: String,
+    val closingDateKey: String,
+    val expectedCashUsd: Double,
+    val actualCountedUsd: Double,
+    val varianceUsd: Double,
+    val closedByUserName: String,
+    val createdAt: Long
+)
+
+@Serializable
 data class ComprehensiveFinancialReport(
     val generatedAt: Long,
     val periodMode: String,
@@ -334,5 +396,10 @@ data class ComprehensiveFinancialReport(
     val lowStockProductsCount: Int,
     val reorderAlertProductsCount: Int,
     val stagnantProductsCount: Int,
-    val totalProductsCount: Int
+    val totalProductsCount: Int,
+    val momComparison: PeriodComparisonSummary? = null,
+    val yoyComparison: PeriodComparisonSummary? = null,
+    val categoryProfits: List<CategoryProfitMetric> = emptyList(),
+    val employeePerformances: List<EmployeePerformanceMetric> = emptyList(),
+    val cashClosingsInPeriod: List<CashClosingSummaryMetric> = emptyList()
 )

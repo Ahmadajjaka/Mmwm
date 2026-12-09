@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.example.core.export.SpreadsheetEngine
 import com.example.core.notifications.LocalAlertNotifier
 import com.example.core.notifications.LowStockAlertItem
+import com.example.core.security.UnusualActivityDetector
 import com.example.data.local.MamoDatabase
 import com.example.data.local.dao.CategoryProductCountRow
 import com.example.data.local.dao.CategoryValuationRow
@@ -62,8 +63,26 @@ class InventoryRepository @Inject constructor(
     private val exchangeRateDao: ExchangeRateDao,
     private val financeDao: FinanceDao,
     private val systemDao: SystemDao,
-    private val localAlertNotifier: LocalAlertNotifier
+    private val localAlertNotifier: LocalAlertNotifier,
+    private val unusualActivityDetector: UnusualActivityDetector
 ) {
+    constructor(
+        db: MamoDatabase,
+        inventoryDao: InventoryDao,
+        exchangeRateDao: ExchangeRateDao,
+        financeDao: FinanceDao,
+        systemDao: SystemDao,
+        localAlertNotifier: LocalAlertNotifier
+    ) : this(
+        db = db,
+        inventoryDao = inventoryDao,
+        exchangeRateDao = exchangeRateDao,
+        financeDao = financeDao,
+        systemDao = systemDao,
+        localAlertNotifier = localAlertNotifier,
+        unusualActivityDetector = UnusualActivityDetector(systemDao, localAlertNotifier)
+    )
+
     constructor(
         db: MamoDatabase,
         inventoryDao: InventoryDao,
@@ -76,8 +95,18 @@ class InventoryRepository @Inject constructor(
         exchangeRateDao = exchangeRateDao,
         financeDao = financeDao,
         systemDao = systemDao,
-        localAlertNotifier = LocalAlertNotifier.noop()
+        localAlertNotifier = LocalAlertNotifier.noop(),
+        unusualActivityDetector = UnusualActivityDetector(systemDao, LocalAlertNotifier.noop())
     )
+
+    private fun nextUniqueInternalCode(usedCodes: MutableSet<String>, startSeed: Int = usedCodes.size + 1): String {
+        var seq = startSeed.coerceAtLeast(1)
+        while (true) {
+            val candidate = "MM-${seq.toString().padStart(6, '0')}"
+            if (usedCodes.add(candidate)) return candidate
+            seq++
+        }
+    }
     val categories: Flow<List<CategoryEntity>> = inventoryDao.observeCategories()
     val products: Flow<List<ProductEntity>> = inventoryDao.observeProducts()
     val activeProductCount: Flow<Int> = inventoryDao.observeActiveProductCount()
@@ -98,14 +127,18 @@ class InventoryRepository @Inject constructor(
         onlyInStock: Boolean,
         stockFilter: String = "ALL",
         stagnantCutoff: Long = 0L,
-        limit: Int = 50
+        limit: Int = 50,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
     ): Flow<List<ProductEntity>> = inventoryDao.observeProductsPaged(
         query = query.trim(),
         categoryId = categoryId,
         onlyInStock = if (onlyInStock) 1 else 0,
         stockFilter = stockFilter,
         stagnantCutoff = stagnantCutoff,
-        limit = limit
+        limit = limit,
+        useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+        globalThreshold = globalThreshold.coerceAtLeast(0.0)
     )
 
     fun observeFilteredProductsCount(
@@ -113,13 +146,17 @@ class InventoryRepository @Inject constructor(
         categoryId: String?,
         onlyInStock: Boolean,
         stockFilter: String = "ALL",
-        stagnantCutoff: Long = 0L
+        stagnantCutoff: Long = 0L,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
     ): Flow<Int> = inventoryDao.observeFilteredProductsCount(
         query = query.trim(),
         categoryId = categoryId,
         onlyInStock = if (onlyInStock) 1 else 0,
         stockFilter = stockFilter,
-        stagnantCutoff = stagnantCutoff
+        stagnantCutoff = stagnantCutoff,
+        useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+        globalThreshold = globalThreshold.coerceAtLeast(0.0)
     )
 
     suspend fun getProductsPagedOnce(
@@ -129,7 +166,9 @@ class InventoryRepository @Inject constructor(
         stockFilter: String = "ALL",
         stagnantCutoff: Long = 0L,
         limit: Int = 50,
-        offset: Int = 0
+        offset: Int = 0,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
     ): List<ProductEntity> = withContext(Dispatchers.IO) {
         inventoryDao.getProductsPagedOnce(
             query = query.trim(),
@@ -138,7 +177,9 @@ class InventoryRepository @Inject constructor(
             stockFilter = stockFilter,
             stagnantCutoff = stagnantCutoff,
             limit = limit,
-            offset = offset
+            offset = offset,
+            useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+            globalThreshold = globalThreshold.coerceAtLeast(0.0)
         )
     }
 
@@ -148,7 +189,7 @@ class InventoryRepository @Inject constructor(
     }
 
     suspend fun getProductByBarcodeOrSku(code: String): ProductEntity? = withContext(Dispatchers.IO) {
-        val clean = code.trim()
+        val clean = com.example.core.printing.QrCodeGenerator.extractLookupCode(code)
         if (clean.isEmpty()) null else inventoryDao.getProductByBarcodeOrSku(clean)
     }
 
@@ -156,14 +197,16 @@ class InventoryRepository @Inject constructor(
         nameOrQuery: String,
         barcode: String? = null
     ): ProductEntity? = withContext(Dispatchers.IO) {
-        val cleanBc = barcode?.trim()?.takeIf { it.isNotBlank() }
+        val cleanBc = barcode
+            ?.let { com.example.core.printing.QrCodeGenerator.extractLookupCode(it) }
+            ?.takeIf { it.isNotBlank() }
         if (cleanBc != null) {
-            inventoryDao.getProductByBarcode(cleanBc)?.let { return@withContext it }
+            inventoryDao.getProductByBarcodeOrSku(cleanBc)?.let { return@withContext it }
         }
-        val cleanName = nameOrQuery.trim()
+        val cleanName = com.example.core.printing.QrCodeGenerator.extractLookupCode(nameOrQuery)
         if (cleanName.isEmpty()) return@withContext null
-        // Check exact barcode match if the user typed a barcode into the name/search box
-        inventoryDao.getProductByBarcode(cleanName)?.let { return@withContext it }
+        // Check exact internalCode/barcode match if the user scanned or typed a code into search
+        inventoryDao.getProductByBarcodeOrSku(cleanName)?.let { return@withContext it }
         val normalizedTarget = SpreadsheetEngine.normalizeArabicNameKey(cleanName)
         val candidates = inventoryDao.getProductsPagedOnce(
             query = cleanName,
@@ -184,19 +227,47 @@ class InventoryRepository @Inject constructor(
         }
     }
 
-    fun observeInventorySummaryStats(rate: Double, stagnantCutoff: Long): Flow<InventorySummaryStatsRow> =
-        inventoryDao.observeInventorySummaryStats(rate.coerceAtLeast(1.0), stagnantCutoff)
+    fun observeInventorySummaryStats(
+        rate: Double,
+        stagnantCutoff: Long,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
+    ): Flow<InventorySummaryStatsRow> =
+        inventoryDao.observeInventorySummaryStats(
+            rate = rate.coerceAtLeast(1.0),
+            stagnantCutoff = stagnantCutoff,
+            useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+            globalThreshold = globalThreshold.coerceAtLeast(0.0)
+        )
 
-    suspend fun getInventorySummaryStatsOnce(rate: Double, stagnantCutoff: Long): InventorySummaryStatsRow =
+    suspend fun getInventorySummaryStatsOnce(
+        rate: Double,
+        stagnantCutoff: Long,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
+    ): InventorySummaryStatsRow =
         withContext(Dispatchers.IO) {
-            inventoryDao.getInventorySummaryStatsOnce(rate.coerceAtLeast(1.0), stagnantCutoff)
+            inventoryDao.getInventorySummaryStatsOnce(
+                rate = rate.coerceAtLeast(1.0),
+                stagnantCutoff = stagnantCutoff,
+                useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+                globalThreshold = globalThreshold.coerceAtLeast(0.0)
+            )
         }
 
     fun observeOutOfStockPreview(limit: Int = 20): Flow<List<ProductEntity>> =
         inventoryDao.observeOutOfStockPreview(limit)
 
-    fun observeLowStockPreview(limit: Int = 20): Flow<List<ProductEntity>> =
-        inventoryDao.observeLowStockPreview(limit)
+    fun observeLowStockPreview(
+        limit: Int = 20,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
+    ): Flow<List<ProductEntity>> =
+        inventoryDao.observeLowStockPreview(
+            limit = limit,
+            useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+            globalThreshold = globalThreshold.coerceAtLeast(0.0)
+        )
 
     fun observeStagnantPreview(stagnantCutoff: Long, limit: Int = 20): Flow<List<ProductEntity>> =
         inventoryDao.observeStagnantPreview(stagnantCutoff, limit)
@@ -204,14 +275,56 @@ class InventoryRepository @Inject constructor(
     suspend fun getOutOfStockPreviewOnce(limit: Int = 5): List<ProductEntity> =
         withContext(Dispatchers.IO) { inventoryDao.getOutOfStockPreviewOnce(limit) }
 
-    suspend fun getLowStockPreviewOnce(limit: Int = 5): List<ProductEntity> =
-        withContext(Dispatchers.IO) { inventoryDao.getLowStockPreviewOnce(limit) }
+    suspend fun getLowStockPreviewOnce(
+        limit: Int = 5,
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
+    ): List<ProductEntity> =
+        withContext(Dispatchers.IO) {
+            inventoryDao.getLowStockPreviewOnce(
+                limit = limit,
+                useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+                globalThreshold = globalThreshold.coerceAtLeast(0.0)
+            )
+        }
 
     suspend fun getStagnantPreviewOnce(stagnantCutoff: Long, limit: Int = 5): List<ProductEntity> =
         withContext(Dispatchers.IO) { inventoryDao.getStagnantPreviewOnce(stagnantCutoff, limit) }
 
-    suspend fun getAllReorderProductsOnce(): List<ProductEntity> =
-        withContext(Dispatchers.IO) { inventoryDao.getAllReorderProductsOnce() }
+    suspend fun getAllReorderProductsOnce(
+        useGlobalThreshold: Boolean = false,
+        globalThreshold: Double = 5.0
+    ): List<ProductEntity> =
+        withContext(Dispatchers.IO) {
+            inventoryDao.getAllReorderProductsOnce(
+                useGlobalThreshold = if (useGlobalThreshold) 1 else 0,
+                globalThreshold = globalThreshold.coerceAtLeast(0.0)
+            )
+        }
+
+    suspend fun applyLowStockThresholdToAllProducts(
+        threshold: Double,
+        userId: String,
+        userName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safe = threshold.coerceAtLeast(0.0)
+            db.withTransaction {
+                inventoryDao.updateAllProductsMinAlertQuantity(safe)
+                systemDao.insertAuditLog(
+                    AuditLogEntity(
+                        userId = userId,
+                        userName = userName,
+                        actionType = "UPDATE_LOW_STOCK_THRESHOLD",
+                        entityType = "products",
+                        entityId = "ALL",
+                        details = "تحديث حد التنبيه لجميع الأصناف إلى $safe",
+                        createdBy = userId
+                    )
+                )
+            }
+        }
+    }
 
     suspend fun getProductsChunk(limit: Int, offset: Int): List<ProductEntity> =
         withContext(Dispatchers.IO) { inventoryDao.getProductsChunk(limit, offset) }
@@ -314,6 +427,7 @@ class InventoryRepository @Inject constructor(
                     }
                 }
 
+                val previousRate = existingForDate?.usdToSypRate ?: exchangeRateDao.getLatestRate()?.usdToSypRate
                 systemDao.insertAuditLog(
                     AuditLogEntity(
                         userId = userId,
@@ -322,6 +436,10 @@ class InventoryRepository @Inject constructor(
                         entityType = "exchange_rates",
                         entityId = entry.id,
                         details = "اعتماد سعر صرف يوم $dateKey: $usdToSypRate ل.س",
+                        referenceCode = dateKey,
+                        oldValue = previousRate?.let { "${NumberFormatter.formatNumber(it, 0)} ل.س" },
+                        newValue = "${NumberFormatter.formatNumber(usdToSypRate, 0)} ل.س",
+                        severity = "WARNING",
                         createdBy = userId
                     )
                 )
@@ -357,30 +475,39 @@ class InventoryRepository @Inject constructor(
         val rate = getCurrentRateOrDefault()
         val now = System.currentTimeMillis()
         val cleanSku = product.sku.ifBlank { "MAMO-${now.toString().takeLast(6)}" }
-        val target = product.copy(
-            sku = cleanSku,
-            updatedAt = now,
-            createdBy = if (isNew) userId else product.createdBy
-        )
+        val target = db.withTransaction {
+            val previous = if (isNew) null else inventoryDao.getProductById(product.id)
+            val resolvedInternalCode = if (!isNew && previous != null && previous.internalCode.isNotBlank()) {
+                previous.internalCode
+            } else {
+                val used = inventoryDao.getAllInternalCodesOnce().toMutableSet()
+                val req = product.internalCode.trim()
+                val isAutoDefault = req.matches(Regex("^MM-[0-9A-F]{10}$"))
+                if (req.isNotBlank() && !isAutoDefault && used.add(req)) req else nextUniqueInternalCode(used)
+            }
+            val savedTarget = product.copy(
+                sku = cleanSku,
+                internalCode = resolvedInternalCode,
+                updatedAt = now,
+                createdBy = if (isNew) userId else product.createdBy
+            )
 
-        db.withTransaction {
-            val previous = if (isNew) null else inventoryDao.getProductById(target.id)
             if (isNew) {
-                inventoryDao.insertProduct(target)
-                if (target.quantity > 0.0) {
+                inventoryDao.insertProduct(savedTarget)
+                if (savedTarget.quantity > 0.0) {
                     val costUsd = CurrencyConverter.toUsd(
-                        target.purchasePrice,
-                        CurrencyCode.fromCode(target.purchaseCurrency),
+                        savedTarget.purchasePrice,
+                        CurrencyCode.fromCode(savedTarget.purchaseCurrency),
                         rate
                     )
                     inventoryDao.insertMovement(
                         StockMovementEntity(
-                            productId = target.id,
-                            productName = target.name,
+                            productId = savedTarget.id,
+                            productName = savedTarget.name,
                             movementType = "INITIAL",
-                            quantityDelta = target.quantity,
+                            quantityDelta = savedTarget.quantity,
                             quantityBefore = 0.0,
-                            quantityAfter = target.quantity,
+                            quantityAfter = savedTarget.quantity,
                             unitCostUsd = costUsd,
                             note = "رصيد افتتاحي عند الإضافة",
                             userId = userId,
@@ -390,21 +517,21 @@ class InventoryRepository @Inject constructor(
                     )
                 }
             } else {
-                inventoryDao.updateProduct(target)
-                if (previous != null && abs(previous.quantity - target.quantity) > 0.0001) {
+                inventoryDao.updateProduct(savedTarget)
+                if (previous != null && abs(previous.quantity - savedTarget.quantity) > 0.0001) {
                     val costUsd = CurrencyConverter.toUsd(
-                        target.purchasePrice,
-                        CurrencyCode.fromCode(target.purchaseCurrency),
+                        savedTarget.purchasePrice,
+                        CurrencyCode.fromCode(savedTarget.purchaseCurrency),
                         rate
                     )
                     inventoryDao.insertMovement(
                         StockMovementEntity(
-                            productId = target.id,
-                            productName = target.name,
+                            productId = savedTarget.id,
+                            productName = savedTarget.name,
                             movementType = "STOCKTAKE_ADJUST",
-                            quantityDelta = target.quantity - previous.quantity,
+                            quantityDelta = savedTarget.quantity - previous.quantity,
                             quantityBefore = previous.quantity,
-                            quantityAfter = target.quantity,
+                            quantityAfter = savedTarget.quantity,
                             unitCostUsd = costUsd,
                             note = "تعديل كمية من بطاقة الصنف",
                             userId = userId,
@@ -415,16 +542,16 @@ class InventoryRepository @Inject constructor(
                 }
             }
 
-            if (isNew || previous?.retailPrice != target.retailPrice || previous.purchasePrice != target.purchasePrice) {
+            if (isNew || previous?.retailPrice != savedTarget.retailPrice || previous.purchasePrice != savedTarget.purchasePrice) {
                 inventoryDao.insertPriceHistory(
                     ProductPriceEntity(
-                        productId = target.id,
-                        purchasePrice = target.purchasePrice,
-                        purchaseCurrency = target.purchaseCurrency,
-                        wholesalePrice = target.wholesalePrice,
-                        wholesaleCurrency = target.wholesaleCurrency,
-                        retailPrice = target.retailPrice,
-                        retailCurrency = target.retailCurrency,
+                        productId = savedTarget.id,
+                        purchasePrice = savedTarget.purchasePrice,
+                        purchaseCurrency = savedTarget.purchaseCurrency,
+                        wholesalePrice = savedTarget.wholesalePrice,
+                        wholesaleCurrency = savedTarget.wholesaleCurrency,
+                        retailPrice = savedTarget.retailPrice,
+                        retailCurrency = savedTarget.retailCurrency,
                         exchangeRateAtChange = rate,
                         reason = if (isNew) "تسعير أولي" else "تعديل سعر",
                         createdBy = userId
@@ -432,29 +559,37 @@ class InventoryRepository @Inject constructor(
                 )
             }
 
-            if (target.quantity <= target.minAlertQuantity) {
+            if (savedTarget.quantity <= savedTarget.minAlertQuantity) {
                 systemDao.insertNotification(
                     NotificationEntity(
-                        title = if (target.quantity <= 0.0) "نفد الصنف: ${target.name}" else "قرب نفاد: ${target.name}",
-                        message = "الكمية الحالية: ${target.quantity} ${target.retailUnit} (حد الطلب: ${target.minAlertQuantity})",
+                        title = if (savedTarget.quantity <= 0.0) "نفد الصنف: ${savedTarget.name}" else "قرب نفاد: ${savedTarget.name}",
+                        message = "الكمية الحالية: ${savedTarget.quantity} ${savedTarget.retailUnit} (حد الطلب: ${savedTarget.minAlertQuantity})",
                         type = "LOW_STOCK",
-                        referenceId = target.id,
+                        referenceId = savedTarget.id,
                         createdBy = userId
                     )
                 )
             }
 
+            val oldDiff = if (previous == null) null else
+                "شراء ${previous.purchasePrice} | مفرق ${previous.retailPrice} | كمية ${previous.quantity}"
+            val newDiff = "شراء ${savedTarget.purchasePrice} | مفرق ${savedTarget.retailPrice} | كمية ${savedTarget.quantity}"
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = userId,
                     userName = userName,
                     actionType = if (isNew) "CREATE_PRODUCT" else "UPDATE_PRODUCT",
                     entityType = "products",
-                    entityId = target.id,
-                    details = "${if (isNew) "إضافة" else "تعديل"} الصنف: ${target.name}",
+                    entityId = savedTarget.id,
+                    details = "${if (isNew) "إضافة" else "تعديل"} الصنف: ${savedTarget.name} [${savedTarget.internalCode}]",
+                    referenceCode = savedTarget.internalCode,
+                    oldValue = oldDiff,
+                    newValue = newDiff,
+                    severity = if (!isNew && previous != null && (previous.retailPrice != savedTarget.retailPrice || previous.purchasePrice != savedTarget.purchasePrice)) "WARNING" else "INFO",
                     createdBy = userId
                 )
             )
+            savedTarget
         }
         if (target.quantity <= target.minAlertQuantity) {
             localAlertNotifier.notifyImmediateLowStock(
@@ -480,10 +615,16 @@ class InventoryRepository @Inject constructor(
         require(products.isNotEmpty()) { "لا توجد أصناف صالحة للإضافة" }
         val rate = getCurrentRateOrDefault()
         db.withTransaction {
-            products.chunked(500).forEach { chunk ->
+            val usedCodes = inventoryDao.getAllInternalCodesOnce().toMutableSet()
+            val normalizedProducts = products.map { p ->
+                val req = p.internalCode.trim()
+                val code = if (req.isNotEmpty() && usedCodes.add(req)) req else nextUniqueInternalCode(usedCodes)
+                p.copy(internalCode = code)
+            }
+            normalizedProducts.chunked(500).forEach { chunk ->
                 inventoryDao.insertProducts(chunk)
             }
-            val movements = products.mapNotNull { p ->
+            val movements = normalizedProducts.mapNotNull { p ->
                 if (p.quantity > 0.0) {
                     val costUsd = CurrencyConverter.toUsd(p.purchasePrice, CurrencyCode.fromCode(p.purchaseCurrency), rate)
                     StockMovementEntity(
@@ -511,7 +652,8 @@ class InventoryRepository @Inject constructor(
                     actionType = "BULK_IMPORT_PRODUCTS",
                     entityType = "products",
                     entityId = null,
-                    details = "إضافة/استيراد ${products.size} صنف إلى المخزون",
+                    details = "إضافة/استيراد ${normalizedProducts.size} صنف إلى المخزون",
+                    newValue = "${normalizedProducts.size} صنف",
                     createdBy = userId
                 )
             )
@@ -848,6 +990,7 @@ class InventoryRepository @Inject constructor(
                     }
                 }
 
+                val usedInternalCodes = inventoryDao.getAllInternalCodesOnce().toMutableSet()
                 val productsToInsert = LinkedHashMap<String, ProductEntity>(actionableRows.size)
                 val productsToUpdate = LinkedHashMap<String, ProductEntity>(actionableRows.size)
                 val priceHistoriesToInsert = ArrayList<ProductPriceEntity>(actionableRows.size)
@@ -902,6 +1045,7 @@ class InventoryRepository @Inject constructor(
                                 name = row.name,
                                 sku = generatedSku,
                                 barcode = row.barcode,
+                                internalCode = nextUniqueInternalCode(usedInternalCodes),
                                 categoryId = catId,
                                 retailUnit = row.unit,
                                 wholesaleUnit = if (row.unit == "قطعة") "كرتون" else row.unit,
@@ -1195,7 +1339,11 @@ class InventoryRepository @Inject constructor(
                     actionType = "DELETE_PRODUCT",
                     entityType = "products",
                     entityId = productId,
-                    details = "حذف الصنف: ${p.name}",
+                    details = "حذف الصنف: ${p.name} [${p.internalCode}]",
+                    referenceCode = p.internalCode,
+                    oldValue = "${p.name} (كمية: ${p.quantity})",
+                    newValue = "محذوف",
+                    severity = "WARNING",
                     createdBy = userId
                 )
             )
@@ -1281,6 +1429,10 @@ class InventoryRepository @Inject constructor(
                         entityType = "products",
                         entityId = categoryId,
                         details = "إعادة تسعير ${items.size} صنف بنسبة $percentageDelta%",
+                        oldValue = "0%",
+                        newValue = "${percentageDelta}%",
+                        severity = if (abs(percentageDelta) >= 25.0) "WARNING" else "INFO",
+                        isUnusual = abs(percentageDelta) >= 35.0,
                         createdBy = userId
                     )
                 )
@@ -1351,6 +1503,8 @@ class InventoryRepository @Inject constructor(
                     )
                 )
             }
+            val varianceUsd = abs(delta) * unitCostUsd
+            val isUnusualVariance = varianceUsd >= UnusualActivityDetector.STOCKTAKE_VARIANCE_USD_THRESHOLD
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = userId,
@@ -1359,8 +1513,30 @@ class InventoryRepository @Inject constructor(
                     entityType = "products",
                     entityId = p.id,
                     details = "جرد ${p.name}: من ${p.quantity} إلى $actualQty (فرق $delta)",
+                    referenceCode = p.internalCode,
+                    oldValue = "${p.quantity} ${p.retailUnit}",
+                    newValue = "$actualQty ${p.retailUnit}",
+                    severity = if (isUnusualVariance) "CRITICAL" else "WARNING",
+                    isUnusual = isUnusualVariance,
                     createdBy = userId
                 )
+            )
+            if (isUnusualVariance) {
+                unusualActivityDetector.recordNotificationInTransaction(
+                    title = "تنبيه تعديل جرد كبير (${p.name})",
+                    message = "عدّل $userName كمية ${p.name} من ${p.quantity} إلى $actualQty (أثر مالي: ${NumberFormatter.formatNumber(varianceUsd, 2)}$).",
+                    type = "SECURITY_ALERT",
+                    referenceId = p.id,
+                    userId = userId
+                )
+            }
+        }
+        val postVarianceUsd = abs(delta) * unitCostUsd
+        if (postVarianceUsd >= UnusualActivityDetector.STOCKTAKE_VARIANCE_USD_THRESHOLD) {
+            unusualActivityDetector.notifyLocalOnly(
+                title = "تنبيه تعديل جرد كبير (${p.name})",
+                message = "عدّل $userName كمية ${p.name} من ${p.quantity} إلى $actualQty.",
+                isCritical = true
             )
         }
         if (actualQty <= p.minAlertQuantity) {

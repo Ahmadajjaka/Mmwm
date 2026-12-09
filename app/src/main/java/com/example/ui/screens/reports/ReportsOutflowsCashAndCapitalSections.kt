@@ -253,6 +253,24 @@ fun CashFlowStatementSection(
                 }
             }
         }
+
+        if (report.cashClosingsInPeriod.isNotEmpty()) {
+            ReportSummaryCard(title = "سجل الإغلاقات اليومية خلال الفترة (${report.cashClosingsInPeriod.size})") {
+                report.cashClosingsInPeriod.forEach { cc ->
+                    val diffColor = when {
+                        kotlin.math.abs(cc.varianceUsd) < 0.01 -> colors.profit
+                        cc.varianceUsd < 0 -> colors.loss
+                        else -> colors.warning
+                    }
+                    SummaryKeyValueRow(
+                        label = "${cc.closingDateKey} • ${cc.closedByUserName} (متوقع ${NumberFormatter.formatCurrency(cc.expectedCashUsd, CurrencyCode.USD, digitStyle)})",
+                        value = "فعلي ${NumberFormatter.formatCurrency(cc.actualCountedUsd, CurrencyCode.USD, digitStyle)} | فارق ${NumberFormatter.formatCurrency(cc.varianceUsd, CurrencyCode.USD, digitStyle)}",
+                        highlightColor = diffColor
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                }
+            }
+        }
     }
 }
 

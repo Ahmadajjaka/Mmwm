@@ -34,8 +34,27 @@ object ArabicNumberToWords {
         "ستمائة", "سبعمائة", "ثمانمائة", "تسعمائة"
     )
 
-    fun formatAmountInWords(amount: Double, currency: CurrencyCode): String {
+    fun formatAmountInWords(
+        amount: Double,
+        currency: CurrencyCode,
+        customSymbol: String? = null
+    ): String {
         val safeAmount = abs(amount)
+        val cleanCustom = customSymbol?.trim().orEmpty()
+        if (cleanCustom.isNotBlank() &&
+            !((currency == CurrencyCode.USD && (cleanCustom == "$" || cleanCustom == "USD")) ||
+                (currency == CurrencyCode.SYP && (cleanCustom == "ل.س" || cleanCustom == "SYP")))
+        ) {
+            val whole = safeAmount.toLong()
+            val frac = ((safeAmount - whole) * 100.0).roundToLong().toInt()
+            val wholeWords = integerToArabicWords(whole, isFeminine = false)
+            return if (currency == CurrencyCode.USD && frac > 0) {
+                val fracWords = integerToArabicWords(frac.toLong(), isFeminine = false)
+                "فقط $wholeWords $cleanCustom و$fracWords جزءاً لا غير.."
+            } else {
+                "فقط $wholeWords $cleanCustom لا غير.."
+            }
+        }
         return when (currency) {
             CurrencyCode.USD -> {
                 val totalCents = (safeAmount * 100.0).roundToLong()

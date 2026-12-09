@@ -3,6 +3,7 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.core.notifications.LocalAlertNotifier
 import com.example.core.notifications.LowStockAlertItem
+import com.example.core.security.UnusualActivityDetector
 import com.example.data.local.MamoDatabase
 import com.example.data.local.dao.ComprehensiveAccountingDao
 import com.example.data.local.dao.ExchangeRateDao
@@ -90,8 +91,32 @@ class TransactionRepository @Inject constructor(
     private val exchangeRateDao: ExchangeRateDao,
     private val systemDao: SystemDao,
     private val comprehensiveDao: ComprehensiveAccountingDao,
-    private val localAlertNotifier: LocalAlertNotifier
+    private val localAlertNotifier: LocalAlertNotifier,
+    private val unusualActivityDetector: UnusualActivityDetector
 ) {
+    constructor(
+        db: MamoDatabase,
+        inventoryDao: InventoryDao,
+        invoiceDao: InvoiceDao,
+        partyDao: PartyDao,
+        financeDao: FinanceDao,
+        exchangeRateDao: ExchangeRateDao,
+        systemDao: SystemDao,
+        comprehensiveDao: ComprehensiveAccountingDao,
+        localAlertNotifier: LocalAlertNotifier
+    ) : this(
+        db = db,
+        inventoryDao = inventoryDao,
+        invoiceDao = invoiceDao,
+        partyDao = partyDao,
+        financeDao = financeDao,
+        exchangeRateDao = exchangeRateDao,
+        systemDao = systemDao,
+        comprehensiveDao = comprehensiveDao,
+        localAlertNotifier = localAlertNotifier,
+        unusualActivityDetector = UnusualActivityDetector(systemDao, localAlertNotifier)
+    )
+
     constructor(
         db: MamoDatabase,
         inventoryDao: InventoryDao,
@@ -110,7 +135,8 @@ class TransactionRepository @Inject constructor(
         exchangeRateDao = exchangeRateDao,
         systemDao = systemDao,
         comprehensiveDao = comprehensiveDao,
-        localAlertNotifier = LocalAlertNotifier.noop()
+        localAlertNotifier = LocalAlertNotifier.noop(),
+        unusualActivityDetector = UnusualActivityDetector(systemDao, LocalAlertNotifier.noop())
     )
     val salesInvoices: Flow<List<SalesInvoiceEntity>> = invoiceDao.observeSalesInvoices()
     val allSalesItems: Flow<List<SalesInvoiceItemEntity>> = invoiceDao.observeAllSalesInvoiceItems()
@@ -184,6 +210,7 @@ class TransactionRepository @Inject constructor(
         val rate = resolveRateForDate()
         val now = System.currentTimeMillis()
         val immediateLowStockAlerts = mutableListOf<LowStockAlertItem>()
+        var pendingSaleAnomaly: com.example.core.security.AnomalyEvaluation? = null
 
         val result = db.withTransaction {
             // Prevent duplicate execution for same UUID
@@ -378,6 +405,15 @@ class TransactionRepository @Inject constructor(
 
             invoiceDao.insertSalesInvoice(invoice)
             invoiceDao.insertSalesInvoiceItems(itemEntities)
+            val saleAnomaly = unusualActivityDetector.evaluateSale(
+                invoiceNumber = nextNumber,
+                subtotalUsd = subtotalUsd,
+                discountUsd = discountUsd,
+                totalUsd = totalUsd,
+                totalCostUsd = totalCostUsd,
+                userName = userName
+            )
+            pendingSaleAnomaly = saleAnomaly
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = userId,
@@ -386,14 +422,37 @@ class TransactionRepository @Inject constructor(
                     entityType = "sales_invoices",
                     entityId = invoice.id,
                     details = "فاتورة بيع #$nextNumber بمبلغ ${NumberFormatter.formatNumber(totalUsd, 2)}$ (${invoice.customerName})",
+                    referenceCode = "#$nextNumber",
+                    oldValue = if (discountUsd > 0.005) "قبل الخصم: ${NumberFormatter.formatNumber(subtotalUsd, 2)}$" else null,
+                    newValue = "الصافي: ${NumberFormatter.formatNumber(totalUsd, 2)}$",
+                    severity = saleAnomaly.severity,
+                    isUnusual = saleAnomaly.isUnusual,
                     createdAt = now,
                     createdBy = userId
                 )
             )
+            if (saleAnomaly.isUnusual && saleAnomaly.alertTitle != null && saleAnomaly.alertMessage != null) {
+                unusualActivityDetector.recordNotificationInTransaction(
+                    title = saleAnomaly.alertTitle,
+                    message = saleAnomaly.alertMessage,
+                    type = "SECURITY_ALERT",
+                    referenceId = invoice.id,
+                    userId = userId
+                )
+            }
             invoice to itemEntities
         }
         if (immediateLowStockAlerts.isNotEmpty()) {
             localAlertNotifier.notifyImmediateLowStock(immediateLowStockAlerts)
+        }
+        pendingSaleAnomaly?.let { anomaly ->
+            if (anomaly.isUnusual && anomaly.alertTitle != null && anomaly.alertMessage != null) {
+                unusualActivityDetector.notifyLocalOnly(
+                    title = anomaly.alertTitle,
+                    message = anomaly.alertMessage,
+                    isCritical = anomaly.severity == "CRITICAL"
+                )
+            }
         }
         result
     }
@@ -427,6 +486,15 @@ class TransactionRepository @Inject constructor(
 
             val existingCategories = inventoryDao.getCategoriesOnce().toMutableList()
             val pendingCreatedProductsByKey = mutableMapOf<String, ProductEntity>()
+            val usedInternalCodes = inventoryDao.getAllInternalCodesOnce().toMutableSet()
+            var nextInternalSeq = usedInternalCodes.size + 1
+            fun nextInternalCode(): String {
+                while (true) {
+                    val code = "MM-${nextInternalSeq.toString().padStart(6, '0')}"
+                    nextInternalSeq++
+                    if (usedInternalCodes.add(code)) return code
+                }
+            }
 
             suspend fun resolveCategoryForNewProduct(spec: NewPurchaseProductSpec): String {
                 val explicitCatId = spec.categoryId?.takeIf { id -> existingCategories.any { it.id == id } }
@@ -491,6 +559,7 @@ class TransactionRepository @Inject constructor(
                             name = cleanName,
                             sku = "MAMO-${(now + lineIdx).toString().takeLast(6)}",
                             barcode = cleanBarcode,
+                            internalCode = nextInternalCode(),
                             categoryId = catId,
                             retailUnit = resolvedSpec.retailUnit.ifBlank { "قطعة" },
                             wholesaleUnit = resolvedSpec.wholesaleUnit.ifBlank { "كرتونة" },
@@ -516,7 +585,9 @@ class TransactionRepository @Inject constructor(
                                 actionType = "CREATE_PRODUCT_FROM_PURCHASE",
                                 entityType = "products",
                                 entityId = createdProd.id,
-                                details = "تعريف صنف جديد من فاتورة الشراء #$nextNumber: ${createdProd.name}",
+                                details = "تعريف صنف جديد من فاتورة الشراء #$nextNumber: ${createdProd.name} [${createdProd.internalCode}]",
+                                referenceCode = createdProd.internalCode,
+                                newValue = "شراء ${line.unitCostOriginal} | مفرق $safeRetail",
                                 createdAt = now,
                                 createdBy = userId
                             )
@@ -874,6 +945,10 @@ class TransactionRepository @Inject constructor(
                         entityType = "returns",
                         entityId = ret.id,
                         details = "مرتجع مبيع #$retNumber للصنف ${product.name} (${quantity})",
+                        referenceCode = "RET-$retNumber",
+                        oldValue = "فاتورة #${saleInv.invoiceNumber}",
+                        newValue = "مرتجع $quantity (${NumberFormatter.formatNumber(totalAmountUsd, 2)}$)",
+                        severity = "WARNING",
                         createdAt = now,
                         createdBy = userId
                     )
@@ -1012,6 +1087,8 @@ class TransactionRepository @Inject constructor(
             }
 
             invoiceDao.updateSalesInvoice(invoice.copy(isCancelled = true, updatedAt = now))
+            val cancelTitle = "تنبيه: إلغاء فاتورة مبيع (#${invoice.invoiceNumber})"
+            val cancelMsg = "ألغى $userName فاتورة البيع #${invoice.invoiceNumber} بقيمة ${NumberFormatter.formatNumber(invoice.totalUsd, 2)}$ وأعاد الأصناف للمخزون."
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = userId,
@@ -1020,11 +1097,29 @@ class TransactionRepository @Inject constructor(
                     entityType = "sales_invoices",
                     entityId = invoice.id,
                     details = "إلغاء فاتورة بيع #${invoice.invoiceNumber} وإرجاع الكميات للمخزون",
+                    referenceCode = "#${invoice.invoiceNumber}",
+                    oldValue = "نشطة (${NumberFormatter.formatNumber(invoice.totalUsd, 2)}$)",
+                    newValue = "ملغاة",
+                    severity = "CRITICAL",
+                    isUnusual = true,
                     createdAt = now,
                     createdBy = userId
                 )
             )
+            unusualActivityDetector.recordNotificationInTransaction(
+                title = cancelTitle,
+                message = cancelMsg,
+                type = "SECURITY_ALERT",
+                referenceId = invoice.id,
+                userId = userId
+            )
+            cancelTitle to cancelMsg
         }
+        unusualActivityDetector.notifyLocalOnly(
+            title = "تنبيه: إلغاء فاتورة مبيع",
+            message = "تم إلغاء فاتورة مبيع وإرجاع كمياتها للمخزون بواسطة $userName.",
+            isCritical = true
+        )
     }
 
     // Customers & Suppliers
@@ -1383,6 +1478,7 @@ class TransactionRepository @Inject constructor(
         val sessionId = UUID.randomUUID().toString()
 
         val lowStockAlerts = mutableListOf<LowStockAlertItem>()
+        var pendingStocktakeAnomaly: com.example.core.security.AnomalyEvaluation? = null
 
         val sessionResult = db.withTransaction {
             var matchedCount = 0
@@ -1491,6 +1587,15 @@ class TransactionRepository @Inject constructor(
 
             comprehensiveDao.insertStocktakeSession(session)
             comprehensiveDao.insertStocktakeItems(itemEntities)
+            val eval = unusualActivityDetector.evaluateStocktakeVariance(
+                sessionTitle = session.title,
+                varianceItemsCount = varianceCount,
+                totalItemsCount = itemEntities.size,
+                netVarianceUsd = session.netVarianceUsd,
+                shortageUsd = shortageUsd,
+                userName = userName
+            )
+            pendingStocktakeAnomaly = eval
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = userId,
@@ -1499,14 +1604,32 @@ class TransactionRepository @Inject constructor(
                     entityType = "stocktake_sessions",
                     entityId = sessionId,
                     details = "${if (applyReconciliation) "اعتماد وتسوية" else "معاينة وحفظ"} جرد (${itemEntities.size} صنف) — صافي الفرق: ${NumberFormatter.formatNumber(session.netVarianceUsd, 2)}$",
+                    oldValue = "عجز ${NumberFormatter.formatNumber(shortageUsd, 2)}$",
+                    newValue = "فائض ${NumberFormatter.formatNumber(surplusUsd, 2)}$ | صافي ${NumberFormatter.formatNumber(session.netVarianceUsd, 2)}$",
+                    severity = eval.severity,
+                    isUnusual = eval.isUnusual,
                     createdAt = now,
                     createdBy = userId
                 )
             )
+            if (eval.isUnusual && eval.alertTitle != null && eval.alertMessage != null) {
+                unusualActivityDetector.recordNotificationInTransaction(
+                    title = eval.alertTitle,
+                    message = eval.alertMessage,
+                    type = "SECURITY_ALERT",
+                    referenceId = sessionId,
+                    userId = userId
+                )
+            }
             session
         }
         if (lowStockAlerts.isNotEmpty()) {
             localAlertNotifier.notifyImmediateLowStock(lowStockAlerts)
+        }
+        pendingStocktakeAnomaly?.let { eval ->
+            if (eval.isUnusual && eval.alertTitle != null && eval.alertMessage != null) {
+                unusualActivityDetector.notifyLocalOnly(eval.alertTitle, eval.alertMessage, eval.severity == "CRITICAL")
+            }
         }
         sessionResult
     }
@@ -1544,7 +1667,12 @@ class TransactionRepository @Inject constructor(
         actualCountedSyp: Double,
         note: String?,
         userId: String,
-        userName: String
+        userName: String,
+        openingCashUsd: Double = 0.0,
+        cashSalesUsd: Double = 0.0,
+        debtCollectionsUsd: Double = 0.0,
+        outflowsAndExpensesUsd: Double = 0.0,
+        ownerWithdrawalsUsd: Double = 0.0
     ): Result<CashClosingEntity> = runCatching {
         val rate = resolveRateForDate()
         val now = System.currentTimeMillis()
@@ -1561,8 +1689,19 @@ class TransactionRepository @Inject constructor(
             note = note?.takeIf { it.isNotBlank() },
             closedByUserId = userId,
             closedByUserName = userName,
+            openingCashUsd = openingCashUsd,
+            cashSalesUsd = cashSalesUsd,
+            debtCollectionsUsd = debtCollectionsUsd,
+            outflowsAndExpensesUsd = outflowsAndExpensesUsd,
+            ownerWithdrawalsUsd = ownerWithdrawalsUsd,
+            isLocked = true,
             createdAt = now,
             createdBy = userId
+        )
+        val eval = unusualActivityDetector.evaluateCashClosingVariance(
+            dateKey = closing.dateKey,
+            varianceUsd = closing.varianceUsd,
+            userName = userName
         )
         db.withTransaction {
             financeDao.insertCashClosing(closing)
@@ -1574,10 +1713,27 @@ class TransactionRepository @Inject constructor(
                     entityType = "cash_closings",
                     entityId = closing.id,
                     details = "إغلاق الصندوق اليومي (${closing.dateKey}) — الفرق: ${NumberFormatter.formatNumber(closing.varianceUsd, 2)}$",
+                    referenceCode = closing.dateKey,
+                    oldValue = "المتوقع: ${NumberFormatter.formatNumber(totalExpectedUsd, 2)}$",
+                    newValue = "الفعلي: ${NumberFormatter.formatNumber(totalActualUsd, 2)}$",
+                    severity = eval.severity,
+                    isUnusual = eval.isUnusual,
                     createdAt = now,
                     createdBy = userId
                 )
             )
+            if (eval.isUnusual && eval.alertTitle != null && eval.alertMessage != null) {
+                unusualActivityDetector.recordNotificationInTransaction(
+                    title = eval.alertTitle,
+                    message = eval.alertMessage,
+                    type = "SECURITY_ALERT",
+                    referenceId = closing.id,
+                    userId = userId
+                )
+            }
+        }
+        if (eval.isUnusual && eval.alertTitle != null && eval.alertMessage != null) {
+            unusualActivityDetector.notifyLocalOnly(eval.alertTitle, eval.alertMessage, eval.severity == "CRITICAL")
         }
         closing
     }

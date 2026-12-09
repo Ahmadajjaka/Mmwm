@@ -67,9 +67,15 @@ interface SystemDao {
     @Upsert
     suspend fun upsertSetting(setting: SettingEntity)
 
-    // Audit Log
-    @Query("SELECT * FROM audit_log WHERE isDeleted = 0 ORDER BY createdAt DESC LIMIT 400")
+    // Audit Log (Append-Only — no UPDATE or DELETE methods exposed)
+    @Query("SELECT * FROM audit_log WHERE isDeleted = 0 ORDER BY createdAt DESC LIMIT 500")
     fun observeAuditLogs(): Flow<List<AuditLogEntity>>
+
+    @Query("SELECT * FROM audit_log WHERE isDeleted = 0 AND createdAt BETWEEN :startMillis AND :endMillis ORDER BY createdAt DESC")
+    suspend fun getAuditLogsInRangeOnce(startMillis: Long, endMillis: Long): List<AuditLogEntity>
+
+    @Query("SELECT COUNT(*) FROM audit_log WHERE isDeleted = 0 AND isUnusual = 1")
+    fun observeUnusualAuditCount(): Flow<Int>
 
     @Upsert
     suspend fun insertAuditLog(log: AuditLogEntity)

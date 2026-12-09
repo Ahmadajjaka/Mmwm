@@ -127,6 +127,7 @@ dependencies {
   implementation(libs.llamacpp.kotlin)
   implementation(libs.vico.compose)
   implementation(libs.vico.compose.m3)
+  implementation(libs.zxing.core)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

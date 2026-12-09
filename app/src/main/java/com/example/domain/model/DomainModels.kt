@@ -378,3 +378,25 @@ data class BulkImportExecutionReport(
     val failedRows: List<AnalyzedImportRow> = emptyList()
 )
 
+data class StorageUsageSnapshot(
+    val dbTotalBytes: Long = 0L,
+    val dbMainBytes: Long = 0L,
+    val walBytes: Long = 0L,
+    val shmBytes: Long = 0L,
+    val backupsBytes: Long = 0L,
+    val backupsCount: Int = 0,
+    val compressedBackupsCount: Int = 0,
+    val tempCacheBytes: Long = 0L,
+    val tempFilesCount: Int = 0,
+    val freeStorageMb: Double = 0.0,
+    val lastCompactionAt: Long? = null,
+    val lastCompactionSavedBytes: Long = 0L
+)
+
+data class CompactionResultSummary(
+    val beforeDbBytes: Long,
+    val afterDbBytes: Long,
+    val savedDbBytes: Long,
+    val tempFilesDeleted: Int,
+    val freedTempBytes: Long
+)

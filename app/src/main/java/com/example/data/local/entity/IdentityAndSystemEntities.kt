@@ -42,7 +42,13 @@ data class SettingEntity(
 
 @Entity(
     tableName = "audit_log",
-    indices = [Index("userId"), Index("actionType"), Index("createdAt")]
+    indices = [
+        Index("userId"),
+        Index("actionType"),
+        Index("createdAt"),
+        Index("severity"),
+        Index("isUnusual")
+    ]
 )
 data class AuditLogEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
@@ -52,6 +58,11 @@ data class AuditLogEntity(
     val entityType: String,
     val entityId: String?,
     val details: String,
+    val referenceCode: String? = null,
+    val oldValue: String? = null,
+    val newValue: String? = null,
+    val severity: String = "INFO", // INFO, WARNING, CRITICAL
+    val isUnusual: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val createdBy: String,

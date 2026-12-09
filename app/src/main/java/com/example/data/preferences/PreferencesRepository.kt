@@ -2,11 +2,13 @@ package com.example.data.preferences
 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.AutoBackupFrequency
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
@@ -59,7 +61,14 @@ data class AppPreferences(
     val debtReminderNotificationsEnabled: Boolean = true,
     val debtReminderDaysAhead: Int = 3,
     val activeLocalLlmModelId: String = "",
-    val localLlmThreads: Int = 4
+    val localLlmThreads: Int = 4,
+    val lowStockThreshold: Double = 5.0,
+    val applyGlobalLowStockThreshold: Boolean = false,
+    val usdCurrencySymbol: String = "$",
+    val localCurrencySymbol: String = "ل.س",
+    val compressLocalBackups: Boolean = true,
+    val lastCompactionAt: Long = 0L,
+    val lastCompactionSavedBytes: Long = 0L
 )
 
 @Singleton
@@ -103,11 +112,21 @@ class PreferencesRepository @Inject constructor(
         val DEBT_REMINDER_DAYS_AHEAD = intPreferencesKey("debt_reminder_days_ahead")
         val ACTIVE_LOCAL_LLM_MODEL_ID = stringPreferencesKey("active_local_llm_model_id")
         val LOCAL_LLM_THREADS = intPreferencesKey("local_llm_threads")
+        val LOW_STOCK_THRESHOLD = doublePreferencesKey("low_stock_threshold")
+        val APPLY_GLOBAL_LOW_STOCK_THRESHOLD = booleanPreferencesKey("apply_global_low_stock_threshold")
+        val USD_CURRENCY_SYMBOL = stringPreferencesKey("usd_currency_symbol")
+        val LOCAL_CURRENCY_SYMBOL = stringPreferencesKey("local_currency_symbol")
+        val COMPRESS_LOCAL_BACKUPS = booleanPreferencesKey("compress_local_backups")
+        val LAST_COMPACTION_AT = longPreferencesKey("last_compaction_at")
+        val LAST_COMPACTION_SAVED_BYTES = longPreferencesKey("last_compaction_saved_bytes")
     }
 
     val preferences: Flow<AppPreferences> = context.mamoDataStore.data.map { prefs ->
         val freq = AutoBackupFrequency.fromName(prefs[Keys.AUTO_BACKUP_FREQUENCY])
         val interval = (prefs[Keys.AUTO_BACKUP_INTERVAL_HOURS] ?: freq.defaultHours).coerceAtLeast(1)
+        val usdSym = (prefs[Keys.USD_CURRENCY_SYMBOL] ?: "$").trim().ifBlank { "$" }
+        val localSym = (prefs[Keys.LOCAL_CURRENCY_SYMBOL] ?: "ل.س").trim().ifBlank { "ل.س" }
+        NumberFormatter.setDisplaySymbols(usdSym, localSym)
         AppPreferences(
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.LIGHT.name)
@@ -152,7 +171,14 @@ class PreferencesRepository @Inject constructor(
             debtReminderNotificationsEnabled = prefs[Keys.DEBT_REMINDER_ALERTS_ENABLED] ?: true,
             debtReminderDaysAhead = (prefs[Keys.DEBT_REMINDER_DAYS_AHEAD] ?: 3).coerceIn(1, 30),
             activeLocalLlmModelId = prefs[Keys.ACTIVE_LOCAL_LLM_MODEL_ID] ?: "",
-            localLlmThreads = (prefs[Keys.LOCAL_LLM_THREADS] ?: 4).coerceIn(1, 8)
+            localLlmThreads = (prefs[Keys.LOCAL_LLM_THREADS] ?: 4).coerceIn(1, 8),
+            lowStockThreshold = (prefs[Keys.LOW_STOCK_THRESHOLD] ?: 5.0).coerceAtLeast(0.0),
+            applyGlobalLowStockThreshold = prefs[Keys.APPLY_GLOBAL_LOW_STOCK_THRESHOLD] ?: false,
+            usdCurrencySymbol = usdSym,
+            localCurrencySymbol = localSym,
+            compressLocalBackups = prefs[Keys.COMPRESS_LOCAL_BACKUPS] ?: true,
+            lastCompactionAt = prefs[Keys.LAST_COMPACTION_AT] ?: 0L,
+            lastCompactionSavedBytes = prefs[Keys.LAST_COMPACTION_SAVED_BYTES] ?: 0L
         )
     }
 
@@ -309,5 +335,33 @@ class PreferencesRepository @Inject constructor(
 
     suspend fun setLocalLlmThreads(threads: Int) {
         context.mamoDataStore.edit { it[Keys.LOCAL_LLM_THREADS] = threads.coerceIn(1, 8) }
+    }
+
+    suspend fun updateLowStockThreshold(threshold: Double, applyGlobally: Boolean) {
+        context.mamoDataStore.edit {
+            it[Keys.LOW_STOCK_THRESHOLD] = threshold.coerceAtLeast(0.0)
+            it[Keys.APPLY_GLOBAL_LOW_STOCK_THRESHOLD] = applyGlobally
+        }
+    }
+
+    suspend fun updateCurrencySymbols(usdSymbol: String, localSymbol: String) {
+        val cleanUsd = usdSymbol.trim().ifBlank { "$" }
+        val cleanLocal = localSymbol.trim().ifBlank { "ل.س" }
+        NumberFormatter.setDisplaySymbols(cleanUsd, cleanLocal)
+        context.mamoDataStore.edit {
+            it[Keys.USD_CURRENCY_SYMBOL] = cleanUsd
+            it[Keys.LOCAL_CURRENCY_SYMBOL] = cleanLocal
+        }
+    }
+
+    suspend fun setCompressLocalBackups(enabled: Boolean) {
+        context.mamoDataStore.edit { it[Keys.COMPRESS_LOCAL_BACKUPS] = enabled }
+    }
+
+    suspend fun recordStorageCompaction(savedBytes: Long, timestamp: Long = System.currentTimeMillis()) {
+        context.mamoDataStore.edit {
+            it[Keys.LAST_COMPACTION_AT] = timestamp
+            it[Keys.LAST_COMPACTION_SAVED_BYTES] = savedBytes.coerceAtLeast(0L)
+        }
     }
 }

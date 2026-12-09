@@ -1,8 +1,16 @@
 package com.example.core.printing
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -10,6 +18,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -21,6 +30,7 @@ import android.print.PrintManager
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withTranslation
@@ -35,16 +45,34 @@ import com.example.domain.model.PaperWidthMm
 import com.example.domain.model.PrinterConnectionType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class BluetoothPrinterDevice(
+    val name: String,
+    val address: String,
+    val isBonded: Boolean,
+    val isLikelyPrinter: Boolean = false
+)
+
+enum class BluetoothPrinterAvailability {
+    READY,
+    PERMISSION_REQUIRED,
+    BLUETOOTH_DISABLED,
+    NOT_SUPPORTED
+}
 
 @Singleton
 class EscPosPrinterManager @Inject constructor(
@@ -54,6 +82,121 @@ class EscPosPrinterManager @Inject constructor(
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val invoiceTypeface: Typeface by lazy {
         ResourcesCompat.getFont(context, R.font.ibm_plex_sans_arabic) ?: Typeface.DEFAULT
+    }
+
+    fun requiredBluetoothPermissions(): Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN
+        )
+    } else {
+        arrayOf(
+            Manifest.permission.BLUETOOTH,
+            Manifest.permission.BLUETOOTH_ADMIN
+        )
+    }
+
+    fun hasBluetoothConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun hasBluetoothScanPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADMIN) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun getBluetoothAvailability(): BluetoothPrinterAvailability {
+        val btManager = context.getSystemService(BluetoothManager::class.java)
+        val adapter = btManager?.adapter ?: return BluetoothPrinterAvailability.NOT_SUPPORTED
+        if (!hasBluetoothConnectPermission()) return BluetoothPrinterAvailability.PERMISSION_REQUIRED
+        return if (adapter.isEnabled) {
+            BluetoothPrinterAvailability.READY
+        } else {
+            BluetoothPrinterAvailability.BLUETOOTH_DISABLED
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun getPairedBluetoothPrinters(): Result<List<BluetoothPrinterDevice>> = runCatching {
+        val btManager = context.getSystemService(BluetoothManager::class.java)
+        val adapter = btManager?.adapter ?: error("البلوتوث غير مدعوم على هذا الجهاز")
+        check(hasBluetoothConnectPermission()) { "يرجى منح صلاحية البلوتوث للوصول للطابعات المقترنة" }
+        check(adapter.isEnabled) { "يرجى تشغيل البلوتوث على الجهاز أولاً" }
+        adapter.bondedDevices.orEmpty().map { device ->
+            val devName = runCatching { device.name }.getOrNull().orEmpty().ifBlank { "طابعة بلوتوث (${device.address})" }
+            val majorClass = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull()
+            val likelyPrinter = majorClass == BluetoothClass.Device.Major.IMAGING ||
+                devName.contains("print", ignoreCase = true) ||
+                devName.contains("pos", ignoreCase = true) ||
+                devName.contains("thermal", ignoreCase = true) ||
+                devName.contains("xp-", ignoreCase = true) ||
+                devName.contains("mpt", ignoreCase = true) ||
+                devName.contains("pt-", ignoreCase = true) ||
+                devName.contains("rpp", ignoreCase = true)
+            BluetoothPrinterDevice(
+                name = devName,
+                address = device.address,
+                isBonded = true,
+                isLikelyPrinter = likelyPrinter
+            )
+        }.sortedWith(compareByDescending<BluetoothPrinterDevice> { it.isLikelyPrinter }.thenBy { it.name })
+    }
+
+    @SuppressLint("MissingPermission")
+    fun observeDiscoveredBluetoothPrinters(): Flow<BluetoothPrinterDevice> = callbackFlow {
+        val btManager = context.getSystemService(BluetoothManager::class.java)
+        val adapter = btManager?.adapter
+        if (adapter == null || !adapter.isEnabled || !hasBluetoothScanPermission() || !hasBluetoothConnectPermission()) {
+            close()
+            return@callbackFlow
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != BluetoothDevice.ACTION_FOUND) return
+                val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                }
+                if (device != null && !device.address.isNullOrBlank()) {
+                    val devName = runCatching { device.name }.getOrNull().orEmpty().ifBlank { device.address }
+                    val majorClass = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull()
+                    val likelyPrinter = majorClass == BluetoothClass.Device.Major.IMAGING ||
+                        devName.contains("print", ignoreCase = true) ||
+                        devName.contains("pos", ignoreCase = true) ||
+                        devName.contains("thermal", ignoreCase = true)
+                    trySend(
+                        BluetoothPrinterDevice(
+                            name = devName,
+                            address = device.address,
+                            isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false),
+                            isLikelyPrinter = likelyPrinter
+                        )
+                    )
+                }
+            }
+        }
+
+        val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        runCatching {
+            if (adapter.isDiscovering) adapter.cancelDiscovery()
+            adapter.startDiscovery()
+        }
+
+        awaitClose {
+            runCatching { adapter.cancelDiscovery() }
+            runCatching { context.unregisterReceiver(receiver) }
+        }
     }
 
     fun renderReceiptBitmap(
@@ -77,38 +220,51 @@ class EscPosPrinterManager @Inject constructor(
         }
 
         val dispCurr = CurrencyCode.fromCode(invoice.displayCurrency)
+        val usdSym = prefs.usdCurrencySymbol
+        val localSym = prefs.localCurrencySymbol
+        val payLabel = when (invoice.paymentMethod) {
+            "CASH" -> "نقدية"
+            "CREDIT" -> "آجلة (دين)"
+            "PARTIAL" -> "دفعة جزئية"
+            else -> invoice.paymentMethod
+        }
         val lines = buildString {
-            append("${prefs.storeName}\n")
             append("${prefs.storeSubtitle}\n")
             if (prefs.storePhone.isNotBlank()) append("هاتف: ${prefs.storePhone}\n")
             if (prefs.storeAddress.isNotBlank()) append("${prefs.storeAddress}\n")
             append("--------------------------------\n")
-            append("فاتورة مبيع #${invoice.invoiceNumber}\n")
+            append("فاتورة مبيع #${invoice.invoiceNumber} ($payLabel)\n")
             append("${NumberFormatter.formatDateTime(invoice.createdAt, prefs.digitStyle)}\n")
-            append("الزبون: ${invoice.customerName}\n")
+            append("الزبون: ${invoice.customerName.ifBlank { "زبون نقدي" }}\n")
             append("البائع: ${invoice.userName}\n")
             append("--------------------------------\n")
             items.forEach { item ->
+                val unitDisp = CurrencyConverter.fromUsd(item.unitPriceUsd, dispCurr, invoice.exchangeRateAtCreation)
                 val lineDisp = CurrencyConverter.fromUsd(item.lineTotalUsd, dispCurr, invoice.exchangeRateAtCreation)
-                append("${item.productName}\n")
+                append("${item.productName} (${item.unitName})\n")
                 append("  ${NumberFormatter.formatNumber(item.quantity, 2, prefs.digitStyle)} × " +
-                    "${NumberFormatter.formatCurrency(CurrencyConverter.fromUsd(item.unitPriceUsd, dispCurr, invoice.exchangeRateAtCreation), dispCurr, prefs.digitStyle)}" +
-                    " = ${NumberFormatter.formatCurrency(lineDisp, dispCurr, prefs.digitStyle)}\n")
+                    NumberFormatter.formatCurrency(unitDisp, dispCurr, prefs.digitStyle, usdSym, localSym) +
+                    " = ${NumberFormatter.formatCurrency(lineDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
             }
             append("--------------------------------\n")
             val totalDisp = CurrencyConverter.fromUsd(invoice.totalUsd, dispCurr, invoice.exchangeRateAtCreation)
             val paidDisp = CurrencyConverter.fromUsd(invoice.paidUsd, dispCurr, invoice.exchangeRateAtCreation)
             val remDisp = CurrencyConverter.fromUsd(invoice.remainingUsd, dispCurr, invoice.exchangeRateAtCreation)
-            append("الإجمالي: ${NumberFormatter.formatCurrency(totalDisp, dispCurr, prefs.digitStyle)}\n")
-            append("المدفوع: ${NumberFormatter.formatCurrency(paidDisp, dispCurr, prefs.digitStyle)}\n")
+            if (invoice.discountUsd > 0.0) {
+                val discDisp = CurrencyConverter.fromUsd(invoice.discountUsd, dispCurr, invoice.exchangeRateAtCreation)
+                append("الخصم: ${NumberFormatter.formatCurrency(discDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
+            }
+            append("الإجمالي: ${NumberFormatter.formatCurrency(totalDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
+            append("المدفوع: ${NumberFormatter.formatCurrency(paidDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
             if (invoice.remainingUsd > 0.0) {
-                append("المتبقي دين: ${NumberFormatter.formatCurrency(remDisp, dispCurr, prefs.digitStyle)}\n")
+                append("المتبقي دين: ${NumberFormatter.formatCurrency(remDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
             }
             append("--------------------------------\n")
             append("${prefs.invoiceFooter}\n")
         }
 
-        val titleLayout = StaticLayout.Builder.obtain(prefs.storeName, 0, prefs.storeName.length, headerPaint, contentWidth)
+        val storeHeader = prefs.storeName.ifBlank { "متجر خردوات المامو" }
+        val titleLayout = StaticLayout.Builder.obtain(storeHeader, 0, storeHeader.length, headerPaint, contentWidth)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .build()
         val bodyLayout = StaticLayout.Builder.obtain(lines, 0, lines.length, bodyPaint, contentWidth)
@@ -174,14 +330,95 @@ class EscPosPrinterManager @Inject constructor(
         return out.toByteArray()
     }
 
+    fun buildReceiptEscPosBytes(
+        invoice: SalesInvoiceEntity,
+        items: List<SalesInvoiceItemEntity>,
+        prefs: AppPreferences
+    ): ByteArray {
+        val bitmap = renderReceiptBitmap(invoice, items, prefs)
+        return buildEscPosRasterBytes(bitmap)
+    }
+
     suspend fun printThermalInvoice(
         invoice: SalesInvoiceEntity,
         items: List<SalesInvoiceItemEntity>,
         prefs: AppPreferences
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val bitmap = renderReceiptBitmap(invoice, items, prefs)
-        val payload = buildEscPosRasterBytes(bitmap)
+        val payload = buildReceiptEscPosBytes(invoice, items, prefs)
         sendRawEscPos(payload, prefs)
+    }
+
+    fun renderQrLabelBitmap(
+        item: QrLabelPrintItem,
+        prefs: AppPreferences
+    ): Bitmap {
+        val width = prefs.printerPaperWidth.pixelWidth
+        val pad = 16
+        val contentWidth = width - pad * 2
+        val storeTitle = prefs.storeName.ifBlank { "متجر خردوات المامو" }
+        val storePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 19f else 23f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val namePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 21f else 26f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val codePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 22f else 27f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+
+        val storeLayout = StaticLayout.Builder.obtain(storeTitle, 0, storeTitle.length, storePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .build()
+        val nameLayout = StaticLayout.Builder.obtain(item.productName, 0, item.productName.length, namePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .build()
+        val codeLayout = StaticLayout.Builder.obtain(item.internalCode, 0, item.internalCode.length, codePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .build()
+
+        val qrSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 200 else 240
+        val qrBitmap = QrCodeGenerator.generateQrBitmap(item.internalCode, qrSize)
+        val totalHeight = 16 + storeLayout.height + 10 + qrSize + 10 + nameLayout.height + 8 + codeLayout.height + 24
+
+        val bmp = createBitmap(width, totalHeight)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+
+        var y = 16f
+        canvas.withTranslation(pad.toFloat(), y) { storeLayout.draw(this) }
+        y += storeLayout.height + 10f
+        val qrLeft = (width - qrSize) / 2f
+        canvas.drawBitmap(qrBitmap, qrLeft, y, null)
+        y += qrSize + 10f
+        canvas.withTranslation(pad.toFloat(), y) { nameLayout.draw(this) }
+        y += nameLayout.height + 8f
+        canvas.withTranslation(pad.toFloat(), y) { codeLayout.draw(this) }
+        return bmp
+    }
+
+    suspend fun printThermalQrLabels(
+        items: List<QrLabelPrintItem>,
+        prefs: AppPreferences
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val expanded = items
+            .filter { it.internalCode.isNotBlank() }
+            .flatMap { item -> List(item.copies.coerceIn(1, 50)) { item } }
+        require(expanded.isNotEmpty()) { "لا توجد ملصقات صالحة للطباعة" }
+        val combined = ByteArrayOutputStream()
+        expanded.forEach { labelItem ->
+            val bmp = renderQrLabelBitmap(labelItem, prefs)
+            combined.write(buildEscPosRasterBytes(bmp))
+        }
+        sendRawEscPos(combined.toByteArray(), prefs)
     }
 
     suspend fun printTestPage(prefs: AppPreferences): Result<Unit> = withContext(Dispatchers.IO) {
@@ -191,7 +428,9 @@ class EscPosPrinterManager @Inject constructor(
             textSize = 23f
             color = Color.BLACK
         }
-        val msg = "${prefs.storeName}\nاختبار الطابعة الحرارية (${prefs.printerPaperWidth.mm}mm)\nالعربية تعمل بنجاح ✓"
+        val sampleDual = NumberFormatter.formatDualCurrency(10.0, 13500.0, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)
+        val printerLabel = prefs.printerName.ifBlank { prefs.printerAddress.ifBlank { "الطابعة الحرارية" } }
+        val msg = "${prefs.storeName}\n$printerLabel (${prefs.printerPaperWidth.mm}mm)\nاختبار الطباعة الحرارية بنجاح ✓\n$sampleDual"
         val layout = StaticLayout.Builder.obtain(msg, 0, msg.length, paint, width - 24)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .build()
@@ -220,11 +459,33 @@ class EscPosPrinterManager @Inject constructor(
             PrinterConnectionType.BLUETOOTH -> {
                 val btManager = context.getSystemService(BluetoothManager::class.java)
                 val adapter = btManager?.adapter ?: error("البلوتوث غير مدعوم على هذا الجهاز")
-                require(prefs.printerAddress.isNotBlank()) { "يرجى اختيار طابعة بلوتوث من الإعدادات" }
-                val device = adapter.getRemoteDevice(prefs.printerAddress)
-                device.createRfcommSocketToServiceRecord(sppUuid).use { socket ->
-                    socket.connect()
-                    socket.outputStream.use { it.write(payload); it.flush() }
+                check(hasBluetoothConnectPermission()) { "يرجى منح صلاحية البلوتوث للاتصال بالطابعة" }
+                check(adapter.isEnabled) { "يرجى تشغيل البلوتوث على الجهاز أولاً" }
+                val address = prefs.printerAddress.trim()
+                require(address.isNotBlank()) { "يرجى اختيار طابعة بلوتوث مقترنة من الإعدادات" }
+                require(BluetoothAdapter.checkBluetoothAddress(address.uppercase())) { "عنوان MAC للبلوتوث غير صالح: $address" }
+
+                if (hasBluetoothScanPermission()) {
+                    runCatching { adapter.cancelDiscovery() }
+                }
+                val device = adapter.getRemoteDevice(address.uppercase())
+                val socket = try {
+                    device.createRfcommSocketToServiceRecord(sppUuid).also { it.connect() }
+                } catch (_: IOException) {
+                    device.createInsecureRfcommSocketToServiceRecord(sppUuid).also { it.connect() }
+                }
+                socket.use { sock ->
+                    sock.outputStream.use { out ->
+                        // Write in 1KB chunks for reliable buffer handling on offline portable thermal printers
+                        val chunkSize = 1024
+                        var offset = 0
+                        while (offset < payload.size) {
+                            val len = minOf(chunkSize, payload.size - offset)
+                            out.write(payload, offset, len)
+                            offset += len
+                        }
+                        out.flush()
+                    }
                 }
             }
             PrinterConnectionType.USB -> {

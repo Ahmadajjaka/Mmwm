@@ -654,10 +654,11 @@ fun NewPurchaseInvoiceDialog(
     if (showBarcodeScanner) {
         BarcodeScannerDialog(
             onBarcodeScanned = { code ->
-                scannedBarcodeHint = code
-                productSearch = code
+                val clean = com.example.core.printing.QrCodeGenerator.extractLookupCode(code)
+                scannedBarcodeHint = clean
+                productSearch = clean
                 selectedProduct = null
-                onSearchProducts(code)
+                onSearchProducts(clean)
                 showBarcodeScanner = false
             },
             onDismiss = { showBarcodeScanner = false }
@@ -1000,7 +1001,7 @@ private fun DefineMissingProductForPurchaseDialog(
     if (showBarcodeScanner) {
         BarcodeScannerDialog(
             onBarcodeScanned = {
-                barcode = it
+                barcode = com.example.core.printing.QrCodeGenerator.extractLookupCode(it)
                 showBarcodeScanner = false
             },
             onDismiss = { showBarcodeScanner = false }

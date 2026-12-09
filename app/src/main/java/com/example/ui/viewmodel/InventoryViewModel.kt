@@ -4,17 +4,25 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.export.CsvExcelHandler
+import com.example.core.printing.EscPosPrinterManager
+import com.example.core.printing.PdfInvoiceGenerator
+import com.example.core.printing.QrCodeGenerator
+import com.example.core.printing.QrLabelPrintItem
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StockMovementEntity
 import com.example.data.local.entity.SupplierEntity
+import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.InventoryRepository
 import com.example.data.repository.RepricePreviewItem
 import com.example.data.repository.TransactionRepository
 import com.example.domain.model.CurrencyCode
+import com.example.domain.model.PrinterConnectionType
 import com.example.domain.model.StockStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -25,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -35,6 +44,29 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 private const val INVENTORY_PAGE_SIZE = 50
+
+enum class StockMovementFilter(val labelAr: String) {
+    ALL("الكل"),
+    LOW_STOCK("منخفض/نافد"),
+    SALE("بيع"),
+    PURCHASE("شراء"),
+    STOCKTAKE("جرد وتعديل"),
+    RETURN("مرتجع")
+}
+
+data class StockMovementsUiState(
+    val movements: List<StockMovementEntity> = emptyList(),
+    val lowStockProducts: List<ProductEntity> = emptyList(),
+    val outOfStockProducts: List<ProductEntity> = emptyList(),
+    val stagnantProducts: List<ProductEntity> = emptyList(),
+    val categoryNameById: Map<String, String> = emptyMap(),
+    val totalProductsCount: Int = 0,
+    val lowStockTotalCount: Int = 0,
+    val outOfStockTotalCount: Int = 0,
+    val stagnantTotalCount: Int = 0,
+    val searchQuery: String = "",
+    val filter: StockMovementFilter = StockMovementFilter.ALL
+)
 
 data class InventoryUiState(
     val categories: List<CategoryEntity> = emptyList(),
@@ -57,40 +89,55 @@ class InventoryViewModel @Inject constructor(
     private val inventoryRepository: InventoryRepository,
     private val transactionRepository: TransactionRepository,
     private val authRepository: AuthRepository,
-    private val csvHandler: CsvExcelHandler
+    private val preferencesRepository: PreferencesRepository,
+    private val csvHandler: CsvExcelHandler,
+    private val pdfGenerator: PdfInvoiceGenerator,
+    private val printerManager: EscPosPrinterManager
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
     private val _selectedCategoryId = MutableStateFlow<String?>(null)
     private val _statusFilter = MutableStateFlow<StockStatus?>(null)
     private val _limit = MutableStateFlow(INVENTORY_PAGE_SIZE)
+    private val _movementSearchQuery = MutableStateFlow("")
+    private val _movementFilter = MutableStateFlow(StockMovementFilter.ALL)
     private val _repricePreview = MutableStateFlow<List<RepricePreviewItem>>(emptyList())
     val repricePreview: StateFlow<List<RepricePreviewItem>> = _repricePreview.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _generatedQrPdfFile = MutableStateFlow<File?>(null)
+    val generatedQrPdfFile: StateFlow<File?> = _generatedQrPdfFile.asStateFlow()
+
     private val debouncedQueryFlow = _searchQuery
         .debounce { q -> if (q.isBlank()) 0L else 180L }
+
+    private val thresholdPrefFlow = preferencesRepository.preferences
+        .map { it.applyGlobalLowStockThreshold to it.lowStockThreshold }
+        .distinctUntilChanged()
 
     private val pagedResultFlow = combine(
         debouncedQueryFlow,
         _selectedCategoryId,
         _statusFilter,
-        _limit
-    ) { q, catId, status, lim ->
+        _limit,
+        thresholdPrefFlow
+    ) { q, catId, status, lim, thresh ->
         val sqlFilter = when (status) {
             StockStatus.AVAILABLE -> "AVAILABLE"
             StockStatus.LOW -> "LOW"
             StockStatus.OUT_OF_STOCK -> "OUT"
             null -> "ALL"
         }
-        arrayOf<Any?>(q, catId, sqlFilter, lim)
+        arrayOf<Any?>(q, catId, sqlFilter, lim, thresh.first, thresh.second)
     }.flatMapLatest { arr ->
         val q = arr[0] as String
         val catId = arr[1] as String?
         val sqlFilter = arr[2] as String
         val lim = arr[3] as Int
+        val useGlobal = arr[4] as Boolean
+        val globalThreshold = arr[5] as Double
         combine(
             inventoryRepository.observeProductsPaged(
                 query = q,
@@ -98,14 +145,18 @@ class InventoryViewModel @Inject constructor(
                 onlyInStock = false,
                 stockFilter = sqlFilter,
                 stagnantCutoff = 0L,
-                limit = lim
+                limit = lim,
+                useGlobalThreshold = useGlobal,
+                globalThreshold = globalThreshold
             ),
             inventoryRepository.observeFilteredProductsCount(
                 query = q,
                 categoryId = catId,
                 onlyInStock = false,
                 stockFilter = sqlFilter,
-                stagnantCutoff = 0L
+                stagnantCutoff = 0L,
+                useGlobalThreshold = useGlobal,
+                globalThreshold = globalThreshold
             )
         ) { page, totalFiltered ->
             page to totalFiltered
@@ -162,13 +213,138 @@ class InventoryViewModel @Inject constructor(
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InventoryUiState())
 
+    private val movementSummaryBundleFlow = combine(
+        inventoryRepository.latestRate,
+        thresholdPrefFlow
+    ) { rate, thresh ->
+        (rate?.usdToSypRate ?: 13500.0) to thresh
+    }.flatMapLatest { (rateVal, thresh) ->
+        val (useGlobal, globalThreshold) = thresh
+        val thirtyDaysMs = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
+        combine(
+            inventoryRepository.allMovements,
+            inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysMs, useGlobal, globalThreshold),
+            inventoryRepository.observeLowStockPreview(40, useGlobal, globalThreshold),
+            inventoryRepository.observeOutOfStockPreview(30),
+            inventoryRepository.observeStagnantPreview(thirtyDaysMs, 30)
+        ) { movements, stats, lowPrev, outPrev, stagPrev ->
+            arrayOf<Any?>(movements, stats, lowPrev, outPrev, stagPrev)
+        }
+    }
+
+    val stockMovementsState: StateFlow<StockMovementsUiState> = combine(
+        movementSummaryBundleFlow,
+        inventoryRepository.categories,
+        _movementSearchQuery.debounce { if (it.isBlank()) 0L else 150L },
+        _movementFilter
+    ) { bundle, cats, query, filter ->
+        @Suppress("UNCHECKED_CAST")
+        val allMovements = bundle[0] as List<StockMovementEntity>
+        val stats = bundle[1] as com.example.data.local.dao.InventorySummaryStatsRow
+        @Suppress("UNCHECKED_CAST")
+        val lowList = bundle[2] as List<ProductEntity>
+        @Suppress("UNCHECKED_CAST")
+        val outList = bundle[3] as List<ProductEntity>
+        @Suppress("UNCHECKED_CAST")
+        val stagList = bundle[4] as List<ProductEntity>
+
+        val q = query.trim().lowercase()
+        val filteredMovements = allMovements.filter { m ->
+            val typeOk = when (filter) {
+                StockMovementFilter.ALL -> true
+                StockMovementFilter.LOW_STOCK -> false
+                StockMovementFilter.SALE -> m.movementType.equals("SALE", ignoreCase = true)
+                StockMovementFilter.PURCHASE -> m.movementType.equals("PURCHASE", ignoreCase = true)
+                StockMovementFilter.STOCKTAKE -> m.movementType.contains("STOCKTAKE", ignoreCase = true) ||
+                    m.movementType.contains("ADJUST", ignoreCase = true) ||
+                    m.movementType.contains("MANUAL", ignoreCase = true)
+                StockMovementFilter.RETURN -> m.movementType.contains("RETURN", ignoreCase = true) ||
+                    m.movementType.contains("CANCEL", ignoreCase = true)
+            }
+            val queryOk = q.isEmpty() ||
+                m.productName.lowercase().contains(q) ||
+                m.userName.lowercase().contains(q) ||
+                (m.note?.lowercase()?.contains(q) == true)
+            typeOk && queryOk
+        }
+
+        val combinedLow = (outList + lowList)
+            .distinctBy { it.id }
+            .filter { p ->
+                q.isEmpty() || p.name.lowercase().contains(q) || p.internalCode.lowercase().contains(q)
+            }
+
+        StockMovementsUiState(
+            movements = filteredMovements,
+            lowStockProducts = combinedLow,
+            outOfStockProducts = outList,
+            stagnantProducts = stagList,
+            categoryNameById = cats.associate { it.id to it.name },
+            totalProductsCount = stats.totalCount,
+            lowStockTotalCount = stats.lowStockCount,
+            outOfStockTotalCount = stats.outOfStockCount,
+            stagnantTotalCount = stats.stagnantCount,
+            searchQuery = query,
+            filter = filter
+        )
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StockMovementsUiState())
+
+    fun setMovementSearchQuery(q: String) {
+        _movementSearchQuery.value = q
+    }
+
+    fun setMovementFilter(filter: StockMovementFilter) {
+        _movementFilter.value = filter
+    }
+
     fun clearMessage() {
         _statusMessage.value = null
     }
 
+    fun clearGeneratedQrPdf() {
+        _generatedQrPdfFile.value = null
+    }
+
+    fun requiresBluetoothPrintPermission(prefs: AppPreferences): Boolean =
+        prefs.printerType == PrinterConnectionType.BLUETOOTH && !printerManager.hasBluetoothConnectPermission()
+
+    fun requiredBluetoothPermissions(): Array<String> =
+        printerManager.requiredBluetoothPermissions()
+
+    fun printQrLabelsPdf(items: List<QrLabelPrintItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            runCatching {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    pdfGenerator.generateQrLabelsPdf(items, prefs)
+                }
+            }.onSuccess { file ->
+                _generatedQrPdfFile.value = file
+                _statusMessage.value = "تم تجهيز صفحة ملصقات QR بصيغة A4 PDF ✓"
+            }.onFailure {
+                _statusMessage.value = "تعذر توليد ملصقات QR: ${it.localizedMessage}"
+            }
+        }
+    }
+
+    fun printQrLabelsThermal(items: List<QrLabelPrintItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            printerManager.printThermalQrLabels(items, prefs)
+                .onSuccess { _statusMessage.value = "تمت طباعة ملصقات QR الحرارية بنجاح ✓" }
+                .onFailure { _statusMessage.value = "تعذر طباعة ملصقات QR: ${it.localizedMessage}" }
+        }
+    }
+
     fun setSearchQuery(q: String) {
         _limit.value = INVENTORY_PAGE_SIZE
-        _searchQuery.value = q
+        _searchQuery.value = if (q.trim().startsWith(QrCodeGenerator.PAYLOAD_PREFIX, ignoreCase = true)) {
+            QrCodeGenerator.extractLookupCode(q)
+        } else {
+            q
+        }
     }
 
     fun selectCategory(catId: String?) {
@@ -239,6 +415,33 @@ class InventoryViewModel @Inject constructor(
             inventoryRepository.addCategory(name, colorHex, user.id)
                 .onSuccess { _statusMessage.value = "تمت إضافة التصنيف: ${it.name}" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun updateLowStockThreshold(
+        threshold: Double,
+        applyGlobally: Boolean,
+        applyToAllProducts: Boolean = false
+    ) {
+        val clean = threshold.coerceAtLeast(0.0)
+        viewModelScope.launch {
+            preferencesRepository.updateLowStockThreshold(clean, applyGlobally)
+            if (applyToAllProducts) {
+                val user = authRepository.activeSession.value?.user
+                if (user != null) {
+                    inventoryRepository.applyLowStockThresholdToAllProducts(clean, user.id, user.name)
+                        .onSuccess { count ->
+                            _statusMessage.value = "تم تحديث حد النقص ($clean) وتطبيقه على $count صنف ✓"
+                        }
+                        .onFailure {
+                            _statusMessage.value = "تم حفظ حد النقص العام، تعذر تعميمه على الأصناف"
+                        }
+                } else {
+                    _statusMessage.value = "تم تحديث حد النقص العام بنجاح ✓"
+                }
+            } else {
+                _statusMessage.value = "تم تحديث حد النقص العام بنجاح ✓"
+            }
         }
     }
 

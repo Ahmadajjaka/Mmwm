@@ -38,6 +38,7 @@ import com.example.domain.engine.NumberFormatter
 import com.example.domain.engine.ProfitEngine
 import com.example.domain.model.AutoBackupFrequency
 import com.example.domain.model.BackupFileInspection
+import com.example.domain.model.CompactionResultSummary
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DailyPriceSnapshotItem
 import com.example.domain.model.DashboardProfitPeriodPreset
@@ -47,6 +48,7 @@ import com.example.domain.model.ProfitAnalyticsRow
 import com.example.domain.model.ProfitFormulaMode
 import com.example.domain.model.SafFolderTestResult
 import com.example.domain.model.SqliteHealthReport
+import com.example.domain.model.StorageUsageSnapshot
 import com.example.domain.model.WorkerPerformanceRow
 import com.example.workers.WorkScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -58,9 +60,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -76,6 +80,17 @@ data class DailyChartPoint(
     val label: String,
     val salesUsd: Double,
     val profitUsd: Double
+)
+
+data class HomeSummaryUiState(
+    val currentExchangeRate: Double = 13500.0,
+    val isTodayRateMissing: Boolean = true,
+    val rateHistory: List<ExchangeRateEntity> = emptyList(),
+    val dailyPriceSnapshotsByDate: Map<String, List<DailyPriceSnapshotItem>> = emptyMap(),
+    val todaySalesUsd: Double = 0.0,
+    val todaySalesSyp: Double = 0.0,
+    val todayInvoicesCount: Int = 0,
+    val isLoading: Boolean = false
 )
 
 data class DashboardUiState(
@@ -250,6 +265,11 @@ class DashboardViewModel @Inject constructor(
     private val _inspectedBackup = MutableStateFlow<BackupFileInspection?>(null)
     private val _isInspectingBackup = MutableStateFlow(false)
     private val _profitSelection = MutableStateFlow(ProfitSelection())
+    private val _storageUsage = MutableStateFlow<StorageUsageSnapshot?>(null)
+    val storageUsage: StateFlow<StorageUsageSnapshot?> = _storageUsage.asStateFlow()
+    private val _lastCompactionResult = MutableStateFlow<CompactionResultSummary?>(null)
+    val lastCompactionResult: StateFlow<CompactionResultSummary?> = _lastCompactionResult.asStateFlow()
+    private val _dailyPriceSnapshots = MutableStateFlow<Map<String, List<DailyPriceSnapshotItem>>>(emptyMap())
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -257,13 +277,76 @@ class DashboardViewModel @Inject constructor(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    val homeState: StateFlow<HomeSummaryUiState> = combine(
+        transactionRepository.salesInvoices,
+        transactionRepository.returns,
+        inventoryRepository.latestRate,
+        inventoryRepository.rateHistory,
+        _dailyPriceSnapshots
+    ) { invoices, returns, latestRateEntity, rateHistory, snapshots ->
+        val todayKey = NumberFormatter.todayDateKey()
+        val latestRate = rateHistory.firstOrNull { it.dateKey == todayKey }?.usdToSypRate
+            ?: latestRateEntity?.usdToSypRate
+            ?: 13500.0
+        val isTodayMissing = rateHistory.none { it.dateKey == todayKey }
+        val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(rateHistory, latestRate)
+
+        val todayInvoices = invoices.filter {
+            !it.isDeleted && !it.isCancelled && NumberFormatter.todayDateKey(it.createdAt) == todayKey
+        }
+        val activeInvoiceIds = invoices.asSequence()
+            .filter { !it.isDeleted && !it.isCancelled }
+            .map { it.id }
+            .toSet()
+        val todaySaleReturns = returns.filter {
+            !it.isDeleted &&
+                it.returnType == "SALE_RETURN" &&
+                it.originalInvoiceId in activeInvoiceIds &&
+                NumberFormatter.todayDateKey(it.createdAt) == todayKey
+        }
+        val todayReturnsUsd = todaySaleReturns.sumOf { it.totalAmountUsd }
+        val todayReturnsSyp = todaySaleReturns.sumOf { ret ->
+            val rate = ret.exchangeRateAtCreation.takeIf { it > 0.0 } ?: latestRate
+            ret.totalAmountUsd * rate
+        }
+
+        val todayGrossUsd = todayInvoices.sumOf { it.totalUsd }
+        val todayGrossSyp = todayInvoices.sumOf { inv ->
+            val effRate = AccountingAnalyticsCalculator.effectiveInvoiceRate(inv, rateByDate, latestRate)
+            inv.totalUsd * effRate
+        }
+        val todaySalesUsd = (todayGrossUsd - todayReturnsUsd).coerceAtLeast(0.0)
+        val todaySalesSyp = (todayGrossSyp - todayReturnsSyp).coerceAtLeast(0.0)
+
+        HomeSummaryUiState(
+            currentExchangeRate = latestRate,
+            isTodayRateMissing = isTodayMissing,
+            rateHistory = rateHistory,
+            dailyPriceSnapshotsByDate = snapshots,
+            todaySalesUsd = todaySalesUsd,
+            todaySalesSyp = todaySalesSyp,
+            todayInvoicesCount = todayInvoices.size,
+            isLoading = false
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeSummaryUiState())
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val inventoryStatsAndPreviewsFlow = inventoryRepository.latestRate.flatMapLatest { rate ->
+    private val inventoryStatsAndPreviewsFlow = combine(
+        inventoryRepository.latestRate,
+        preferencesRepository.preferences
+            .map { it.applyGlobalLowStockThreshold to it.lowStockThreshold }
+            .distinctUntilChanged()
+    ) { rate, thresholdPair ->
+        rate to thresholdPair
+    }.flatMapLatest { (rate, thresholdPair) ->
         val rateVal = rate?.usdToSypRate ?: 13500.0
+        val (useGlobal, globalThreshold) = thresholdPair
         val thirtyDaysMs = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
         combine(
-            inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysMs),
-            inventoryRepository.observeLowStockPreview(15),
+            inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysMs, useGlobal, globalThreshold),
+            inventoryRepository.observeLowStockPreview(15, useGlobal, globalThreshold),
             inventoryRepository.observeOutOfStockPreview(10),
             inventoryRepository.observeStagnantPreview(thirtyDaysMs, 15)
         ) { stats, lowPrev, outPrev, stagPrev ->
@@ -383,10 +466,6 @@ class DashboardViewModel @Inject constructor(
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardUiState())
 
-    init {
-        refreshSqliteHealthAndBackups()
-    }
-
     fun clearMessage() {
         _statusMessage.value = null
     }
@@ -413,6 +492,100 @@ class DashboardViewModel @Inject constructor(
             _sqliteHealth.value = sqliteHealthChecker.runFullHealthCheck()
             _localFiles.value = backupManager.listLocalBackupFiles()
             _localEntries.value = backupManager.listAllLocalBackups()
+            _storageUsage.value = backupManager.measureStorageUsage()
+        }
+    }
+
+    fun refreshStorageUsage() {
+        viewModelScope.launch {
+            _storageUsage.value = backupManager.measureStorageUsage()
+        }
+    }
+
+    fun setCompressLocalBackups(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setCompressLocalBackups(enabled)
+            _statusMessage.value = if (enabled) {
+                "تم تفعيل ضغط النسخ الاحتياطية (GZIP) لتقليل المساحة ✓"
+            } else {
+                "تم تعطيل ضغط النسخ التلقائي (حفظ بصيغة .db مباشرة)"
+            }
+        }
+    }
+
+    fun purgeTempCacheFiles() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val (deletedCount, freedBytes) = backupManager.purgeTemporaryCaches()
+            _storageUsage.value = backupManager.measureStorageUsage()
+            _statusMessage.value = if (deletedCount > 0) {
+                "تم حذف $deletedCount ملف مؤقت وتوفير ${freedBytes / 1024} KB ✓"
+            } else {
+                "لا توجد ملفات مؤقتة زائدة للتنظيف ✓"
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun compactDatabaseAndCleanCaches(purgeTemp: Boolean = true) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val user = authRepository.activeSession.value?.user
+            backupManager.compactAndVacuumDatabase(
+                operatorUserId = user?.id ?: "ADMIN",
+                operatorUserName = user?.name ?: "الإدارة",
+                purgeTempFiles = purgeTemp
+            ).onSuccess { summary ->
+                _lastCompactionResult.value = summary
+                _sqliteHealth.value = sqliteHealthChecker.runFullHealthCheck()
+                _storageUsage.value = backupManager.measureStorageUsage()
+                val totalSavedKb = (summary.savedDbBytes + summary.freedTempBytes) / 1024L
+                _statusMessage.value =
+                    "تم ضغط قاعدة البيانات (VACUUM + WAL) وتنظيف ${summary.tempFilesDeleted} ملفات مؤقتة — التوفير: $totalSavedKb KB ✓"
+            }.onFailure { err ->
+                _statusMessage.value = "تعذر ضغط القاعدة: ${err.localizedMessage}"
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun loadDailyPriceSnapshots() {
+        viewModelScope.launch(Dispatchers.Default) {
+            val prices = inventoryRepository.allPriceHistory.first()
+            val rates = inventoryRepository.rateHistory.first()
+            val prodIds = prices.map { it.productId }.distinct()
+            val prodMap = inventoryRepository.getProductsByIds(prodIds).associateBy { it.id }
+            val latestRate = rates.firstOrNull()?.usdToSypRate ?: 13500.0
+            val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(rates, latestRate)
+            val grouped = prices
+                .groupBy { NumberFormatter.todayDateKey(it.createdAt) }
+                .mapValues { (dk, entries) ->
+                    val dayRate = rateByDate[dk] ?: entries.firstOrNull()?.exchangeRateAtChange ?: latestRate
+                    entries.groupBy { it.productId }.values.mapNotNull { productEntries ->
+                        val latest = productEntries.maxByOrNull { it.createdAt } ?: return@mapNotNull null
+                        val effRate = latest.exchangeRateAtChange.takeIf { it > 0.0 } ?: dayRate
+                        val retailCurr = CurrencyCode.fromCode(latest.retailCurrency)
+                        val retailUsd = CurrencyConverter.toUsd(latest.retailPrice, retailCurr, effRate)
+                        val retailSyp = CurrencyConverter.fromUsd(retailUsd, CurrencyCode.SYP, effRate)
+                        DailyPriceSnapshotItem(
+                            productId = latest.productId,
+                            productName = prodMap[latest.productId]?.name ?: "صنف",
+                            dateKey = dk,
+                            exchangeRate = effRate,
+                            purchasePrice = latest.purchasePrice,
+                            purchaseCurrency = latest.purchaseCurrency,
+                            wholesalePrice = latest.wholesalePrice,
+                            wholesaleCurrency = latest.wholesaleCurrency,
+                            retailPrice = latest.retailPrice,
+                            retailCurrency = latest.retailCurrency,
+                            retailPriceUsd = retailUsd,
+                            retailPriceSyp = retailSyp,
+                            reason = latest.reason,
+                            timestamp = latest.createdAt
+                        )
+                    }
+                }
+            _dailyPriceSnapshots.value = grouped
         }
     }
 

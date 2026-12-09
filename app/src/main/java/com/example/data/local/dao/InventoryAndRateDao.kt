@@ -107,7 +107,7 @@ interface InventoryDao {
         SELECT
             COUNT(*) AS totalCount,
             COALESCE(SUM(CASE WHEN quantity > 0.0 THEN 1 ELSE 0 END), 0) AS inStockCount,
-            COALESCE(SUM(CASE WHEN quantity > 0.0 AND quantity <= minAlertQuantity THEN 1 ELSE 0 END), 0) AS lowStockCount,
+            COALESCE(SUM(CASE WHEN quantity > 0.0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END) THEN 1 ELSE 0 END), 0) AS lowStockCount,
             COALESCE(SUM(CASE WHEN quantity <= 0.0 THEN 1 ELSE 0 END), 0) AS outOfStockCount,
             COALESCE(SUM(CASE WHEN quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff) THEN 1 ELSE 0 END), 0) AS stagnantCount,
             COALESCE(SUM(CASE WHEN quantity > 0.0 THEN quantity ELSE 0.0 END), 0.0) AS totalUnits,
@@ -117,14 +117,22 @@ interface InventoryDao {
         WHERE isDeleted = 0
         """
     )
-    fun observeInventorySummaryStats(rate: Double, stagnantCutoff: Long): Flow<InventorySummaryStatsRow>
+    fun observeInventorySummaryStats(
+        rate: Double,
+        stagnantCutoff: Long,
+        useGlobalThreshold: Int,
+        globalThreshold: Double
+    ): Flow<InventorySummaryStatsRow>
+
+    fun observeInventorySummaryStats(rate: Double, stagnantCutoff: Long): Flow<InventorySummaryStatsRow> =
+        observeInventorySummaryStats(rate, stagnantCutoff, 0, 5.0)
 
     @Query(
         """
         SELECT
             COUNT(*) AS totalCount,
             COALESCE(SUM(CASE WHEN quantity > 0.0 THEN 1 ELSE 0 END), 0) AS inStockCount,
-            COALESCE(SUM(CASE WHEN quantity > 0.0 AND quantity <= minAlertQuantity THEN 1 ELSE 0 END), 0) AS lowStockCount,
+            COALESCE(SUM(CASE WHEN quantity > 0.0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END) THEN 1 ELSE 0 END), 0) AS lowStockCount,
             COALESCE(SUM(CASE WHEN quantity <= 0.0 THEN 1 ELSE 0 END), 0) AS outOfStockCount,
             COALESCE(SUM(CASE WHEN quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff) THEN 1 ELSE 0 END), 0) AS stagnantCount,
             COALESCE(SUM(CASE WHEN quantity > 0.0 THEN quantity ELSE 0.0 END), 0.0) AS totalUnits,
@@ -134,13 +142,24 @@ interface InventoryDao {
         WHERE isDeleted = 0
         """
     )
-    suspend fun getInventorySummaryStatsOnce(rate: Double, stagnantCutoff: Long): InventorySummaryStatsRow
+    suspend fun getInventorySummaryStatsOnce(
+        rate: Double,
+        stagnantCutoff: Long,
+        useGlobalThreshold: Int,
+        globalThreshold: Double
+    ): InventorySummaryStatsRow
+
+    suspend fun getInventorySummaryStatsOnce(rate: Double, stagnantCutoff: Long): InventorySummaryStatsRow =
+        getInventorySummaryStatsOnce(rate, stagnantCutoff, 0, 5.0)
 
     @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= 0.0 ORDER BY updatedAt DESC LIMIT :limit")
     fun observeOutOfStockPreview(limit: Int): Flow<List<ProductEntity>>
 
-    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity > 0.0 AND quantity <= minAlertQuantity ORDER BY quantity ASC, name ASC LIMIT :limit")
-    fun observeLowStockPreview(limit: Int): Flow<List<ProductEntity>>
+    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity > 0.0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END) ORDER BY quantity ASC, name ASC LIMIT :limit")
+    fun observeLowStockPreview(limit: Int, useGlobalThreshold: Int, globalThreshold: Double): Flow<List<ProductEntity>>
+
+    fun observeLowStockPreview(limit: Int): Flow<List<ProductEntity>> =
+        observeLowStockPreview(limit, 0, 5.0)
 
     @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff) ORDER BY COALESCE(lastSoldAt, createdAt) ASC LIMIT :limit")
     fun observeStagnantPreview(stagnantCutoff: Long, limit: Int): Flow<List<ProductEntity>>
@@ -148,20 +167,35 @@ interface InventoryDao {
     @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= 0.0 ORDER BY updatedAt DESC LIMIT :limit")
     suspend fun getOutOfStockPreviewOnce(limit: Int): List<ProductEntity>
 
-    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity > 0.0 AND quantity <= minAlertQuantity ORDER BY quantity ASC, name ASC LIMIT :limit")
-    suspend fun getLowStockPreviewOnce(limit: Int): List<ProductEntity>
+    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity > 0.0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END) ORDER BY quantity ASC, name ASC LIMIT :limit")
+    suspend fun getLowStockPreviewOnce(limit: Int, useGlobalThreshold: Int, globalThreshold: Double): List<ProductEntity>
+
+    suspend fun getLowStockPreviewOnce(limit: Int): List<ProductEntity> =
+        getLowStockPreviewOnce(limit, 0, 5.0)
 
     @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff) ORDER BY COALESCE(lastSoldAt, createdAt) ASC LIMIT :limit")
     suspend fun getStagnantPreviewOnce(stagnantCutoff: Long, limit: Int): List<ProductEntity>
 
-    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= minAlertQuantity ORDER BY quantity ASC, name ASC")
-    suspend fun getAllReorderProductsOnce(): List<ProductEntity>
+    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END) ORDER BY quantity ASC, name ASC")
+    suspend fun getAllReorderProductsOnce(useGlobalThreshold: Int, globalThreshold: Double): List<ProductEntity>
 
-    @Query("SELECT COUNT(*) FROM products WHERE isDeleted = 0 AND quantity <= minAlertQuantity")
-    suspend fun getReorderProductsCountOnce(): Int
+    suspend fun getAllReorderProductsOnce(): List<ProductEntity> =
+        getAllReorderProductsOnce(0, 5.0)
 
-    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= minAlertQuantity ORDER BY quantity ASC, name ASC LIMIT :limit")
-    suspend fun getReorderProductsPreviewOnce(limit: Int): List<ProductEntity>
+    @Query("SELECT COUNT(*) FROM products WHERE isDeleted = 0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END)")
+    suspend fun getReorderProductsCountOnce(useGlobalThreshold: Int, globalThreshold: Double): Int
+
+    suspend fun getReorderProductsCountOnce(): Int =
+        getReorderProductsCountOnce(0, 5.0)
+
+    @Query("SELECT * FROM products WHERE isDeleted = 0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END) ORDER BY quantity ASC, name ASC LIMIT :limit")
+    suspend fun getReorderProductsPreviewOnce(limit: Int, useGlobalThreshold: Int, globalThreshold: Double): List<ProductEntity>
+
+    suspend fun getReorderProductsPreviewOnce(limit: Int): List<ProductEntity> =
+        getReorderProductsPreviewOnce(limit, 0, 5.0)
+
+    @Query("UPDATE products SET minAlertQuantity = :threshold, updatedAt = :now WHERE isDeleted = 0")
+    suspend fun updateAllProductsMinAlertQuantity(threshold: Double, now: Long = System.currentTimeMillis())
 
     @Query(
         """
@@ -192,13 +226,15 @@ interface InventoryDao {
           AND (:onlyInStock = 0 OR quantity > 0.0)
           AND (
               :stockFilter = 'ALL'
-              OR (:stockFilter = 'AVAILABLE' AND quantity > minAlertQuantity)
-              OR (:stockFilter = 'LOW' AND quantity > 0.0 AND quantity <= minAlertQuantity)
+              OR (:stockFilter = 'AVAILABLE' AND quantity > (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
+              OR (:stockFilter = 'LOW' AND quantity > 0.0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
               OR (:stockFilter = 'OUT' AND quantity <= 0.0)
-              OR (:stockFilter = 'REORDER' AND quantity <= minAlertQuantity)
+              OR (:stockFilter = 'REORDER' AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
+              OR (:stockFilter = 'LOW_OR_OUT' AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
               OR (:stockFilter = 'SLOW' AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff))
+              OR (:stockFilter = 'STAGNANT' AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff))
           )
-          AND (:query = '' OR name LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' OR COALESCE(barcode, '') LIKE '%' || :query || '%')
+          AND (:query = '' OR name LIKE '%' || :query || '%' OR internalCode LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' OR COALESCE(barcode, '') LIKE '%' || :query || '%')
         ORDER BY name ASC
         LIMIT :limit
         """
@@ -209,8 +245,28 @@ interface InventoryDao {
         onlyInStock: Int,
         stockFilter: String,
         stagnantCutoff: Long,
-        limit: Int
+        limit: Int,
+        useGlobalThreshold: Int,
+        globalThreshold: Double
     ): Flow<List<ProductEntity>>
+
+    fun observeProductsPaged(
+        query: String,
+        categoryId: String?,
+        onlyInStock: Int,
+        stockFilter: String,
+        stagnantCutoff: Long,
+        limit: Int
+    ): Flow<List<ProductEntity>> = observeProductsPaged(
+        query = query,
+        categoryId = categoryId,
+        onlyInStock = onlyInStock,
+        stockFilter = stockFilter,
+        stagnantCutoff = stagnantCutoff,
+        limit = limit,
+        useGlobalThreshold = 0,
+        globalThreshold = 5.0
+    )
 
     @Query(
         """
@@ -220,13 +276,15 @@ interface InventoryDao {
           AND (:onlyInStock = 0 OR quantity > 0.0)
           AND (
               :stockFilter = 'ALL'
-              OR (:stockFilter = 'AVAILABLE' AND quantity > minAlertQuantity)
-              OR (:stockFilter = 'LOW' AND quantity > 0.0 AND quantity <= minAlertQuantity)
+              OR (:stockFilter = 'AVAILABLE' AND quantity > (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
+              OR (:stockFilter = 'LOW' AND quantity > 0.0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
               OR (:stockFilter = 'OUT' AND quantity <= 0.0)
-              OR (:stockFilter = 'REORDER' AND quantity <= minAlertQuantity)
+              OR (:stockFilter = 'REORDER' AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
+              OR (:stockFilter = 'LOW_OR_OUT' AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
               OR (:stockFilter = 'SLOW' AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff))
+              OR (:stockFilter = 'STAGNANT' AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff))
           )
-          AND (:query = '' OR name LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' OR COALESCE(barcode, '') LIKE '%' || :query || '%')
+          AND (:query = '' OR name LIKE '%' || :query || '%' OR internalCode LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' OR COALESCE(barcode, '') LIKE '%' || :query || '%')
         """
     )
     fun observeFilteredProductsCount(
@@ -234,8 +292,26 @@ interface InventoryDao {
         categoryId: String?,
         onlyInStock: Int,
         stockFilter: String,
-        stagnantCutoff: Long
+        stagnantCutoff: Long,
+        useGlobalThreshold: Int,
+        globalThreshold: Double
     ): Flow<Int>
+
+    fun observeFilteredProductsCount(
+        query: String,
+        categoryId: String?,
+        onlyInStock: Int,
+        stockFilter: String,
+        stagnantCutoff: Long
+    ): Flow<Int> = observeFilteredProductsCount(
+        query = query,
+        categoryId = categoryId,
+        onlyInStock = onlyInStock,
+        stockFilter = stockFilter,
+        stagnantCutoff = stagnantCutoff,
+        useGlobalThreshold = 0,
+        globalThreshold = 5.0
+    )
 
     @Query(
         """
@@ -245,13 +321,15 @@ interface InventoryDao {
           AND (:onlyInStock = 0 OR quantity > 0.0)
           AND (
               :stockFilter = 'ALL'
-              OR (:stockFilter = 'AVAILABLE' AND quantity > minAlertQuantity)
-              OR (:stockFilter = 'LOW' AND quantity > 0.0 AND quantity <= minAlertQuantity)
+              OR (:stockFilter = 'AVAILABLE' AND quantity > (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
+              OR (:stockFilter = 'LOW' AND quantity > 0.0 AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
               OR (:stockFilter = 'OUT' AND quantity <= 0.0)
-              OR (:stockFilter = 'REORDER' AND quantity <= minAlertQuantity)
+              OR (:stockFilter = 'REORDER' AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
+              OR (:stockFilter = 'LOW_OR_OUT' AND quantity <= (CASE WHEN :useGlobalThreshold = 1 THEN :globalThreshold ELSE minAlertQuantity END))
               OR (:stockFilter = 'SLOW' AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff))
+              OR (:stockFilter = 'STAGNANT' AND quantity > 0.0 AND (lastSoldAt IS NULL OR lastSoldAt < :stagnantCutoff))
           )
-          AND (:query = '' OR name LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' OR COALESCE(barcode, '') LIKE '%' || :query || '%')
+          AND (:query = '' OR name LIKE '%' || :query || '%' OR internalCode LIKE '%' || :query || '%' OR sku LIKE '%' || :query || '%' OR COALESCE(barcode, '') LIKE '%' || :query || '%')
         ORDER BY name ASC
         LIMIT :limit OFFSET :offset
         """
@@ -263,11 +341,55 @@ interface InventoryDao {
         stockFilter: String,
         stagnantCutoff: Long,
         limit: Int,
-        offset: Int
+        offset: Int,
+        useGlobalThreshold: Int,
+        globalThreshold: Double
     ): List<ProductEntity>
 
-    @Query("SELECT * FROM products WHERE isDeleted = 0 AND (LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(TRIM(:code)) OR LOWER(TRIM(sku)) = LOWER(TRIM(:code))) ORDER BY CASE WHEN LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(TRIM(:code)) THEN 0 ELSE 1 END LIMIT 1")
+    suspend fun getProductsPagedOnce(
+        query: String,
+        categoryId: String?,
+        onlyInStock: Int,
+        stockFilter: String,
+        stagnantCutoff: Long,
+        limit: Int,
+        offset: Int
+    ): List<ProductEntity> = getProductsPagedOnce(
+        query = query,
+        categoryId = categoryId,
+        onlyInStock = onlyInStock,
+        stockFilter = stockFilter,
+        stagnantCutoff = stagnantCutoff,
+        limit = limit,
+        offset = offset,
+        useGlobalThreshold = 0,
+        globalThreshold = 5.0
+    )
+
+    @Query(
+        """
+        SELECT * FROM products
+        WHERE isDeleted = 0
+          AND (
+              LOWER(TRIM(internalCode)) = LOWER(TRIM(:code))
+              OR LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(TRIM(:code))
+              OR LOWER(TRIM(sku)) = LOWER(TRIM(:code))
+          )
+        ORDER BY CASE
+            WHEN LOWER(TRIM(internalCode)) = LOWER(TRIM(:code)) THEN 0
+            WHEN LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(TRIM(:code)) THEN 1
+            ELSE 2
+        END
+        LIMIT 1
+        """
+    )
     suspend fun getProductByBarcodeOrSku(code: String): ProductEntity?
+
+    @Query("SELECT * FROM products WHERE LOWER(TRIM(internalCode)) = LOWER(TRIM(:internalCode)) AND isDeleted = 0 LIMIT 1")
+    suspend fun getProductByInternalCode(internalCode: String): ProductEntity?
+
+    @Query("SELECT internalCode FROM products WHERE internalCode != ''")
+    suspend fun getAllInternalCodesOnce(): List<String>
 
     @Query("SELECT * FROM products WHERE categoryId = :categoryId AND isDeleted = 0 ORDER BY name ASC")
     suspend fun getProductsByCategoryOnce(categoryId: String): List<ProductEntity>

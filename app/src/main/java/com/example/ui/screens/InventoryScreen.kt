@@ -38,10 +38,14 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PriceChange
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.Surface
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +65,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -97,10 +102,13 @@ import com.example.domain.model.StockStatus
 import com.example.domain.model.SupportedProductUnits
 import com.example.domain.model.UserRole
 import com.example.core.ocr.OcrScanTarget
+import com.example.core.printing.QrCodeGenerator
+import com.example.core.printing.QrLabelPrintItem
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.CurrencySwitchRow
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.OfflineOcrScannerDialog
+import com.example.ui.components.QrLabelPrintDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.InventoryUiState
@@ -129,7 +137,12 @@ fun InventoryScreen(
     observeMovements: (String) -> Flow<List<StockMovementEntity>>,
     onOpenBulkImport: (() -> Unit)? = null,
     onLoadMoreProducts: () -> Unit = {},
-    onMergeProducts: ((String, String, Double?, CurrencyCode?, Double?, CurrencyCode?) -> Unit)? = null
+    onMergeProducts: ((String, String, Double?, CurrencyCode?, Double?, CurrencyCode?) -> Unit)? = null,
+    onUpdateLowStockThreshold: (Double, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null,
+    onPrintQrLabelsPdf: (List<QrLabelPrintItem>) -> Unit = {},
+    onPrintQrLabelsThermal: (List<QrLabelPrintItem>) -> Unit = {},
+    onOpenStockMovements: (() -> Unit)? = null
 ) {
     val canSeeCost = session.role == UserRole.ADMIN || session.permissions.canViewCostPrice
     val canEditPrices = session.role == UserRole.ADMIN || session.permissions.canEditPrices
@@ -141,8 +154,12 @@ fun InventoryScreen(
     var showCategoryDialog by remember { mutableStateOf(false) }
     var showRepriceDialog by remember { mutableStateOf(false) }
     var showMergeDialog by remember { mutableStateOf(false) }
+    var showThresholdDialog by remember { mutableStateOf(false) }
     var stocktakeProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var movementsProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var qrPrintItems by remember { mutableStateOf<List<QrLabelPrintItem>?>(null) }
+    var pendingAdminAction by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
 
     val csvImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -197,16 +214,32 @@ fun InventoryScreen(
                 }
             }
 
-            // Admin Quick Actions Row
-            if (canEditPrices) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        OutlinedButton(onClick = { showMultiAdd = true }, modifier = Modifier.testTag("inventory_multi_add_btn")) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("إضافة متعددة")
+            // Quick Actions Row (Stock Movements + Admin Tools)
+            if (canEditPrices || onOpenStockMovements != null) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("inventory_actions_row")
+                ) {
+                    if (onOpenStockMovements != null) {
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenStockMovements,
+                                modifier = Modifier.testTag("inventory_stock_movements_btn")
+                            ) {
+                                Icon(Icons.Filled.SwapVert, contentDescription = "حركة المخزون", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("حركة المخزون")
+                            }
                         }
                     }
+                    if (canEditPrices) {
+                        item {
+                            OutlinedButton(onClick = { showMultiAdd = true }, modifier = Modifier.testTag("inventory_multi_add_btn")) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("إضافة متعددة")
+                            }
+                        }
                     item {
                         OutlinedButton(
                             onClick = {
@@ -248,6 +281,39 @@ fun InventoryScreen(
                                 Text("دمج صنفين")
                             }
                         }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = { showThresholdDialog = true },
+                            modifier = Modifier.testTag("inventory_low_stock_settings_btn")
+                        ) {
+                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (prefs.applyGlobalLowStockThreshold) {
+                                    "حد النقص (${NumberFormatter.formatNumber(prefs.lowStockThreshold, 0, prefs.digitStyle)})"
+                                } else {
+                                    "حد النقص"
+                                }
+                            )
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                val candidates = uiState.filteredProducts
+                                    .filter { it.internalCode.isNotBlank() }
+                                    .map { QrLabelPrintItem(productId = it.id, productName = it.name, internalCode = it.internalCode, copies = 1) }
+                                if (candidates.isNotEmpty()) qrPrintItems = candidates
+                            },
+                            enabled = uiState.filteredProducts.any { it.internalCode.isNotBlank() },
+                            modifier = Modifier.testTag("inventory_batch_qr_btn")
+                        ) {
+                            Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("ملصقات QR")
+                        }
+                    }
                     }
                 }
             }
@@ -359,9 +425,21 @@ fun InventoryScreen(
                             canSeeCost = canSeeCost,
                             canEdit = canEditPrices,
                             onEdit = { editingProduct = prod; showAddProduct = true },
-                            onDelete = { onDeleteProduct(prod.id) },
+                            onDelete = { deletingProduct = prod },
                             onStocktake = { stocktakeProduct = prod },
-                            onShowMovements = { movementsProduct = prod }
+                            onShowMovements = { movementsProduct = prod },
+                            onPrintQr = {
+                                if (prod.internalCode.isNotBlank()) {
+                                    qrPrintItems = listOf(
+                                        QrLabelPrintItem(
+                                            productId = prod.id,
+                                            productName = prod.name,
+                                            internalCode = prod.internalCode,
+                                            copies = 1
+                                        )
+                                    )
+                                }
+                            }
                         )
                     }
                     if (uiState.filteredTotalCount > 0) {
@@ -395,10 +473,20 @@ fun InventoryScreen(
     if (showScanner) {
         BarcodeScannerDialog(
             onBarcodeScanned = { code ->
-                onSearchChange(code)
+                onSearchChange(QrCodeGenerator.extractLookupCode(code))
                 showScanner = false
             },
             onDismiss = { showScanner = false }
+        )
+    }
+
+    qrPrintItems?.let { itemsToPrint ->
+        QrLabelPrintDialog(
+            initialItems = itemsToPrint,
+            storeName = prefs.storeName.ifBlank { "متجر خردوات المامو" },
+            onPrintThermal = onPrintQrLabelsThermal,
+            onExportA4Pdf = onPrintQrLabelsPdf,
+            onDismiss = { qrPrintItems = null }
         )
     }
 
@@ -466,6 +554,17 @@ fun InventoryScreen(
         )
     }
 
+    if (showThresholdDialog) {
+        LowStockThresholdDialog(
+            prefs = prefs,
+            onSave = { threshold, applyGlobally, applyToAll ->
+                onUpdateLowStockThreshold(threshold, applyGlobally, applyToAll)
+                showThresholdDialog = false
+            },
+            onDismiss = { showThresholdDialog = false }
+        )
+    }
+
     if (showMergeDialog && onMergeProducts != null) {
         val mergeCandidates = uiState.filteredProducts.ifEmpty { uiState.products }
         MergeProductsDialog(
@@ -483,11 +582,59 @@ fun InventoryScreen(
         StocktakeDialog(
             product = prod,
             onConfirm = { actualQty, note ->
-                onRecordStocktake(prod.id, actualQty, note)
+                if (onVerifyAdminPin != null && kotlin.math.abs(actualQty - prod.quantity) > 0.0001) {
+                    pendingAdminAction = Triple(
+                        "اعتماد جرد وتعديل كمية",
+                        "تعديل كمية (${prod.name}) من ${prod.quantity} إلى $actualQty يتطلب رمز PIN المدير."
+                    ) {
+                        onRecordStocktake(prod.id, actualQty, note)
+                    }
+                } else {
+                    onRecordStocktake(prod.id, actualQty, note)
+                }
                 stocktakeProduct = null
             },
             onDismiss = { stocktakeProduct = null }
         )
+    }
+
+    deletingProduct?.let { prod ->
+        com.example.ui.components.SensitiveDoubleConfirmDialog(
+            title = "تأكيد حذف الصنف",
+            message = "هل تريد حذف الصنف (${prod.name}) من قائمة المخزون؟",
+            confirmLabel = "متابعة الحذف",
+            onConfirm = {
+                val targetId = prod.id
+                val targetName = prod.name
+                deletingProduct = null
+                if (onVerifyAdminPin != null) {
+                    pendingAdminAction = Triple(
+                        "حذف صنف من المخزون",
+                        "حذف الصنف ($targetName) عملية حساسة تتطلب رمز PIN المدير."
+                    ) {
+                        onDeleteProduct(targetId)
+                    }
+                } else {
+                    onDeleteProduct(targetId)
+                }
+            },
+            onDismiss = { deletingProduct = null }
+        )
+    }
+
+    pendingAdminAction?.let { (title, desc, action) ->
+        if (onVerifyAdminPin != null) {
+            com.example.ui.components.AdminPinVerificationDialog(
+                title = title,
+                actionDescription = desc,
+                onVerifyPin = { pin -> onVerifyAdminPin(pin, title) },
+                onVerified = {
+                    pendingAdminAction = null
+                    action()
+                },
+                onDismiss = { pendingAdminAction = null }
+            )
+        }
     }
 
     movementsProduct?.let { prod ->
@@ -537,12 +684,14 @@ private fun ProductInventoryCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onStocktake: () -> Unit,
-    onShowMovements: () -> Unit
+    onShowMovements: () -> Unit,
+    onPrintQr: () -> Unit = {}
 ) {
     val ext = LocalMamoColors.current
+    val effectiveThreshold = if (prefs.applyGlobalLowStockThreshold) prefs.lowStockThreshold else product.minAlertQuantity
     val (statusLabel, bg, fg) = when {
         product.quantity <= 0.0 -> Triple("نفد", ext.lossContainer, ext.loss)
-        product.quantity <= product.minAlertQuantity -> Triple("قارب على النفاد", ext.warningContainer, ext.warning)
+        product.quantity <= effectiveThreshold -> Triple("قارب على النفاد", ext.warningContainer, ext.warning)
         else -> Triple("متوفر", ext.profitContainer, ext.profit)
     }
 
@@ -571,6 +720,7 @@ private fun ProductInventoryCard(
                     Text(
                         buildString {
                             append(categoryName)
+                            if (product.internalCode.isNotBlank()) append(" • كود: ${product.internalCode}")
                             product.barcode?.takeIf { it.isNotBlank() }?.let { append(" • باركود: $it") }
                         },
                         style = MaterialTheme.typography.labelSmall,
@@ -609,11 +759,19 @@ private fun ProductInventoryCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = onShowMovements, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                     Icon(Icons.Filled.History, contentDescription = "الحركة", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("الحركة", style = MaterialTheme.typography.labelMedium)
+                }
+                if (product.internalCode.isNotBlank()) {
+                    IconButton(
+                        onClick = onPrintQr,
+                        modifier = Modifier.size(48.dp).testTag("product_qr_btn_${product.id}")
+                    ) {
+                        Icon(Icons.Filled.QrCode2, contentDescription = "طباعة ملصق QR")
+                    }
                 }
                 if (canEdit) {
                     OutlinedButton(onClick = onStocktake, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
@@ -621,10 +779,10 @@ private fun ProductInventoryCard(
                         Spacer(Modifier.width(4.dp))
                         Text("جرد", style = MaterialTheme.typography.labelMedium)
                     }
-                    IconButton(onClick = onEdit) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Filled.Edit, contentDescription = "تعديل")
                     }
-                    IconButton(onClick = onDelete) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss)
                     }
                 }
@@ -665,7 +823,7 @@ private fun ProductEditorDialog(
         mutableStateOf(if (costUsd > 0) String.format(Locale.US, "%.1f", pct) else "25")
     }
     var qty by remember { mutableStateOf((initial?.quantity ?: 0.0).toString()) }
-    var minAlert by remember { mutableStateOf((initial?.minAlertQuantity ?: 5.0).toString()) }
+    var minAlert by remember { mutableStateOf((initial?.minAlertQuantity ?: prefs.lowStockThreshold).toString()) }
     var imageUri by remember { mutableStateOf(initial?.imageUri) }
     var showScanner by remember { mutableStateOf(false) }
     var showOcrScanner by remember { mutableStateOf(false) }
@@ -701,6 +859,20 @@ private fun ProductEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("product_name_input")
                 )
+                if (!isNew && !initial?.internalCode.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "الكود الداخلي الثابت (QR): ${initial?.internalCode}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = barcode,
                     onValueChange = { barcode = it },
@@ -892,7 +1064,10 @@ private fun ProductEditorDialog(
 
     if (showScanner) {
         BarcodeScannerDialog(
-            onBarcodeScanned = { barcode = it; showScanner = false },
+            onBarcodeScanned = {
+                barcode = QrCodeGenerator.extractLookupCode(it)
+                showScanner = false
+            },
             onDismiss = { showScanner = false }
         )
     }
@@ -1220,5 +1395,82 @@ private fun StocktakeDialog(
             ) { Text("تثبيت الجرد") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+
+@Composable
+private fun LowStockThresholdDialog(
+    prefs: AppPreferences,
+    onSave: (Double, Boolean, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var thresholdText by remember {
+        mutableStateOf(
+            if (prefs.lowStockThreshold % 1.0 == 0.0) prefs.lowStockThreshold.toInt().toString()
+            else prefs.lowStockThreshold.toString()
+        )
+    }
+    var applyGlobally by remember { mutableStateOf(prefs.applyGlobalLowStockThreshold) }
+    var applyToAllProducts by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ضبط حد النقص (إعادة الطلب)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "حدّد حد الكمية الذي ينبّهك في لوحة التحكم عند انخفاض المخزون.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = thresholdText,
+                    onValueChange = { thresholdText = it },
+                    label = { Text("الحد الأدنى للكمية") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("inventory_threshold_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("تطبيق موحد على لوحة التحكم والتنبيهات", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = applyGlobally,
+                        onCheckedChange = { applyGlobally = it },
+                        modifier = Modifier.testTag("inventory_threshold_global_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("تحديث الحد في كل الأصناف الحالية", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = applyToAllProducts,
+                        onCheckedChange = { applyToAllProducts = it },
+                        modifier = Modifier.testTag("inventory_threshold_apply_all_switch")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val value = thresholdText.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0)
+                        ?: prefs.lowStockThreshold
+                    onSave(value, applyGlobally, applyToAllProducts)
+                },
+                modifier = Modifier.testTag("inventory_threshold_save_btn")
+            ) {
+                Text("حفظ")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
     )
 }

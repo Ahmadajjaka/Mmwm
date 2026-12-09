@@ -1,6 +1,7 @@
 package com.example.domain.engine
 
 import com.example.data.local.dao.InventorySummaryStatsRow
+import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
 import com.example.data.local.entity.CategoryEntity
@@ -16,14 +17,18 @@ import com.example.data.local.entity.PurchaseInvoiceItemEntity
 import com.example.data.local.entity.ReturnEntity
 import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.local.entity.SalesInvoiceItemEntity
+import com.example.data.local.entity.UserEntity
 import com.example.domain.model.BestDayMetric
 import com.example.domain.model.CapitalBalanceSheet
+import com.example.domain.model.CashClosingSummaryMetric
 import com.example.domain.model.CashFlowLine
 import com.example.domain.model.CashFlowStatement
+import com.example.domain.model.CategoryProfitMetric
 import com.example.domain.model.ChartDataPoint
 import com.example.domain.model.ComprehensiveChartBundle
 import com.example.domain.model.ComprehensiveFinancialReport
 import com.example.domain.model.CurrencyCode
+import com.example.domain.model.EmployeePerformanceMetric
 import com.example.domain.model.ExpenseCategoryBreakdown
 import com.example.domain.model.KpiCardMetric
 import com.example.domain.model.KpiDrillDownDetail
@@ -31,6 +36,8 @@ import com.example.domain.model.KpiDrillDownRow
 import com.example.domain.model.KpiMetricKey
 import com.example.domain.model.MoneyMovementRow
 import com.example.domain.model.MoneyOutflowCategories
+import com.example.domain.model.PeriodComparisonMetric
+import com.example.domain.model.PeriodComparisonSummary
 import com.example.domain.model.ProductPerformanceMetric
 import com.example.domain.model.ProfitFormulaMode
 import com.example.domain.model.PurchaseReportSummary
@@ -63,7 +70,13 @@ data class FinancialDatasetInput(
     val currentExchangeRate: Double,
     val stagnantDaysThreshold: Int = 30,
     val inventorySummaryOverride: InventorySummaryStatsRow? = null,
-    val categoryValuationOverride: Map<String, Double>? = null
+    val categoryValuationOverride: Map<String, Double>? = null,
+    val useGlobalLowStockThreshold: Boolean = false,
+    val globalLowStockThreshold: Double = 5.0,
+    val usdCurrencySymbol: String = NumberFormatter.customUsdSymbol,
+    val localCurrencySymbol: String = NumberFormatter.customLocalSymbol,
+    val users: List<UserEntity> = emptyList(),
+    val auditLogs: List<AuditLogEntity> = emptyList()
 )
 
 data class PeriodWindow(
@@ -295,6 +308,8 @@ object ComprehensiveFinancialEngine {
             activePayments = activePayments,
             activeExpenses = activeExpenses,
             activeWithdrawals = activeWithdrawals,
+            users = dataset.users,
+            auditLogs = dataset.auditLogs,
             rate = rate,
             formulaMode = formulaMode
         )
@@ -314,9 +329,61 @@ object ComprehensiveFinancialEngine {
             activePayments = activePayments,
             activeExpenses = activeExpenses,
             activeWithdrawals = activeWithdrawals,
+            users = dataset.users,
+            auditLogs = dataset.auditLogs,
             rate = rate,
             formulaMode = formulaMode
         )
+
+        val yoyStartCal = Calendar.getInstance().apply {
+            timeInMillis = window.startMillis
+            add(Calendar.YEAR, -1)
+        }
+        val yoyEndCal = Calendar.getInstance().apply {
+            timeInMillis = window.endMillis
+            add(Calendar.YEAR, -1)
+        }
+        val yoyCalc = if (window.mode == ReportPeriodMode.YEARLY) {
+            prevCalc
+        } else {
+            computePeriodSlice(
+                startMillis = yoyStartCal.timeInMillis,
+                endMillis = yoyEndCal.timeInMillis,
+                ledger = ledger,
+                customerReceivablesUsd = customerReceivablesUsd,
+                activeProducts = activeProducts,
+                categoryMap = categoryMap,
+                activeSales = activeSales,
+                activeSalesItems = activeSalesItems,
+                activePurchases = activePurchases,
+                activePurchaseItems = activePurchaseItems,
+                activeReturns = activeReturns,
+                activePayments = activePayments,
+                activeExpenses = activeExpenses,
+                activeWithdrawals = activeWithdrawals,
+                users = dataset.users,
+                auditLogs = dataset.auditLogs,
+                rate = rate,
+                formulaMode = formulaMode
+            )
+        }
+
+        val momComparison = if (window.mode != ReportPeriodMode.YEARLY) {
+            val prevLabel = if (window.mode == ReportPeriodMode.MONTHLY) {
+                val prevCal = Calendar.getInstance().apply { timeInMillis = window.prevStartMillis }
+                "الشهر السابق (${arabicMonthName(prevCal.get(Calendar.MONTH))} ${prevCal.get(Calendar.YEAR)})"
+            } else {
+                "الفترة السابقة (${shortDateFmt.format(Date(window.prevStartMillis))})"
+            }
+            buildComparisonSummary(prevLabel, periodCalc, prevCalc)
+        } else null
+
+        val yoyLabel = if (window.mode == ReportPeriodMode.YEARLY) {
+            "السنة السابقة (${yoyStartCal.get(Calendar.YEAR)})"
+        } else {
+            "نفس الفترة العام الماضي (${shortDateFmt.format(Date(yoyStartCal.timeInMillis))})"
+        }
+        val yoyComparison = buildComparisonSummary(yoyLabel, periodCalc, yoyCalc)
 
         // Cash Flow Statement (Opening -> Period -> Closing, zero double counting)
         val cashFlow = computeCashFlowStatement(
@@ -449,7 +516,10 @@ object ComprehensiveFinancialEngine {
         )
 
         val lowStockCount = summaryOverride?.outOfStockCount ?: activeProducts.count { it.quantity <= 0.0 }
-        val reorderCount = summaryOverride?.lowStockCount ?: activeProducts.count { it.quantity > 0.0 && it.quantity <= it.minAlertQuantity }
+        val reorderCount = summaryOverride?.lowStockCount ?: activeProducts.count { prod ->
+            val threshold = if (dataset.useGlobalLowStockThreshold) dataset.globalLowStockThreshold else prod.minAlertQuantity
+            prod.quantity > 0.0 && prod.quantity <= threshold
+        }
         val stagnantThresholdMillis = System.currentTimeMillis() - dataset.stagnantDaysThreshold * 86_400_000L
         val stagnantCount = summaryOverride?.stagnantCount ?: activeProducts.count { prod ->
             prod.quantity > 0.0 && (prod.lastSoldAt == null || prod.lastSoldAt < stagnantThresholdMillis)
@@ -463,8 +533,25 @@ object ComprehensiveFinancialEngine {
             lowStockCount = lowStockCount,
             reorderCount = reorderCount,
             stagnantCount = stagnantCount,
-            rate = rate
+            rate = rate,
+            usdSymbol = dataset.usdCurrencySymbol,
+            localSymbol = dataset.localCurrencySymbol
         )
+
+        val periodCashClosings = dataset.cashClosings
+            .filter { !it.isDeleted && it.createdAt in window.startMillis..window.endMillis }
+            .sortedByDescending { it.createdAt }
+            .map { cc ->
+                CashClosingSummaryMetric(
+                    id = cc.id,
+                    closingDateKey = cc.dateKey,
+                    expectedCashUsd = cc.expectedCashUsd,
+                    actualCountedUsd = cc.actualCountedUsd,
+                    varianceUsd = cc.varianceUsd,
+                    closedByUserName = cc.closedByUserName,
+                    createdAt = cc.createdAt
+                )
+            }
 
         return ComprehensiveFinancialReport(
             generatedAt = System.currentTimeMillis(),
@@ -487,9 +574,40 @@ object ComprehensiveFinancialEngine {
             lowStockProductsCount = lowStockCount,
             reorderAlertProductsCount = reorderCount,
             stagnantProductsCount = stagnantCount,
-            totalProductsCount = activeProductsCount
+            totalProductsCount = activeProductsCount,
+            momComparison = momComparison,
+            yoyComparison = yoyComparison,
+            categoryProfits = periodCalc.categoryProfits,
+            employeePerformances = periodCalc.employeePerformances,
+            cashClosingsInPeriod = periodCashClosings
         )
     }
+
+    private fun makeComparisonMetric(label: String, currentUsd: Double, previousUsd: Double): PeriodComparisonMetric {
+        val delta = currentUsd - previousUsd
+        val pct = if (abs(previousUsd) > 0.01) (delta / abs(previousUsd)) * 100.0 else null
+        return PeriodComparisonMetric(
+            label = label,
+            currentUsd = currentUsd,
+            previousUsd = previousUsd,
+            deltaUsd = delta,
+            deltaPercent = pct
+        )
+    }
+
+    private fun buildComparisonSummary(
+        prevLabel: String,
+        current: PeriodCalcResult,
+        previous: PeriodCalcResult
+    ): PeriodComparisonSummary = PeriodComparisonSummary(
+        previousPeriodLabel = prevLabel,
+        salesComparison = makeComparisonMetric("صافي المبيعات", current.netSalesUsd, previous.netSalesUsd),
+        purchasesComparison = makeComparisonMetric("إجمالي المشتريات", current.totalPurchasesUsd, previous.totalPurchasesUsd),
+        grossProfitComparison = makeComparisonMetric("الربح النقدي المحقق", current.grossProfitUsd, previous.grossProfitUsd),
+        netProfitComparison = makeComparisonMetric("صافي الربح النقدي", current.netProfitUsd, previous.netProfitUsd),
+        collectedCashComparison = makeComparisonMetric("التحصيل النقدي الفعلي", current.cashReceivedUsd, previous.cashReceivedUsd),
+        expensesComparison = makeComparisonMetric("المصاريف التشغيلية", current.operatingExpensesUsd + current.operatingLossesUsd, previous.operatingExpensesUsd + previous.operatingLossesUsd)
+    )
 
     private fun makeKpi(
         key: KpiMetricKey,
@@ -537,7 +655,9 @@ object ComprehensiveFinancialEngine {
         val salesSummary: SalesReportSummary,
         val purchaseSummary: PurchaseReportSummary,
         val outflowCategories: List<ExpenseCategoryBreakdown>,
-        val moneyMovements: List<MoneyMovementRow>
+        val moneyMovements: List<MoneyMovementRow>,
+        val categoryProfits: List<CategoryProfitMetric> = emptyList(),
+        val employeePerformances: List<EmployeePerformanceMetric> = emptyList()
     )
 
     private fun computePeriodSlice(
@@ -555,6 +675,8 @@ object ComprehensiveFinancialEngine {
         activePayments: List<PaymentEntity>,
         activeExpenses: List<ExpenseEntity>,
         activeWithdrawals: List<OwnerWithdrawalEntity>,
+        users: List<UserEntity>,
+        auditLogs: List<AuditLogEntity>,
         rate: Double,
         formulaMode: ProfitFormulaMode
     ): PeriodCalcResult {
@@ -635,6 +757,151 @@ object ComprehensiveFinancialEngine {
         }
         val topSelling = prodSalesStats.sortedByDescending { it.revenueOrCostUsd }.take(10)
         val leastSelling = prodSalesStats.sortedBy { it.quantityMoved }.take(10)
+
+        // Category Profit Breakdown
+        val catRemainingRet = ledger.returnedQtyByInvoiceProduct.toMutableMap()
+        data class CatAgg(
+            val categoryName: String,
+            var qty: Double = 0.0,
+            var rev: Double = 0.0,
+            var rawCost: Double = 0.0,
+            var realizedCogs: Double = 0.0,
+            var realizedProfit: Double = 0.0
+        )
+        val catAggMap = linkedMapOf<String, CatAgg>()
+        for (item in periodSaleItems) {
+            val prod = productById[item.productId]
+            val catId = prod?.categoryId ?: "general"
+            val catName = categoryMap[catId]?.name ?: "عامة"
+            val key = "${item.invoiceId}:${item.productId}"
+            val availRet = catRemainingRet[key] ?: 0.0
+            val deductedQty = availRet.coerceIn(0.0, item.quantity)
+            if (deductedQty > 0.0) catRemainingRet[key] = (availRet - deductedQty).coerceAtLeast(0.0)
+            val lineNetQty = (item.quantity - deductedQty).coerceAtLeast(0.0)
+            if (lineNetQty <= 0.0001) continue
+            val keepRatio = if (item.quantity > 0.0001) (lineNetQty / item.quantity).coerceIn(0.0, 1.0) else 0.0
+            val lineNetRev = item.lineTotalUsd * keepRatio
+            val lineNetCost = item.unitCostUsd * lineNetQty
+            val cashRatio = CashBasisProfitEngine.realizedRatioForInvoice(ledger, item.invoiceId)
+
+            val agg = catAggMap.getOrPut(catId) { CatAgg(catName) }
+            agg.qty += lineNetQty
+            agg.rev += lineNetRev
+            agg.rawCost += lineNetCost
+            agg.realizedCogs += lineNetCost * cashRatio
+            agg.realizedProfit += (lineNetRev - lineNetCost) * cashRatio
+        }
+        val totalCatRev = catAggMap.values.sumOf { it.rev }.coerceAtLeast(0.0001)
+        val categoryProfits = catAggMap.entries.map { (catId, agg) ->
+            CategoryProfitMetric(
+                categoryId = catId,
+                categoryName = agg.categoryName,
+                soldQuantity = agg.qty,
+                revenueUsd = agg.rev,
+                cogsUsd = agg.realizedCogs,
+                realizedProfitUsd = agg.realizedProfit,
+                marginPercent = ProfitEngine.calculateProfitPercent(agg.rawCost, agg.rev, formulaMode),
+                sharePercent = (agg.rev / totalCatRev) * 100.0
+            )
+        }.sortedByDescending { it.realizedProfitUsd }
+
+        // Employee Performance Breakdown (real sales + returns + collections + audit anomalies)
+        val userMap = users.filter { !it.isDeleted }.associateBy { it.id }
+        val periodLogs = auditLogs.filter { it.createdAt in startMillis..endMillis }
+        val periodCollections = activePayments.filter {
+            it.createdAt in startMillis..endMillis && it.direction == "IN" && !isInitialInvoicePayment(it)
+        }
+        val salesByUser = periodSales.groupBy { it.userId.ifBlank { "unknown" } }
+        val returnsByUser = saleReturns.groupBy { it.userId.ifBlank { "unknown" } }
+        val collectionsByUser = periodCollections.groupBy { it.userId.ifBlank { "unknown" } }
+        val logsByUser = periodLogs.groupBy { it.userId.ifBlank { "unknown" } }
+        val saleItemsByInv = periodSaleItems.groupBy { it.invoiceId }
+        val empRetRem = ledger.returnedQtyByInvoiceProduct.toMutableMap()
+
+        val allEmpIds = (salesByUser.keys + returnsByUser.keys + collectionsByUser.keys + logsByUser.keys + userMap.keys)
+            .filter { it.isNotBlank() && it != "system" && it != "unknown" }
+            .distinct()
+
+        val employeePerformances = allEmpIds.mapNotNull { uid ->
+            val u = userMap[uid]
+            val uSales = salesByUser[uid].orEmpty()
+            val uReturns = returnsByUser[uid].orEmpty()
+            val uCollections = collectionsByUser[uid].orEmpty()
+            val uLogs = logsByUser[uid].orEmpty()
+            if (uSales.isEmpty() && uReturns.isEmpty() && uCollections.isEmpty() && uLogs.isEmpty()) return@mapNotNull null
+
+            val empName = u?.name
+                ?: uSales.firstOrNull()?.userName
+                ?: uLogs.firstOrNull()?.userName
+                ?: "موظف"
+            val empRole = u?.role ?: "WORKER"
+
+            var empNetSalesUsd = 0.0
+            var empRealizedCostUsd = 0.0
+            var empRealizedProfitUsd = 0.0
+            var empImmediateCashUsd = 0.0
+            var empCreditSalesUsd = 0.0
+            var empDiscountUsd = 0.0
+
+            uSales.forEach { inv ->
+                val status = ledger.invoiceStatuses[inv.id]
+                val netInvTotal = status?.netInvoiceTotalUsd ?: inv.totalUsd
+                val cashRatio = CashBasisProfitEngine.realizedRatioForInvoice(ledger, inv.id)
+                empNetSalesUsd += netInvTotal
+                empImmediateCashUsd += inv.paidUsd
+                empCreditSalesUsd += status?.remainingUncollectedUsd ?: inv.remainingUsd
+                empDiscountUsd += inv.discountUsd
+
+                saleItemsByInv[inv.id].orEmpty().forEach { item ->
+                    val key = "${item.invoiceId}:${item.productId}"
+                    val availRet = empRetRem[key] ?: 0.0
+                    val dedQty = availRet.coerceIn(0.0, item.quantity)
+                    if (dedQty > 0.0) empRetRem[key] = (availRet - dedQty).coerceAtLeast(0.0)
+                    val netQty = (item.quantity - dedQty).coerceAtLeast(0.0)
+                    val keepRatio = if (item.quantity > 0.0001) (netQty / item.quantity).coerceIn(0.0, 1.0) else 0.0
+                    val lineRev = item.lineTotalUsd * keepRatio
+                    val lineCost = item.unitCostUsd * netQty
+                    empRealizedCostUsd += lineCost * cashRatio
+                    empRealizedProfitUsd += (lineRev - lineCost) * cashRatio
+                }
+            }
+
+            val totalCashCollectedUsd = empImmediateCashUsd + uCollections.sumOf { it.amountUsd }
+            val returnsUsd = uReturns.sumOf { it.totalAmountUsd }
+            val sensitiveCount = uLogs.count {
+                it.severity == "CRITICAL" || it.severity == "WARNING" ||
+                    it.actionType.contains("CANCEL") || it.actionType.contains("DELETE") ||
+                    it.actionType.contains("PRICE") || it.actionType.contains("STOCKTAKE")
+            }
+            val unusualCount = uLogs.count { it.isUnusual }
+
+            val evalSummary = when {
+                unusualCount > 0 -> "يحتاج مراجعة إدارية ($unusualCount تنبيه غير اعتيادي)"
+                uSales.isEmpty() && uLogs.isNotEmpty() -> "عمليات إدارية ومراقبة (${uLogs.size} حركة)"
+                empNetSalesUsd > 0.0 && returnsUsd / empNetSalesUsd > 0.2 -> "مرتجعات مرتفعة مقارنة بالمبيعات"
+                empNetSalesUsd > 0.0 && empDiscountUsd / empNetSalesUsd > 0.15 -> "نسبة خصومات مرتفعة"
+                uSales.isNotEmpty() -> "أداء متوازن ومنضبط ✓"
+                else -> "نشاط تحصيل ومتابعة"
+            }
+
+            EmployeePerformanceMetric(
+                userId = uid,
+                userName = empName,
+                role = empRole,
+                invoiceCount = uSales.size,
+                salesUsd = empNetSalesUsd,
+                costUsd = empRealizedCostUsd,
+                realizedProfitUsd = empRealizedProfitUsd,
+                cashCollectedUsd = totalCashCollectedUsd,
+                creditSalesUsd = empCreditSalesUsd,
+                returnsCount = uReturns.size,
+                returnsUsd = returnsUsd,
+                discountGivenUsd = empDiscountUsd,
+                sensitiveAuditCount = sensitiveCount,
+                unusualAuditCount = unusualCount,
+                evaluationSummary = evalSummary
+            )
+        }.sortedByDescending { it.salesUsd + it.cashCollectedUsd }
 
         val periodEvents = ledger.eventsInRange(startMillis, endMillis)
         val salesByDay = periodSales.groupBy { NumberFormatter.todayDateKey(it.createdAt) }
@@ -829,7 +1096,9 @@ object ComprehensiveFinancialEngine {
             salesSummary = salesSummary,
             purchaseSummary = purchaseSummary,
             outflowCategories = outflowCategories,
-            moneyMovements = movements
+            moneyMovements = movements,
+            categoryProfits = categoryProfits,
+            employeePerformances = employeePerformances
         )
     }
 
@@ -1044,32 +1313,35 @@ object ComprehensiveFinancialEngine {
         lowStockCount: Int,
         reorderCount: Int,
         stagnantCount: Int,
-        rate: Double
+        rate: Double,
+        usdSymbol: String = NumberFormatter.customUsdSymbol,
+        localSymbol: String = NumberFormatter.customLocalSymbol
     ): List<String> = buildList {
+        fun fmtUsd(v: Double) = NumberFormatter.formatCurrency(v, CurrencyCode.USD, usdSymbol = usdSymbol, localSymbol = localSymbol)
         if (prevCalc.netSalesUsd > 0.0) {
             val delta = ((periodCalc.netSalesUsd - prevCalc.netSalesUsd) / prevCalc.netSalesUsd) * 100.0
             val dir = if (delta >= 0) "ارتفعت" else "انخفضت"
-            add("$dir المبيعات الصافية بنسبة ${NumberFormatter.formatNumber(abs(delta), 1)}% مقارنة بالفترة السابقة (${NumberFormatter.formatCurrency(periodCalc.netSalesUsd, CurrencyCode.USD)}).")
+            add("$dir المبيعات الصافية بنسبة ${NumberFormatter.formatNumber(abs(delta), 1)}% مقارنة بالفترة السابقة (${fmtUsd(periodCalc.netSalesUsd)}).")
         } else if (periodCalc.netSalesUsd > 0.0) {
-            add("سجّل المتجر مبيعات صافية بقيمة ${NumberFormatter.formatDualCurrency(periodCalc.netSalesUsd, rate)} في هذه الفترة.")
+            add("سجّل المتجر مبيعات صافية بقيمة ${NumberFormatter.formatDualCurrency(periodCalc.netSalesUsd, rate, usdSymbol = usdSymbol, localSymbol = localSymbol)} في هذه الفترة.")
         }
 
         if (periodCalc.creditSalesUsd > 0.0) {
-            add("تنبيه المبيعات الآجلة (الديون): تم بيع ${NumberFormatter.formatCurrency(periodCalc.creditSalesUsd, CurrencyCode.USD)} بالدين خلال الفترة؛ لا يُحسب غير المحصّل في الصندوق أو الربح النقدي الحقيقي حتى يسدد الزبائن.")
+            add("تنبيه المبيعات الآجلة (الديون): تم بيع ${fmtUsd(periodCalc.creditSalesUsd)} بالدين خلال الفترة؛ لا يُحسب غير المحصّل في الصندوق أو الربح النقدي الحقيقي حتى يسدد الزبائن.")
         }
         if (periodCalc.expectedProfitFromCreditUsd > 0.0) {
-            add("ربح متوقع مؤجل غير محصّل: ${NumberFormatter.formatCurrency(periodCalc.expectedProfitFromCreditUsd, CurrencyCode.USD)} ضمن ديون العملاء (${NumberFormatter.formatCurrency(capitalSheet.customerReceivablesUsd, CurrencyCode.USD)}) وسيتحول إلى ربح نقدي حقيقي فور التحصيل.")
+            add("ربح متوقع مؤجل غير محصّل: ${fmtUsd(periodCalc.expectedProfitFromCreditUsd)} ضمن ديون العملاء (${fmtUsd(capitalSheet.customerReceivablesUsd)}) وسيتحول إلى ربح نقدي حقيقي فور التحصيل.")
         }
         if (periodCalc.debtCollectionsUsd > 0.0) {
-            add("تحصيل ديون الفترة: تم قبض ${NumberFormatter.formatCurrency(periodCalc.debtCollectionsUsd, CurrencyCode.USD)} من الزبائن، وتحقق منها ربح نقدي فعلي بقيمة ${NumberFormatter.formatCurrency(periodCalc.realizedProfitFromDebtCollectionsUsd, CurrencyCode.USD)}.")
+            add("تحصيل ديون الفترة: تم قبض ${fmtUsd(periodCalc.debtCollectionsUsd)} من الزبائن، وتحقق منها ربح نقدي فعلي بقيمة ${fmtUsd(periodCalc.realizedProfitFromDebtCollectionsUsd)}.")
         }
 
         if (periodCalc.netProfitUsd > 0.0 && periodCalc.withdrawalsUsd > periodCalc.netProfitUsd) {
-            add("تنبيه سيولة: المسحوبات الشخصية (${NumberFormatter.formatCurrency(periodCalc.withdrawalsUsd, CurrencyCode.USD)}) تجاوزت صافي الربح النقدي الحقيقي للفترة (${NumberFormatter.formatCurrency(periodCalc.netProfitUsd, CurrencyCode.USD)}).")
+            add("تنبيه سيولة: المسحوبات الشخصية (${fmtUsd(periodCalc.withdrawalsUsd)}) تجاوزت صافي الربح النقدي الحقيقي للفترة (${fmtUsd(periodCalc.netProfitUsd)}).")
         } else if (periodCalc.netProfitUsd < 0.0) {
-            add("تحذير محاسبي: الفترة تسجّل صافي خسارة نقدية قدرها ${NumberFormatter.formatCurrency(abs(periodCalc.netProfitUsd), CurrencyCode.USD)} نتيجة تجاوز المصاريف للربح النقدي المحقق.")
+            add("تحذير محاسبي: الفترة تسجّل صافي خسارة نقدية قدرها ${fmtUsd(abs(periodCalc.netProfitUsd))} نتيجة تجاوز المصاريف للربح النقدي المحقق.")
         } else if (periodCalc.netProfitUsd > 0.0) {
-            add("صافي الربح النقدي الحقيقي المحقق إيجابي: ${NumberFormatter.formatCurrency(periodCalc.netProfitUsd, CurrencyCode.USD)} بعد تغطية المصاريف التشغيلية.")
+            add("صافي الربح النقدي الحقيقي المحقق إيجابي: ${fmtUsd(periodCalc.netProfitUsd)} بعد تغطية المصاريف التشغيلية.")
         }
 
         if (lowStockCount > 0 || reorderCount > 0) {
@@ -1079,10 +1351,10 @@ object ComprehensiveFinancialEngine {
             add("مخزون راكد: $stagnantCount صنف متوفر بالمستودع لم يُسجّل حركة بيع خلال آخر 30 يوماً.")
         }
         if (capitalSheet.customerReceivablesUsd > capitalSheet.cashBalanceUsd * 1.5 && capitalSheet.customerReceivablesUsd > 50.0) {
-            add("نسبة الديون على الزبائن (${NumberFormatter.formatCurrency(capitalSheet.customerReceivablesUsd, CurrencyCode.USD)}) مرتفعة مقارنة برصيد الصندوق، يُنصح بتكثيف التحصيل.")
+            add("نسبة الديون على الزبائن (${fmtUsd(capitalSheet.customerReceivablesUsd)}) مرتفعة مقارنة برصيد الصندوق، يُنصح بتكثيف التحصيل.")
         }
         if (cashFlow.netPeriodCashFlowUsd < 0.0) {
-            add("صافي التدفق النقدي للفترة سالب (${NumberFormatter.formatCurrency(cashFlow.netPeriodCashFlowUsd, CurrencyCode.USD)}) بسبب ارتفاع المدفوعات والمشتريات مقارنة بالمقبوضات.")
+            add("صافي التدفق النقدي للفترة سالب (${fmtUsd(cashFlow.netPeriodCashFlowUsd)}) بسبب ارتفاع المدفوعات والمشتريات مقارنة بالمقبوضات.")
         }
     }
 

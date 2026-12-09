@@ -33,7 +33,12 @@ object DatabaseModule {
         )
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .addCallback(MamoDatabase.FOREIGN_KEY_CALLBACK)
-            .addMigrations(MamoDatabase.MIGRATION_1_2, MamoDatabase.MIGRATION_2_3, MamoDatabase.MIGRATION_3_4)
+            .addMigrations(
+                MamoDatabase.MIGRATION_1_2,
+                MamoDatabase.MIGRATION_2_3,
+                MamoDatabase.MIGRATION_3_4,
+                MamoDatabase.MIGRATION_4_5
+            )
             .build()
     }
 

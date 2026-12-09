@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -1279,84 +1280,122 @@ fun QuickSaleDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         TextButton(
                                             onClick = onDismiss,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                             modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) { Text("إلغاء") }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(
-                                                enabled = !isSubmitting,
-                                                onClick = {
-                                                    if (cartItems.isEmpty()) {
-                                                        validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
-                                                        return@OutlinedButton
-                                                    }
-                                                    if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
-                                                        validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
-                                                        return@OutlinedButton
-                                                    }
-                                                    onSubmitCartSale(
-                                                        cartItems.toList(),
-                                                        saleMode,
-                                                        currency,
-                                                        selectedCustomerId,
-                                                        customerNameInput.trim().ifBlank { "زبون نقدي" },
-                                                        customerPhoneInput.trim().takeIf { it.isNotBlank() },
-                                                        customerAddressInput.trim().takeIf { it.isNotBlank() },
-                                                        paymentMethod,
-                                                        paidAmountText.toDoubleOrNull() ?: 0.0,
-                                                        discountVal,
-                                                        noteText,
-                                                        PosCompletionAction.SAVE_AND_PDF,
-                                                        context
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .height(48.dp)
-                                                    .testTag("quick_sale_pdf_btn")
-                                            ) {
-                                                Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("PDF")
-                                            }
-                                            Button(
-                                                enabled = !isSubmitting,
-                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
-                                                onClick = {
-                                                    if (cartItems.isEmpty()) {
-                                                        validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
-                                                        return@Button
-                                                    }
-                                                    if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
-                                                        validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
-                                                        return@Button
-                                                    }
-                                                    onSubmitCartSale(
-                                                        cartItems.toList(),
-                                                        saleMode,
-                                                        currency,
-                                                        selectedCustomerId,
-                                                        customerNameInput.trim().ifBlank { "زبون نقدي" },
-                                                        customerPhoneInput.trim().takeIf { it.isNotBlank() },
-                                                        customerAddressInput.trim().takeIf { it.isNotBlank() },
-                                                        paymentMethod,
-                                                        paidAmountText.toDoubleOrNull() ?: 0.0,
-                                                        discountVal,
-                                                        noteText,
-                                                        PosCompletionAction.SAVE_ONLY,
-                                                        context
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .height(48.dp)
-                                                    .testTag("quick_sale_confirm_btn")
-                                            ) {
-                                                Text("إتمام وعرض الفاتورة", fontWeight = FontWeight.Bold)
-                                            }
+                                        ) { Text("إلغاء", maxLines = 1) }
+                                        OutlinedButton(
+                                            enabled = !isSubmitting,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            onClick = {
+                                                if (cartItems.isEmpty()) {
+                                                    validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
+                                                    return@OutlinedButton
+                                                }
+                                                if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
+                                                    validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
+                                                    return@OutlinedButton
+                                                }
+                                                onSubmitCartSale(
+                                                    cartItems.toList(),
+                                                    saleMode,
+                                                    currency,
+                                                    selectedCustomerId,
+                                                    customerNameInput.trim().ifBlank { "زبون نقدي" },
+                                                    customerPhoneInput.trim().takeIf { it.isNotBlank() },
+                                                    customerAddressInput.trim().takeIf { it.isNotBlank() },
+                                                    paymentMethod,
+                                                    paidAmountText.toDoubleOrNull() ?: 0.0,
+                                                    discountVal,
+                                                    noteText,
+                                                    PosCompletionAction.SAVE_AND_PRINT,
+                                                    context
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("quick_sale_thermal_print_btn")
+                                        ) {
+                                            Icon(Icons.Filled.Print, contentDescription = "طباعة حرارية", modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("حراري", maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            enabled = !isSubmitting,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            onClick = {
+                                                if (cartItems.isEmpty()) {
+                                                    validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
+                                                    return@OutlinedButton
+                                                }
+                                                if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
+                                                    validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
+                                                    return@OutlinedButton
+                                                }
+                                                onSubmitCartSale(
+                                                    cartItems.toList(),
+                                                    saleMode,
+                                                    currency,
+                                                    selectedCustomerId,
+                                                    customerNameInput.trim().ifBlank { "زبون نقدي" },
+                                                    customerPhoneInput.trim().takeIf { it.isNotBlank() },
+                                                    customerAddressInput.trim().takeIf { it.isNotBlank() },
+                                                    paymentMethod,
+                                                    paidAmountText.toDoubleOrNull() ?: 0.0,
+                                                    discountVal,
+                                                    noteText,
+                                                    PosCompletionAction.SAVE_AND_PDF,
+                                                    context
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("quick_sale_pdf_btn")
+                                        ) {
+                                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("PDF", maxLines = 1)
+                                        }
+                                        Button(
+                                            enabled = !isSubmitting,
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            onClick = {
+                                                if (cartItems.isEmpty()) {
+                                                    validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
+                                                    return@Button
+                                                }
+                                                if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
+                                                    validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
+                                                    return@Button
+                                                }
+                                                onSubmitCartSale(
+                                                    cartItems.toList(),
+                                                    saleMode,
+                                                    currency,
+                                                    selectedCustomerId,
+                                                    customerNameInput.trim().ifBlank { "زبون نقدي" },
+                                                    customerPhoneInput.trim().takeIf { it.isNotBlank() },
+                                                    customerAddressInput.trim().takeIf { it.isNotBlank() },
+                                                    paymentMethod,
+                                                    paidAmountText.toDoubleOrNull() ?: 0.0,
+                                                    discountVal,
+                                                    noteText,
+                                                    PosCompletionAction.SAVE_ONLY,
+                                                    context
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("quick_sale_confirm_btn")
+                                        ) {
+                                            Text("إتمام الفاتورة", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -1436,9 +1475,10 @@ fun QuickSaleDialog(
         BarcodeScannerDialog(
             onBarcodeScanned = { code ->
                 showBarcodeScanner = false
+                val normalizedCode = com.example.core.printing.QrCodeGenerator.extractLookupCode(code)
                 if (onLookupBarcodeForQuickSale != null) {
                     onLookupBarcodeForQuickSale(
-                        code,
+                        normalizedCode,
                         { found ->
                             if (found.quantity <= 0.0) {
                                 validationError = "الصنف ${found.name} غير متوفر حالياً (نفد من المخزون)"
@@ -1449,18 +1489,19 @@ fun QuickSaleDialog(
                         { missedCode ->
                             productQueryLocal = missedCode
                             onQuickSaleSearchChange(missedCode)
-                            validationError = "لم يتم العثور على صنف بالباركود: $missedCode"
+                            validationError = "لم يتم العثور على صنف بالكود أو الباركود: $missedCode"
                         }
                     )
                 } else {
                     val localMatch = (uiState.products + categoryTools).firstOrNull {
-                        it.barcode?.equals(code.trim(), ignoreCase = true) == true
+                        it.internalCode.equals(normalizedCode, ignoreCase = true) ||
+                            it.barcode?.equals(normalizedCode, ignoreCase = true) == true
                     }
                     if (localMatch != null && localMatch.quantity > 0.0) {
                         addOrIncrementTool(localMatch)
                     } else {
-                        productQueryLocal = code
-                        onQuickSaleSearchChange(code)
+                        productQueryLocal = normalizedCode
+                        onQuickSaleSearchChange(normalizedCode)
                     }
                 }
             },

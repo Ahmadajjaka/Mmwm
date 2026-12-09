@@ -54,6 +54,7 @@ documentfile = "1.0.1"
 playServicesAuth = "21.3.0"
 tesseract4android = "4.9.0"
 llamacppKotlin = "0.4.0"
+zxingCore = "3.5.3"
 
 
 [libraries]
@@ -126,6 +127,7 @@ androidx-documentfile = { group = "androidx.documentfile", name = "documentfile"
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 tesseract4android = { group = "cz.adaptech.tesseract4android", name = "tesseract4android", version.ref = "tesseract4android" }
 llamacpp-kotlin = { group = "io.github.ljcamargo", name = "llamacpp-kotlin", version.ref = "llamacppKotlin" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 
 
 [plugins]

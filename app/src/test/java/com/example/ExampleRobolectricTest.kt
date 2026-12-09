@@ -430,7 +430,8 @@ class ExampleRobolectricTest {
         ).awaitAll()
         assertTrue(results.all { it.isSuccess })
         assertTrue(results.first().getOrThrow().fileName.startsWith("MAMO_BACKUP_"))
-        assertTrue(results.first().getOrThrow().fileName.endsWith(".db"))
+        val fileName = results.first().getOrThrow().fileName
+        assertTrue(fileName.endsWith(".db") || fileName.endsWith(".db.gz"))
 
         val listed = backupManager.listAllLocalBackups()
         assertTrue(listed.isNotEmpty())
@@ -1240,7 +1241,7 @@ class ExampleRobolectricTest {
 
         composeRule.setContent {
             MamoAccountingTheme {
-                com.example.ui.screens.DashboardScreen(
+                com.example.ui.screens.AnalyticsOverviewScreen(
                     uiState = com.example.ui.viewmodel.DashboardUiState(
                         currentExchangeRate = 13500.0,
                         isTodayRateMissing = false,
@@ -1253,12 +1254,10 @@ class ExampleRobolectricTest {
                     prefs = com.example.data.preferences.AppPreferences(),
                     isBusy = false,
                     pdfGenerator = com.example.core.printing.PdfInvoiceGenerator(context),
-                    onUpdateRate = { _, _ -> },
+                    onBack = {},
                     onRefreshSqlite = {},
                     onLocalBackup = {},
-                    onCloudBackup = {},
                     onOpenRestoreScreen = {},
-                    onNavigateToPos = {},
                     onExportCsv = { _, _ -> }
                 )
             }
@@ -1266,7 +1265,7 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
 
         // 1. Scroll LazyColumn to Weekly Profit button, click it, and check dialog displays quantity, cost, and USD + SYP net profit
-        composeRule.onNodeWithTag("dashboard_lazy_column")
+        composeRule.onNodeWithTag("analytics_overview_lazy_column")
             .performScrollToNode(hasAnyDescendant(hasTestTag("weekly_profit_btn")))
         composeRule.onNodeWithTag("weekly_profit_btn").performClick()
         composeRule.waitForIdle()
@@ -1285,13 +1284,13 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
 
         // 2. Scroll LazyColumn to report tabs row, scroll horizontally to "أرباح البائعين", select it, and verify seller USD + SYP profit appears
-        composeRule.onNodeWithTag("dashboard_lazy_column")
+        composeRule.onNodeWithTag("analytics_overview_lazy_column")
             .performScrollToNode(hasAnyDescendant(hasTestTag("dashboard_report_tabs_row")))
         composeRule.onNodeWithTag("dashboard_report_tabs_row")
             .performScrollToNode(hasTestTag("seller_profit_tab"))
         composeRule.onNodeWithTag("seller_profit_tab").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("dashboard_lazy_column")
+        composeRule.onNodeWithTag("analytics_overview_lazy_column")
             .performScrollToNode(hasAnyDescendant(hasTestTag("seller_profit_row_seller-1")))
         composeRule.onNodeWithTag("seller_profit_row_seller-1").assertExists()
         assertTrue(composeRule.onAllNodes(hasText("بائع المحل", substring = true)).fetchSemanticsNodes().isNotEmpty())

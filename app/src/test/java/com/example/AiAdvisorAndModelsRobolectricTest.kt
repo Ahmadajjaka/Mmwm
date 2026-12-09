@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
@@ -48,10 +49,10 @@ import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
-import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.LocalAiAdvisorScreen
+import com.example.ui.screens.MoreSubScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MamoAccountingTheme
-import com.example.ui.viewmodel.DashboardUiState
 import com.example.ui.viewmodel.LocalSmartAdvisorUiState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -425,31 +426,28 @@ class AiAdvisorAndModelsRobolectricTest {
 
         composeRule.setContent {
             MamoAccountingTheme {
-                DashboardScreen(
-                    uiState = DashboardUiState(isLoading = false),
-                    session = session,
+                SettingsScreen(
                     prefs = AppPreferences(),
-                    isBusy = false,
-                    pdfGenerator = PdfInvoiceGenerator(context),
-                    onUpdateRate = { _, _ -> },
-                    onRefreshSqlite = {},
-                    onLocalBackup = {},
-                    onOpenRestoreScreen = {},
-                    onNavigateToPos = {},
-                    onExportCsv = { _, _ -> },
-                    activeAiModelName = LocalLlmCatalog.builtInModels.first().name,
-                    downloadedAiModelsCount = 1,
-                    onOpenAiAdvisor = { openedAdvisorFromDashboard = true },
+                    firebaseUser = null,
+                    onBack = {},
+                    onThemeChange = {},
+                    onDigitStyleChange = {},
+                    onProfitModeChange = {},
+                    onSaveStoreProfile = { _, _, _, _, _ -> },
+                    onSavePrinter = { _, _, _, _ -> },
+                    onTestPrinter = {},
+                    onLinkGoogle = {},
+                    onUpdateAdminPin = { _, _ -> },
+                    onOpenSubScreen = { target ->
+                        if (target == MoreSubScreen.AI_ADVISOR) openedAdvisorFromDashboard = true
+                    },
                     onOpenAiModelManager = { openedModelsFromDashboard = true }
                 )
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("dashboard_lazy_column")
-            .performScrollToNode(hasTestTag("dashboard_ai_advisor_btn"))
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("dashboard_ai_advisor_btn").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("dashboard_ai_models_btn").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("settings_hub_ai_advisor_btn").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("settings_hub_ai_models_btn").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(openedAdvisorFromDashboard)
         assertTrue(openedModelsFromDashboard)
     }

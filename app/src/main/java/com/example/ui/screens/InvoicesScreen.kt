@@ -125,7 +125,9 @@ fun InvoicesScreen(
     onFindExistingProductForPurchase: (suspend (String, String?) -> ProductEntity?)? = null,
     onQuickAddSupplier: ((String, String?, String?, (SupplierEntity) -> Unit) -> Unit)? = null,
     onDeleteSupplier: ((String, () -> Unit) -> Unit)? = null,
-    onCreatePurchaseWithDueDate: ((List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?, Long?) -> Unit)? = null
+    onCreatePurchaseWithDueDate: ((List<PurchaseLineInput>, String?, String, CurrencyCode, PaymentMethodType, Double, Double, String?, Long?) -> Unit)? = null,
+    onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null,
+    onShareSaleWhatsApp: ((SalesInvoiceEntity) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -139,6 +141,8 @@ fun InvoicesScreen(
     var selectedDateKey by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
     var inspectingSale by remember { mutableStateOf<SalesInvoiceEntity?>(null) }
+    var cancelConfirmSale by remember { mutableStateOf<SalesInvoiceEntity?>(null) }
+    var cancelPinTargetSale by remember { mutableStateOf<SalesInvoiceEntity?>(null) }
     var showNewPurchase by remember { mutableStateOf(false) }
     var returnTargetSale by remember { mutableStateOf<SalesInvoiceEntity?>(null) }
 
@@ -698,10 +702,46 @@ fun InvoicesScreen(
             onPrintThermal = { onPrintThermalSale(inv) },
             onPrintA4 = { onPrintA4Sale(context, inv) },
             onSharePdf = { onShareSalePdf(inv) },
+            onShareWhatsApp = onShareSaleWhatsApp?.let { cb -> { cb(inv) } },
             onRequestReturn = { returnTargetSale = inv; inspectingSale = null },
-            onCancelInvoice = { onCancelSaleInvoice(inv.id); inspectingSale = null },
+            onCancelInvoice = {
+                inspectingSale = null
+                cancelConfirmSale = inv
+            },
             onDismiss = { inspectingSale = null }
         )
+    }
+
+    cancelConfirmSale?.let { inv ->
+        com.example.ui.components.SensitiveDoubleConfirmDialog(
+            title = "تأكيد إلغاء الفاتورة #${inv.invoiceNumber}",
+            message = "سيتم إلغاء الفاتورة وإرجاع كمياتها إلى المخزون وإلغاء ذمتها المالية. هل تريد المتابعة؟",
+            confirmLabel = "متابعة الإلغاء",
+            onConfirm = {
+                cancelConfirmSale = null
+                if (onVerifyAdminPin != null) {
+                    cancelPinTargetSale = inv
+                } else {
+                    onCancelSaleInvoice(inv.id)
+                }
+            },
+            onDismiss = { cancelConfirmSale = null }
+        )
+    }
+
+    cancelPinTargetSale?.let { inv ->
+        if (onVerifyAdminPin != null) {
+            com.example.ui.components.AdminPinVerificationDialog(
+                title = "رمز المدير لإلغاء الفاتورة",
+                actionDescription = "إلغاء فاتورة المبيع #${inv.invoiceNumber} يتطلب رمز PIN المدير.",
+                onVerifyPin = { pin -> onVerifyAdminPin(pin, "إلغاء فاتورة مبيع #${inv.invoiceNumber}") },
+                onVerified = {
+                    cancelPinTargetSale = null
+                    onCancelSaleInvoice(inv.id)
+                },
+                onDismiss = { cancelPinTargetSale = null }
+            )
+        }
     }
 
     if (showNewPurchase) {

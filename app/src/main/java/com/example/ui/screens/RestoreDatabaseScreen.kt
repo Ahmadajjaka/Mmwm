@@ -71,11 +71,13 @@ fun RestoreDatabaseScreen(
     onInspectSafUri: (android.net.Uri) -> Unit,
     onInspectEntry: (LocalBackupEntry) -> Unit,
     onConfirmRestore: (BackupFileInspection) -> Unit,
-    onClearInspection: () -> Unit
+    onClearInspection: () -> Unit,
+    onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null
 ) {
     BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
     var showConfirmRestoreDialog by remember { mutableStateOf(false) }
+    var showPinRestoreDialog by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -271,7 +273,11 @@ fun RestoreDatabaseScreen(
                 Button(
                     onClick = {
                         showConfirmRestoreDialog = false
-                        onConfirmRestore(inspection)
+                        if (onVerifyAdminPin != null) {
+                            showPinRestoreDialog = true
+                        } else {
+                            onConfirmRestore(inspection)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ext.forestGreen),
                     modifier = Modifier.testTag("restore_final_confirm_btn")
@@ -280,6 +286,19 @@ fun RestoreDatabaseScreen(
             dismissButton = {
                 TextButton(onClick = { showConfirmRestoreDialog = false }) { Text("إلغاء") }
             }
+        )
+    }
+
+    if (showPinRestoreDialog && inspection != null && onVerifyAdminPin != null) {
+        com.example.ui.components.AdminPinVerificationDialog(
+            title = "تحقق المدير للاستعادة",
+            actionDescription = "استبدال قاعدة البيانات الحية بالنسخة (${inspection.fileName}) يتطلب رمز PIN المدير.",
+            onVerifyPin = { pin -> onVerifyAdminPin(pin, "استعادة قاعدة البيانات: ${inspection.fileName}") },
+            onVerified = {
+                showPinRestoreDialog = false
+                onConfirmRestore(inspection)
+            },
+            onDismiss = { showPinRestoreDialog = false }
         )
     }
 }

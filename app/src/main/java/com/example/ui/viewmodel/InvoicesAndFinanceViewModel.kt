@@ -4,7 +4,12 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.export.ComprehensiveReportExporter
+import com.example.core.export.WhatsAppShareHelper
+import com.example.core.export.WhatsAppShareRequest
 import com.example.core.notifications.AlertCheckRunner
+import com.example.core.printing.BluetoothPrinterAvailability
+import com.example.core.printing.BluetoothPrinterDevice
 import com.example.core.printing.EscPosPrinterManager
 import com.example.core.printing.PdfInvoiceGenerator
 import com.example.data.local.entity.AuditLogEntity
@@ -40,6 +45,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +58,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
@@ -88,7 +96,8 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
     private val pdfGenerator: PdfInvoiceGenerator,
     private val printerManager: EscPosPrinterManager,
-    private val alertCheckRunner: AlertCheckRunner
+    private val alertCheckRunner: AlertCheckRunner,
+    private val reportExporter: ComprehensiveReportExporter
 ) : ViewModel() {
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -97,8 +106,28 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     private val _pdfToShare = MutableStateFlow<File?>(null)
     val pdfToShare: StateFlow<File?> = _pdfToShare.asStateFlow()
 
+    private val _shareFile = MutableStateFlow<Pair<File, String>?>(null)
+    val shareFile: StateFlow<Pair<File, String>?> = _shareFile.asStateFlow()
+
+    private val _whatsAppShareRequest = MutableStateFlow<WhatsAppShareRequest?>(null)
+    val whatsAppShareRequest: StateFlow<WhatsAppShareRequest?> = _whatsAppShareRequest.asStateFlow()
+
+    private val _isClosingCash = MutableStateFlow(false)
+    val isClosingCash: StateFlow<Boolean> = _isClosingCash.asStateFlow()
+
     private val _selectedSaleItems = MutableStateFlow<List<SalesInvoiceItemEntity>>(emptyList())
     val selectedSaleItems: StateFlow<List<SalesInvoiceItemEntity>> = _selectedSaleItems.asStateFlow()
+
+    private val _pairedBluetoothPrinters = MutableStateFlow<List<BluetoothPrinterDevice>>(emptyList())
+    val pairedBluetoothPrinters: StateFlow<List<BluetoothPrinterDevice>> = _pairedBluetoothPrinters.asStateFlow()
+
+    private val _discoveredBluetoothPrinters = MutableStateFlow<List<BluetoothPrinterDevice>>(emptyList())
+    val discoveredBluetoothPrinters: StateFlow<List<BluetoothPrinterDevice>> = _discoveredBluetoothPrinters.asStateFlow()
+
+    private val _isScanningBluetooth = MutableStateFlow(false)
+    val isScanningBluetooth: StateFlow<Boolean> = _isScanningBluetooth.asStateFlow()
+
+    private var bluetoothScanJob: Job? = null
 
     private val _purchaseProductQuery = MutableStateFlow("")
     private val _purchaseCategoryId = MutableStateFlow<String?>(null)
@@ -190,6 +219,8 @@ class InvoicesAndFinanceViewModel @Inject constructor(
 
     fun clearMessage() { _statusMessage.value = null }
     fun clearPdf() { _pdfToShare.value = null }
+    fun clearShareFile() { _shareFile.value = null }
+    fun clearWhatsAppShare() { _whatsAppShareRequest.value = null }
     fun setPurchaseProductQuery(query: String) { _purchaseProductQuery.value = query }
     fun setPurchaseCategoryFilter(categoryId: String?) { _purchaseCategoryId.value = categoryId }
 
@@ -241,6 +272,28 @@ class InvoicesAndFinanceViewModel @Inject constructor(
                 prefs,
                 customerPhone = customer?.phone,
                 customerAddress = customer?.address
+            )
+        }
+    }
+
+    fun shareSaleToWhatsApp(invoice: SalesInvoiceEntity) {
+        viewModelScope.launch {
+            val items = transactionRepository.getSalesInvoiceItems(invoice.id)
+            val customer = invoice.customerId?.let { transactionRepository.getCustomerById(it) }
+            val prefs = preferencesRepository.preferences.first()
+            val pdfFile = pdfGenerator.generateSalesInvoicePdf(
+                invoice = invoice,
+                items = items,
+                prefs = prefs,
+                customerPhone = customer?.phone,
+                customerAddress = customer?.address
+            )
+            val text = WhatsAppShareHelper.buildSalesInvoiceWhatsAppText(invoice, items, prefs)
+            _whatsAppShareRequest.value = WhatsAppShareRequest(
+                pdfFile = pdfFile,
+                messageText = text,
+                phoneNumber = customer?.phone,
+                chooserTitle = "إرسال الفاتورة #${invoice.invoiceNumber} عبر واتساب"
             )
         }
     }
@@ -363,6 +416,42 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         }
     }
 
+    fun sharePartyStatementToWhatsApp(
+        partyId: String,
+        partyName: String,
+        isCustomer: Boolean,
+        balanceUsd: Double,
+        phone: String? = null
+    ) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            val rate = uiState.value.currentExchangeRate
+            val partyDebts = uiState.value.debts.filter { it.partyId == partyId }
+            val resolvedPhone = phone?.takeIf { it.isNotBlank() } ?: if (isCustomer) {
+                uiState.value.customers.firstOrNull { it.id == partyId }?.phone
+            } else {
+                uiState.value.suppliers.firstOrNull { it.id == partyId }?.phone
+            }
+            val pdfFile = pdfGenerator.generateDebtStatementPdf(
+                partyName, isCustomer, balanceUsd, partyDebts, rate, prefs
+            )
+            val text = WhatsAppShareHelper.buildStatementWhatsAppText(
+                partyName = partyName,
+                isCustomer = isCustomer,
+                balanceUsd = balanceUsd,
+                debts = partyDebts,
+                rate = rate,
+                prefs = prefs
+            )
+            _whatsAppShareRequest.value = WhatsAppShareRequest(
+                pdfFile = pdfFile,
+                messageText = text,
+                phoneNumber = resolvedPhone,
+                chooserTitle = "إرسال كشف حساب ($partyName) عبر واتساب"
+            )
+        }
+    }
+
     fun addExpense(
         category: String,
         amount: Double,
@@ -422,41 +511,74 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         }
     }
 
-    fun closeCashRegister(actualUsd: Double, actualSyp: Double, note: String?) {
+    fun closeCashRegister(
+        actualUsd: Double,
+        actualSyp: Double,
+        note: String?,
+        openingCashOverrideUsd: Double? = null
+    ) {
+        if (_isClosingCash.value) return
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
-            val today = NumberFormatter.todayDateKey()
-            val todayCashSalesUsd = uiState.value.salesInvoices
-                .filter { !it.isCancelled && !it.isDeleted && NumberFormatter.todayDateKey(it.createdAt) == today }
-                .sumOf { it.paidUsd }
-            val todayDebtCollectionsUsd = uiState.value.payments
-                .filter {
-                    !it.isDeleted &&
-                        it.direction == "IN" &&
-                        !it.note.orEmpty().startsWith("دفعة فاتورة مبيع") &&
-                        NumberFormatter.todayDateKey(it.createdAt) == today
-                }
-                .sumOf { it.amountUsd }
-            val todayCashPurchasesUsd = uiState.value.purchaseInvoices
-                .filter { !it.isCancelled && !it.isDeleted && NumberFormatter.todayDateKey(it.createdAt) == today }
-                .sumOf { it.paidUsd }
-            val todaySupplierPaymentsUsd = uiState.value.payments
-                .filter { !it.isDeleted && it.direction == "OUT" && NumberFormatter.todayDateKey(it.createdAt) == today }
-                .sumOf { it.amountUsd }
-            val todayExpensesUsd = uiState.value.expenses
-                .filter { !it.isDeleted && NumberFormatter.todayDateKey(it.expenseDateAt) == today }
-                .sumOf { it.amountUsd }
-            val todayWithdrawalsUsd = uiState.value.withdrawals
-                .filter { !it.isDeleted && NumberFormatter.todayDateKey(it.withdrawalDateAt) == today }
-                .sumOf { it.amountUsd }
-            val expectedUsd = (
-                todayCashSalesUsd + todayDebtCollectionsUsd -
-                    todayCashPurchasesUsd - todaySupplierPaymentsUsd - todayExpensesUsd - todayWithdrawalsUsd
-                )
+            _isClosingCash.value = true
+            try {
+                val user = authRepository.activeSession.value?.user ?: return@launch
+                val today = NumberFormatter.todayDateKey()
+                val openingCashUsd = openingCashOverrideUsd ?: (
+                    uiState.value.cashClosings
+                        .filter { !it.isDeleted && it.dateKey < today }
+                        .maxByOrNull { it.createdAt }
+                        ?.actualCountedUsd
+                        ?: 0.0
+                    )
+                val todayCashSalesUsd = uiState.value.salesInvoices
+                    .filter { !it.isCancelled && !it.isDeleted && NumberFormatter.todayDateKey(it.createdAt) == today }
+                    .sumOf { it.paidUsd }
+                val todayDebtCollectionsUsd = uiState.value.payments
+                    .filter {
+                        !it.isDeleted &&
+                            it.direction == "IN" &&
+                            !it.note.orEmpty().startsWith("دفعة فاتورة مبيع") &&
+                            NumberFormatter.todayDateKey(it.createdAt) == today
+                    }
+                    .sumOf { it.amountUsd }
+                val todayCashPurchasesUsd = uiState.value.purchaseInvoices
+                    .filter { !it.isCancelled && !it.isDeleted && NumberFormatter.todayDateKey(it.createdAt) == today }
+                    .sumOf { it.paidUsd }
+                val todaySupplierPaymentsUsd = uiState.value.payments
+                    .filter { !it.isDeleted && it.direction == "OUT" && NumberFormatter.todayDateKey(it.createdAt) == today }
+                    .sumOf { it.amountUsd }
+                val todayExpensesUsd = uiState.value.expenses
+                    .filter { !it.isDeleted && NumberFormatter.todayDateKey(it.expenseDateAt) == today }
+                    .sumOf { it.amountUsd }
+                val todayWithdrawalsUsd = uiState.value.withdrawals
+                    .filter { !it.isDeleted && NumberFormatter.todayDateKey(it.withdrawalDateAt) == today }
+                    .sumOf { it.amountUsd }
+                val outflowsAndExpensesUsd = todayCashPurchasesUsd + todaySupplierPaymentsUsd + todayExpensesUsd
+                val expectedUsd = (
+                    openingCashUsd +
+                        todayCashSalesUsd + todayDebtCollectionsUsd -
+                        outflowsAndExpensesUsd - todayWithdrawalsUsd
+                    )
 
-            transactionRepository.closeDailyCash(expectedUsd, actualUsd, 0.0, actualSyp, note, user.id, user.name)
-                .onSuccess { _statusMessage.value = "تم إغلاق الصندوق اليومي وحفظ المطابقة ✓" }
-                .onFailure { _statusMessage.value = it.localizedMessage }
+                transactionRepository.closeDailyCash(
+                    expectedCashUsd = expectedUsd,
+                    actualCountedUsd = actualUsd,
+                    expectedCashSyp = 0.0,
+                    actualCountedSyp = actualSyp,
+                    note = note,
+                    userId = user.id,
+                    userName = user.name,
+                    openingCashUsd = openingCashUsd,
+                    cashSalesUsd = todayCashSalesUsd,
+                    debtCollectionsUsd = todayDebtCollectionsUsd,
+                    outflowsAndExpensesUsd = outflowsAndExpensesUsd,
+                    ownerWithdrawalsUsd = todayWithdrawalsUsd
+                )
+                    .onSuccess { _statusMessage.value = "تم إغلاق الصندوق اليومي وحفظ المطابقة ✓" }
+                    .onFailure { _statusMessage.value = it.localizedMessage }
+            } finally {
+                _isClosingCash.value = false
+            }
         }
     }
 
@@ -515,6 +637,29 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         }
     }
 
+    fun exportDailyEmployeeOperationsPdf(dateKey: String) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            val dayLogs = uiState.value.auditLogs.filter { NumberFormatter.todayDateKey(it.createdAt) == dateKey }
+            val file = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                reportExporter.generateDailyEmployeeOperationsPdf(dateKey, dayLogs, prefs)
+            }
+            _pdfToShare.value = file
+            _statusMessage.value = "تم تجهيز تقرير عمليات الموظفين PDF ($dateKey) ✓"
+        }
+    }
+
+    fun exportDailyEmployeeOperationsExcel(dateKey: String) {
+        viewModelScope.launch {
+            val dayLogs = uiState.value.auditLogs.filter { NumberFormatter.todayDateKey(it.createdAt) == dateKey }
+            val file = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                reportExporter.generateDailyEmployeeOperationsWorkbookFile(dateKey, dayLogs)
+            }
+            _shareFile.value = file to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            _statusMessage.value = "تم تجهيز تقرير عمليات الموظفين Excel ($dateKey) ✓"
+        }
+    }
+
     // Settings
     fun updateStoreProfile(name: String, subtitle: String, phone: String, address: String, footer: String) {
         viewModelScope.launch {
@@ -527,6 +672,109 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         viewModelScope.launch {
             preferencesRepository.updatePrinterConfig(type, address, name, width)
             _statusMessage.value = "تم حفظ إعدادات الطابعة"
+        }
+    }
+
+    fun getBluetoothAvailability(): BluetoothPrinterAvailability = printerManager.getBluetoothAvailability()
+
+    fun requiredBluetoothPermissions(): Array<String> = printerManager.requiredBluetoothPermissions()
+
+    fun loadPairedBluetoothPrinters(silent: Boolean = false) {
+        printerManager.getPairedBluetoothPrinters()
+            .onSuccess { list ->
+                _pairedBluetoothPrinters.value = list
+                if (!silent && list.isEmpty()) {
+                    _statusMessage.value = "لا توجد طابعات بلوتوث مقترنة حالياً"
+                }
+            }
+            .onFailure {
+                if (!silent) _statusMessage.value = it.localizedMessage
+            }
+    }
+
+    fun startBluetoothPrinterScan() {
+        val availability = printerManager.getBluetoothAvailability()
+        if (availability != BluetoothPrinterAvailability.READY || !printerManager.hasBluetoothScanPermission()) {
+            _statusMessage.value = when (availability) {
+                BluetoothPrinterAvailability.NOT_SUPPORTED -> "البلوتوث غير مدعوم على هذا الجهاز"
+                BluetoothPrinterAvailability.BLUETOOTH_DISABLED -> "يرجى تشغيل البلوتوث أولاً للبحث عن الطابعات"
+                BluetoothPrinterAvailability.PERMISSION_REQUIRED,
+                BluetoothPrinterAvailability.READY -> "يرجى منح صلاحيات البلوتوث أولاً"
+            }
+            return
+        }
+        loadPairedBluetoothPrinters(silent = true)
+        bluetoothScanJob?.cancel()
+        _discoveredBluetoothPrinters.value = emptyList()
+        _isScanningBluetooth.value = true
+        bluetoothScanJob = viewModelScope.launch {
+            val collector = launch {
+                printerManager.observeDiscoveredBluetoothPrinters().collect { dev ->
+                    _discoveredBluetoothPrinters.update { current ->
+                        if (current.any { it.address.equals(dev.address, ignoreCase = true) }) {
+                            current
+                        } else {
+                            current + dev
+                        }
+                    }
+                }
+            }
+            delay(15_000L)
+            collector.cancel()
+            _isScanningBluetooth.value = false
+        }
+    }
+
+    fun stopBluetoothPrinterScan() {
+        bluetoothScanJob?.cancel()
+        bluetoothScanJob = null
+        _isScanningBluetooth.value = false
+    }
+
+    fun selectBluetoothPrinter(device: BluetoothPrinterDevice, width: PaperWidthMm) {
+        stopBluetoothPrinterScan()
+        viewModelScope.launch {
+            preferencesRepository.updatePrinterConfig(
+                PrinterConnectionType.BLUETOOTH,
+                device.address,
+                device.name,
+                width
+            )
+            _statusMessage.value = "تم اختيار طابعة البلوتوث: ${device.name} ✓"
+        }
+    }
+
+    fun updateLowStockThreshold(
+        threshold: Double,
+        applyGlobally: Boolean,
+        applyToExistingProducts: Boolean = false
+    ) {
+        val clean = threshold.coerceAtLeast(0.0)
+        viewModelScope.launch {
+            preferencesRepository.updateLowStockThreshold(clean, applyGlobally)
+            if (applyToExistingProducts) {
+                val user = authRepository.activeSession.value?.user
+                if (user != null) {
+                    inventoryRepository.applyLowStockThresholdToAllProducts(clean, user.id, user.name)
+                        .onSuccess { count ->
+                            _statusMessage.value = "تم حفظ حد النقص ($clean) وتطبيقه على $count صنف ✓"
+                        }
+                        .onFailure {
+                            _statusMessage.value = "تم حفظ حد النقص العام، تعذر تعميمه على الأصناف"
+                        }
+                } else {
+                    _statusMessage.value = "تم حفظ إعدادات حد النقص بنجاح ✓"
+                }
+            } else {
+                _statusMessage.value = "تم حفظ حد النقص العام بنجاح ✓"
+            }
+        }
+    }
+
+    fun updateCurrencySymbols(usdSymbol: String, localSymbol: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateCurrencySymbols(usdSymbol, localSymbol)
+            _statusMessage.value = "تم تحديث رمز العملة في التقارير والفواتير ✓"
         }
     }
 

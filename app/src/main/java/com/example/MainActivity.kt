@@ -76,7 +76,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.core.ai.ModelInstallState
+import com.example.core.export.WhatsAppShareHelper
 import com.example.core.printing.PdfInvoiceGenerator
 import com.example.data.backup.BackupManager
 import com.example.data.preferences.AppPreferences
@@ -84,8 +84,10 @@ import com.example.data.repository.ActiveSession
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.domain.model.UserRole
+import com.example.ui.screens.AnalyticsOverviewScreen
 import com.example.ui.screens.BackupAndRestoreScreen
 import com.example.ui.screens.BulkImportScreen
+import com.example.ui.screens.CashClosingScreen
 import com.example.ui.screens.CashLedgerAndExpensesScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FirstRunSetupScreen
@@ -104,6 +106,8 @@ import com.example.ui.screens.QuickSaleDialog
 import com.example.ui.screens.RestoreDatabaseScreen
 import com.example.ui.components.FormattedSalesInvoiceDialog
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StockMovementsScreen
+import com.example.ui.screens.StorageCompressionScreen
 import com.example.ui.screens.WorkersAndAuditScreen
 import com.example.ui.screens.reports.ComprehensiveReportsScreen
 import com.example.ui.theme.LocalMamoColors
@@ -279,7 +283,7 @@ private fun MainAppShell(
     val portabilityVm: JsonPortabilityViewModel = hiltViewModel()
     val advisorVm: LocalSmartAdvisorViewModel = hiltViewModel()
 
-    val dashState by dashVm.uiState.collectAsStateWithLifecycle()
+    val homeState by dashVm.homeState.collectAsStateWithLifecycle()
     val dashBusy by dashVm.isBusy.collectAsStateWithLifecycle()
     val pendingDriveConsent by dashVm.pendingDriveConsent.collectAsStateWithLifecycle()
     val invState by invVm.uiState.collectAsStateWithLifecycle()
@@ -288,11 +292,30 @@ private fun MainAppShell(
     val posState by posVm.uiState.collectAsStateWithLifecycle()
     val posSubmitting by posVm.isSubmitting.collectAsStateWithLifecycle()
     val backofficeState by backofficeVm.uiState.collectAsStateWithLifecycle()
+    val pairedBluetoothPrinters by backofficeVm.pairedBluetoothPrinters.collectAsStateWithLifecycle()
+    val discoveredBluetoothPrinters by backofficeVm.discoveredBluetoothPrinters.collectAsStateWithLifecycle()
+    val isScanningBluetooth by backofficeVm.isScanningBluetooth.collectAsStateWithLifecycle()
     val selectedSaleItems by backofficeVm.selectedSaleItems.collectAsStateWithLifecycle()
     val purchasePickerProducts by backofficeVm.purchasePickerProducts.collectAsStateWithLifecycle()
     val inspectedJsonBundle by portabilityVm.inspectedJsonBundle.collectAsStateWithLifecycle()
     val portabilityBusy by portabilityVm.isBusy.collectAsStateWithLifecycle()
-    val advisorState by advisorVm.uiState.collectAsStateWithLifecycle()
+
+    var pendingBluetoothPrintAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val bluetoothPrintPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val action = pendingBluetoothPrintAction
+        pendingBluetoothPrintAction = null
+        action?.invoke()
+    }
+    fun runWithBluetoothPrintPermission(action: () -> Unit) {
+        if (posVm.requiresBluetoothPrintPermission(prefs)) {
+            pendingBluetoothPrintAction = action
+            bluetoothPrintPermLauncher.launch(posVm.requiredBluetoothPermissions())
+        } else {
+            action()
+        }
+    }
 
     val dashMsg by dashVm.statusMessage.collectAsStateWithLifecycle()
     val invMsg by invVm.statusMessage.collectAsStateWithLifecycle()
@@ -305,7 +328,12 @@ private fun MainAppShell(
     val portabilityShareableFile by portabilityVm.shareableFile.collectAsStateWithLifecycle()
 
     val posPdf by posVm.generatedPdfFile.collectAsStateWithLifecycle()
+    val invQrPdf by invVm.generatedQrPdfFile.collectAsStateWithLifecycle()
+    val posWhatsAppReq by posVm.whatsAppShareRequest.collectAsStateWithLifecycle()
+    val backofficeWhatsAppReq by backofficeVm.whatsAppShareRequest.collectAsStateWithLifecycle()
+    val isClosingCash by backofficeVm.isClosingCash.collectAsStateWithLifecycle()
     val backofficePdf by backofficeVm.pdfToShare.collectAsStateWithLifecycle()
+    val backofficeShareFile by backofficeVm.shareFile.collectAsStateWithLifecycle()
     val lastCompletedInvoice by posVm.lastCompletedInvoice.collectAsStateWithLifecycle()
     val lastCompletedCustomerInfo by posVm.lastCompletedCustomerInfo.collectAsStateWithLifecycle()
 
@@ -380,21 +408,73 @@ private fun MainAppShell(
             posVm.clearGeneratedPdf()
         }
     }
+    LaunchedEffect(invQrPdf) {
+        invQrPdf?.let { file ->
+            context.startActivity(Intent.createChooser(pdfGenerator.buildSharePdfIntent(file), "مشاركة / طباعة ملصقات QR"))
+            invVm.clearGeneratedQrPdf()
+        }
+    }
+    LaunchedEffect(posWhatsAppReq) {
+        posWhatsAppReq?.let { req ->
+            WhatsAppShareHelper.shareToWhatsApp(context, req)
+            posVm.clearWhatsAppShare()
+        }
+    }
+    LaunchedEffect(backofficeWhatsAppReq) {
+        backofficeWhatsAppReq?.let { req ->
+            WhatsAppShareHelper.shareToWhatsApp(context, req)
+            backofficeVm.clearWhatsAppShare()
+        }
+    }
     LaunchedEffect(backofficePdf) {
         backofficePdf?.let { file ->
             context.startActivity(Intent.createChooser(pdfGenerator.buildSharePdfIntent(file), "مشاركة مستند PDF"))
             backofficeVm.clearPdf()
         }
     }
+    LaunchedEffect(backofficeShareFile) {
+        backofficeShareFile?.let { (file, mime) ->
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "مشاركة التقرير"))
+            backofficeVm.clearShareFile()
+        }
+    }
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var moreSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
     var bulkImportOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
+    var bulkImportOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
     var reportsOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
+    var reportsOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
     var advisorOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
     var advisorOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
+    var stockMovementsOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
+    var stockMovementsOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
+    var analyticsOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
+    var storageOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
+    var generalSubScreenReturn by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
     var openAdvisorModelManager by rememberSaveable { mutableStateOf(false) }
     var showQuickSaleDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingAdminGate by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+    val verifyAdminPinFn: suspend (String, String) -> Boolean = { pin, action ->
+        sessionViewModel.verifyAdminPin(pin, action)
+    }
+    fun openWithAdminPinGate(title: String, description: String, onUnlocked: () -> Unit) {
+        pendingAdminGate = Triple(title, description, onUnlocked)
+    }
+
+    LaunchedEffect(selectedTab, moreSubScreen) {
+        if (selectedTab == MainTab.MORE &&
+            (moreSubScreen == MoreSubScreen.BACKUP_RESTORE || moreSubScreen == MoreSubScreen.RESTORE_DATABASE)
+        ) {
+            dashVm.refreshSqliteHealthAndBackups()
+        }
+    }
 
     LaunchedEffect(portabilityShareableFile, moreSubScreen) {
         if (moreSubScreen == MoreSubScreen.BACKUP_RESTORE) {
@@ -419,14 +499,105 @@ private fun MainAppShell(
     if (selectedTab == MainTab.MORE && moreSubScreen != MoreSubScreen.MENU) {
         Box(modifier = Modifier.fillMaxSize()) {
             when (moreSubScreen) {
+                MoreSubScreen.STOCK_MOVEMENTS -> {
+                    val stockMovementsState by invVm.stockMovementsState.collectAsStateWithLifecycle()
+                    StockMovementsScreen(
+                        uiState = stockMovementsState,
+                        prefs = prefs,
+                        onBack = {
+                            moreSubScreen = stockMovementsOriginSubScreen
+                            selectedTab = stockMovementsOriginTab
+                            stockMovementsOriginTab = MainTab.MORE
+                            stockMovementsOriginSubScreen = MoreSubScreen.MENU
+                        },
+                        onSearchChange = { invVm.setMovementSearchQuery(it) },
+                        onSelectFilter = { invVm.setMovementFilter(it) },
+                        onOpenInventory = {
+                            moreSubScreen = MoreSubScreen.MENU
+                            selectedTab = MainTab.INVENTORY
+                        }
+                    )
+                }
+                MoreSubScreen.ANALYTICS_OVERVIEW -> {
+                    val dashState by dashVm.uiState.collectAsStateWithLifecycle()
+                    AnalyticsOverviewScreen(
+                        uiState = dashState,
+                        session = session,
+                        prefs = prefs,
+                        isBusy = dashBusy,
+                        pdfGenerator = pdfGenerator,
+                        onBack = {
+                            moreSubScreen = analyticsOriginSubScreen
+                            analyticsOriginSubScreen = MoreSubScreen.MENU
+                        },
+                        onRefreshSqlite = { dashVm.refreshSqliteHealthAndBackups() },
+                        onLocalBackup = { dashVm.runLocalBackup() },
+                        onOpenRestoreScreen = {
+                            openWithAdminPinGate(
+                                "حماية النسخ الاحتياطي",
+                                "إدارة النسخ الاحتياطي والاستعادة تتطلب رمز PIN المدير."
+                            ) {
+                                generalSubScreenReturn = MoreSubScreen.ANALYTICS_OVERVIEW
+                                moreSubScreen = MoreSubScreen.BACKUP_RESTORE
+                            }
+                        },
+                        onExportCsv = { uri, rows -> dashVm.exportReportCsv(uri, rows) },
+                        onSelectProfitPeriod = { preset, start, end ->
+                            dashVm.selectProfitPeriod(preset, start, end)
+                        },
+                        onOpenComprehensiveReports = {
+                            openWithAdminPinGate(
+                                "حماية التقارير المالية",
+                                "استعراض التقارير المالية والأرباح يتطلب رمز PIN المدير."
+                            ) {
+                                reportsOriginTab = MainTab.MORE
+                                reportsOriginSubScreen = MoreSubScreen.ANALYTICS_OVERVIEW
+                                moreSubScreen = MoreSubScreen.COMPREHENSIVE_REPORTS
+                            }
+                        }
+                    )
+                }
+                MoreSubScreen.STORAGE_COMPRESSION -> {
+                    val dashState by dashVm.uiState.collectAsStateWithLifecycle()
+                    val storageUsage by dashVm.storageUsage.collectAsStateWithLifecycle()
+                    val lastCompaction by dashVm.lastCompactionResult.collectAsStateWithLifecycle()
+                    StorageCompressionScreen(
+                        usage = storageUsage,
+                        lastResult = lastCompaction,
+                        sqliteHealth = dashState.sqliteHealth,
+                        prefs = prefs,
+                        isBusy = dashBusy,
+                        onBack = {
+                            moreSubScreen = storageOriginSubScreen
+                            storageOriginSubScreen = MoreSubScreen.MENU
+                        },
+                        onRefresh = {
+                            dashVm.refreshStorageUsage()
+                            dashVm.refreshSqliteHealthAndBackups()
+                        },
+                        onCompactDatabase = { dashVm.compactDatabaseAndCleanCaches(purgeTemp = true) },
+                        onPurgeTempFiles = { dashVm.purgeTempCacheFiles() },
+                        onToggleGzipCompression = { dashVm.setCompressLocalBackups(it) },
+                        onOpenBackupScreen = {
+                            openWithAdminPinGate(
+                                "حماية النسخ الاحتياطي",
+                                "إدارة النسخ الاحتياطي والاستعادة تتطلب رمز PIN المدير."
+                            ) {
+                                generalSubScreenReturn = MoreSubScreen.STORAGE_COMPRESSION
+                                moreSubScreen = MoreSubScreen.BACKUP_RESTORE
+                            }
+                        }
+                    )
+                }
                 MoreSubScreen.COMPREHENSIVE_REPORTS -> {
                     val reportsVm: ComprehensiveReportsViewModel = hiltViewModel()
                     ComprehensiveReportsScreen(
                         viewModel = reportsVm,
                         onNavigateBack = {
-                            moreSubScreen = MoreSubScreen.MENU
+                            moreSubScreen = reportsOriginSubScreen
                             selectedTab = reportsOriginTab
                             reportsOriginTab = MainTab.MORE
+                            reportsOriginSubScreen = MoreSubScreen.MENU
                         },
                         onOpenAiAdvisor = {
                             advisorOriginTab = MainTab.MORE
@@ -437,32 +608,38 @@ private fun MainAppShell(
                         }
                     )
                 }
-                MoreSubScreen.AI_ADVISOR -> LocalAiAdvisorScreen(
-                    uiState = advisorState,
-                    initialShowModelManager = openAdvisorModelManager,
-                    onBack = {
-                        openAdvisorModelManager = false
-                        moreSubScreen = advisorOriginSubScreen
-                        selectedTab = advisorOriginTab
-                        advisorOriginTab = MainTab.MORE
-                        advisorOriginSubScreen = MoreSubScreen.MENU
-                    },
-                    onSendQuestion = { advisorVm.sendQuestion(it) },
-                    onStopGeneration = { advisorVm.stopGeneration() },
-                    onClearChat = { advisorVm.clearChat() },
-                    onDownloadModel = { advisorVm.downloadModel(it) },
-                    onCancelDownload = { advisorVm.cancelDownload(it) },
-                    onActivateModel = { advisorVm.activateModel(it) },
-                    onUnloadModel = { advisorVm.unloadModel() },
-                    onDeleteModel = { advisorVm.deleteModel(it) },
-                    onSetThreads = { advisorVm.setThreads(it) },
-                    onImportCustomGguf = { advisorVm.importCustomGguf(it) },
-                    onClearStatusMessage = { advisorVm.clearStatusMessage() }
-                )
+                MoreSubScreen.AI_ADVISOR -> {
+                    val advisorState by advisorVm.uiState.collectAsStateWithLifecycle()
+                    LocalAiAdvisorScreen(
+                        uiState = advisorState,
+                        initialShowModelManager = openAdvisorModelManager,
+                        onBack = {
+                            openAdvisorModelManager = false
+                            moreSubScreen = advisorOriginSubScreen
+                            selectedTab = advisorOriginTab
+                            advisorOriginTab = MainTab.MORE
+                            advisorOriginSubScreen = MoreSubScreen.MENU
+                        },
+                        onSendQuestion = { advisorVm.sendQuestion(it) },
+                        onStopGeneration = { advisorVm.stopGeneration() },
+                        onClearChat = { advisorVm.clearChat() },
+                        onDownloadModel = { advisorVm.downloadModel(it) },
+                        onCancelDownload = { advisorVm.cancelDownload(it) },
+                        onActivateModel = { advisorVm.activateModel(it) },
+                        onUnloadModel = { advisorVm.unloadModel() },
+                        onDeleteModel = { advisorVm.deleteModel(it) },
+                        onSetThreads = { advisorVm.setThreads(it) },
+                        onImportCustomGguf = { advisorVm.importCustomGguf(it) },
+                        onClearStatusMessage = { advisorVm.clearStatusMessage() }
+                    )
+                }
                 MoreSubScreen.PARTIES_DEBTS -> PartiesAndDebtsScreen(
                     uiState = backofficeState,
                     prefs = prefs,
-                    onBack = { moreSubScreen = MoreSubScreen.MENU },
+                    onBack = {
+                        moreSubScreen = generalSubScreenReturn
+                        generalSubScreenReturn = MoreSubScreen.MENU
+                    },
                     onAddCustomer = { n, p, a, l -> backofficeVm.addCustomer(n, p, a, l) },
                     onAddSupplier = { n, p, a -> backofficeVm.addSupplier(n, p, a) },
                     onPayDebt = { id, amt, curr, note -> backofficeVm.payDebt(id, amt, curr, note) },
@@ -470,26 +647,47 @@ private fun MainAppShell(
                         backofficeVm.sharePartyStatementPdf(id, name, isCust, bal)
                     },
                     onUpdateDebtDueDate = { id, dueAt -> backofficeVm.updateDebtDueDate(id, dueAt) },
-                    onDeleteSupplier = { supId, onDone -> backofficeVm.deleteSupplier(supId, onDone) }
+                    onDeleteSupplier = { supId, onDone -> backofficeVm.deleteSupplier(supId, onDone) },
+                    onVerifyAdminPin = verifyAdminPinFn,
+                    onShareStatementWhatsApp = { id, name, isCust, bal, phone ->
+                        backofficeVm.sharePartyStatementToWhatsApp(id, name, isCust, bal, phone)
+                    }
                 )
                 MoreSubScreen.FINANCE_LEDGER -> CashLedgerAndExpensesScreen(
                     uiState = backofficeState,
                     prefs = prefs,
-                    onBack = { moreSubScreen = MoreSubScreen.MENU },
+                    onBack = {
+                        moreSubScreen = generalSubScreenReturn
+                        generalSubScreenReturn = MoreSubScreen.MENU
+                    },
                     onAddExpense = { cat, amt, curr, loss, uri, note, payMethod, attName ->
                         backofficeVm.addExpense(cat, amt, curr, loss, uri, note, payMethod, attName)
                     },
                     onAddWithdrawal = { amt, curr, note -> backofficeVm.addWithdrawal(amt, curr, note) },
                     onAddCapital = { type, amt, curr, note -> backofficeVm.addCapital(type, amt, curr, note) },
-                    onCloseCash = { usd, syp, note -> backofficeVm.closeCashRegister(usd, syp, note) }
+                    onCloseCash = { usd, syp, note -> backofficeVm.closeCashRegister(usd, syp, note) },
+                    onOpenCashClosingScreen = { moreSubScreen = MoreSubScreen.CASH_CLOSING }
+                )
+                MoreSubScreen.CASH_CLOSING -> CashClosingScreen(
+                    uiState = backofficeState,
+                    session = session,
+                    prefs = prefs,
+                    isSubmitting = isClosingCash,
+                    onBack = {
+                        moreSubScreen = generalSubScreenReturn
+                        generalSubScreenReturn = MoreSubScreen.MENU
+                    },
+                    onSubmitClosing = { usd, syp, note -> backofficeVm.closeCashRegister(usd, syp, note) },
+                    onVerifyAdminPin = verifyAdminPinFn
                 )
                 MoreSubScreen.BULK_IMPORT -> BulkImportScreen(
                     uiState = bulkImportState,
                     prefs = prefs,
                     onBack = {
-                        moreSubScreen = MoreSubScreen.MENU
+                        moreSubScreen = bulkImportOriginSubScreen
                         selectedTab = bulkImportOriginTab
                         bulkImportOriginTab = MainTab.MORE
+                        bulkImportOriginSubScreen = MoreSubScreen.MENU
                     },
                     onPickSpreadsheetUri = { bulkImportVm.loadSpreadsheetUri(it) },
                     onExportTemplate = { uri, isXlsx -> bulkImportVm.exportOfficialTemplate(uri, isXlsx) },
@@ -504,75 +702,95 @@ private fun MainAppShell(
                     onExecuteImport = { bulkImportVm.executeImport() },
                     onReset = { bulkImportVm.resetWizard() }
                 )
-                MoreSubScreen.BACKUP_RESTORE -> BackupAndRestoreScreen(
-                    dashboardState = dashState,
-                    prefs = prefs,
-                    firebaseUser = firebaseUser,
-                    isBusy = dashBusy || portabilityBusy || sessionBusy,
-                    backupManager = backupManager,
-                    pendingDriveConsent = pendingDriveConsent,
-                    onBack = { moreSubScreen = MoreSubScreen.MENU },
-                    onOpenRestoreScreen = { moreSubScreen = MoreSubScreen.RESTORE_DATABASE },
-                    onRefreshHealth = { dashVm.refreshSqliteHealthAndBackups() },
-                    onLinkGoogle = onLinkGoogleClick,
-                    onSetSafFolder = { dashVm.saveSafBackupFolder(it) },
-                    onTestSafFolder = { dashVm.testSafFolder() },
-                    onRunLocalBackup = { dashVm.runLocalBackup() },
-                    onDeleteLocalEntry = { dashVm.deleteLocalBackupEntry(it) },
-                    onUpdateAutoBackupConfig = { enabled, hour, freq, hrs, retention, onClose ->
-                        dashVm.updateAutoBackupConfig(enabled, hour, freq, hrs, retention, onClose)
-                    },
-                    onToggleFirebaseCloud = { enabled ->
-                        dashVm.setFirebaseCloudEnabled(enabled)
-                        sessionViewModel.refreshFirebaseUserState()
-                    },
-                    onDeleteLocalStoreDatabase = {
-                        dashVm.deleteLocalStoreDatabase {
-                            sessionViewModel.handleLocalDatabaseReset()
-                        }
-                    },
-                    onDeleteFirebaseCloudData = {
-                        dashVm.deleteFirebaseCloudData(accessToken = null) {
+                MoreSubScreen.BACKUP_RESTORE -> {
+                    val dashState by dashVm.uiState.collectAsStateWithLifecycle()
+                    BackupAndRestoreScreen(
+                        dashboardState = dashState,
+                        prefs = prefs,
+                        firebaseUser = firebaseUser,
+                        isBusy = dashBusy || portabilityBusy || sessionBusy,
+                        backupManager = backupManager,
+                        pendingDriveConsent = pendingDriveConsent,
+                        onBack = {
+                            moreSubScreen = generalSubScreenReturn
+                            generalSubScreenReturn = MoreSubScreen.MENU
+                        },
+                        onOpenRestoreScreen = { moreSubScreen = MoreSubScreen.RESTORE_DATABASE },
+                        onRefreshHealth = { dashVm.refreshSqliteHealthAndBackups() },
+                        onLinkGoogle = onLinkGoogleClick,
+                        onSetSafFolder = { dashVm.saveSafBackupFolder(it) },
+                        onTestSafFolder = { dashVm.testSafFolder() },
+                        onRunLocalBackup = { dashVm.runLocalBackup() },
+                        onDeleteLocalEntry = { dashVm.deleteLocalBackupEntry(it) },
+                        onUpdateAutoBackupConfig = { enabled, hour, freq, hrs, retention, onClose ->
+                            dashVm.updateAutoBackupConfig(enabled, hour, freq, hrs, retention, onClose)
+                        },
+                        onToggleFirebaseCloud = { enabled ->
+                            dashVm.setFirebaseCloudEnabled(enabled)
                             sessionViewModel.refreshFirebaseUserState()
-                        }
-                    },
-                    onSelectDriveAccount = { email -> dashVm.selectDriveAccount(email, context) },
-                    onUnlinkDriveAccount = { dashVm.unlinkDriveAccount() },
-                    onSaveCloudPassphrase = { passphrase -> dashVm.saveCloudBackupPassphrase(passphrase) },
-                    onDriveAction = { action, allowPrompt -> dashVm.triggerDriveAction(action, allowPrompt, context) },
-                    onDriveConsentResult = { token, err -> dashVm.onDriveConsentResult(token, err) },
-                    onExportDatabaseSafFile = { dashVm.exportDatabaseToSafFile(it) },
-                    inspectedJsonBundle = inspectedJsonBundle,
-                    signingFingerprints = portabilityVm.appSigningFingerprints,
-                    onExportJsonSaf = { portabilityVm.exportDatabaseJsonToSaf(it) },
-                    onShareJsonFile = { portabilityVm.shareDatabaseJson() },
-                    onInspectJsonUri = { portabilityVm.inspectJsonFile(it) },
-                    onConfirmJsonImport = { portabilityVm.confirmJsonImport(it) },
-                    onClearJsonInspection = { portabilityVm.clearInspectedJsonBundle() },
-                    onDeleteLocalStorePreservingAuth = { dashVm.deleteLocalStoreDataPreservingAuth() }
-                )
-                MoreSubScreen.RESTORE_DATABASE -> RestoreDatabaseScreen(
-                    dashboardState = dashState,
-                    prefs = prefs,
-                    isBusy = dashBusy,
-                    onBack = { moreSubScreen = MoreSubScreen.BACKUP_RESTORE },
-                    onInspectSafUri = { dashVm.inspectSafBackupUri(it) },
-                    onInspectEntry = { dashVm.inspectBackupEntry(it) },
-                    onConfirmRestore = { dashVm.confirmRestoreInspectedBackup(it) },
-                    onClearInspection = { dashVm.clearInspectedBackup() }
-                )
+                        },
+                        onDeleteLocalStoreDatabase = {
+                            dashVm.deleteLocalStoreDatabase {
+                                sessionViewModel.handleLocalDatabaseReset()
+                            }
+                        },
+                        onDeleteFirebaseCloudData = {
+                            dashVm.deleteFirebaseCloudData(accessToken = null) {
+                                sessionViewModel.refreshFirebaseUserState()
+                            }
+                        },
+                        onSelectDriveAccount = { email -> dashVm.selectDriveAccount(email, context) },
+                        onUnlinkDriveAccount = { dashVm.unlinkDriveAccount() },
+                        onSaveCloudPassphrase = { passphrase -> dashVm.saveCloudBackupPassphrase(passphrase) },
+                        onDriveAction = { action, allowPrompt -> dashVm.triggerDriveAction(action, allowPrompt, context) },
+                        onDriveConsentResult = { token, err -> dashVm.onDriveConsentResult(token, err) },
+                        onExportDatabaseSafFile = { dashVm.exportDatabaseToSafFile(it) },
+                        inspectedJsonBundle = inspectedJsonBundle,
+                        signingFingerprints = portabilityVm.appSigningFingerprints,
+                        onExportJsonSaf = { portabilityVm.exportDatabaseJsonToSaf(it) },
+                        onShareJsonFile = { portabilityVm.shareDatabaseJson(compressed = prefs.compressLocalBackups) },
+                        onInspectJsonUri = { portabilityVm.inspectJsonFile(it) },
+                        onConfirmJsonImport = { portabilityVm.confirmJsonImport(it) },
+                        onClearJsonInspection = { portabilityVm.clearInspectedJsonBundle() },
+                        onDeleteLocalStorePreservingAuth = { dashVm.deleteLocalStoreDataPreservingAuth() },
+                        onVerifyAdminPin = verifyAdminPinFn
+                    )
+                }
+                MoreSubScreen.RESTORE_DATABASE -> {
+                    val dashState by dashVm.uiState.collectAsStateWithLifecycle()
+                    RestoreDatabaseScreen(
+                        dashboardState = dashState,
+                        prefs = prefs,
+                        isBusy = dashBusy,
+                        onBack = { moreSubScreen = MoreSubScreen.BACKUP_RESTORE },
+                        onInspectSafUri = { dashVm.inspectSafBackupUri(it) },
+                        onInspectEntry = { dashVm.inspectBackupEntry(it) },
+                        onConfirmRestore = { dashVm.confirmRestoreInspectedBackup(it) },
+                        onClearInspection = { dashVm.clearInspectedBackup() },
+                        onVerifyAdminPin = verifyAdminPinFn
+                    )
+                }
                 MoreSubScreen.WORKERS_AUDIT -> WorkersAndAuditScreen(
                     uiState = backofficeState,
                     prefs = prefs,
-                    onBack = { moreSubScreen = MoreSubScreen.MENU },
+                    onBack = {
+                        moreSubScreen = generalSubScreenReturn
+                        generalSubScreenReturn = MoreSubScreen.MENU
+                    },
                     onCreateWorker = { n, pin, perms -> backofficeVm.createWorker(n, pin, perms) },
                     onToggleActive = { id, active -> backofficeVm.toggleWorkerActive(id, active) },
-                    onDeleteWorker = { backofficeVm.deleteWorker(it) }
+                    onDeleteWorker = { backofficeVm.deleteWorker(it) },
+                    onUpdateWorker = { id, perms, newPin -> backofficeVm.updateWorker(id, perms, newPin) },
+                    onExportDailyOpsPdf = { dateKey -> backofficeVm.exportDailyEmployeeOperationsPdf(dateKey) },
+                    onExportDailyOpsExcel = { dateKey -> backofficeVm.exportDailyEmployeeOperationsExcel(dateKey) }
                 )
                 MoreSubScreen.NOTIFICATIONS -> NotificationsScreen(
                     uiState = backofficeState,
                     prefs = prefs,
-                    onBack = { moreSubScreen = MoreSubScreen.MENU },
+                    onBack = {
+                        moreSubScreen = generalSubScreenReturn
+                        generalSubScreenReturn = MoreSubScreen.MENU
+                    },
                     onMarkRead = { backofficeVm.markNotificationRead(it) },
                     onMarkAllRead = { backofficeVm.markAllNotificationsRead() },
                     onRunChecksNow = { backofficeVm.runNotificationChecksNow() },
@@ -583,7 +801,10 @@ private fun MainAppShell(
                 MoreSubScreen.SETTINGS -> SettingsScreen(
                     prefs = prefs,
                     firebaseUser = firebaseUser,
-                    onBack = { moreSubScreen = MoreSubScreen.MENU },
+                    onBack = {
+                        backofficeVm.stopBluetoothPrinterScan()
+                        moreSubScreen = MoreSubScreen.MENU
+                    },
                     onThemeChange = { sessionViewModel.setThemeMode(it) },
                     onDigitStyleChange = { sessionViewModel.setDigitStyle(it) },
                     onProfitModeChange = { sessionViewModel.setProfitFormulaMode(it) },
@@ -594,13 +815,78 @@ private fun MainAppShell(
                         backofficeVm.updatePrinterConfig(type, addr, name, width)
                     },
                     onTestPrinter = { backofficeVm.testThermalPrinter() },
-                    onLinkGoogle = { moreSubScreen = MoreSubScreen.BACKUP_RESTORE },
+                    onLinkGoogle = {
+                        generalSubScreenReturn = MoreSubScreen.SETTINGS
+                        moreSubScreen = MoreSubScreen.BACKUP_RESTORE
+                    },
                     onUpdateAdminPin = { pin, bio ->
                         backofficeVm.updateAdminSecurity(pin.takeIf { it.isNotBlank() }, bio, firebaseUser)
                     },
                     onToggleLowStockAlerts = { backofficeVm.setLowStockNotificationsEnabled(it) },
                     onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },
-                    onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) }
+                    onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) },
+                    pairedPrinters = pairedBluetoothPrinters,
+                    discoveredPrinters = discoveredBluetoothPrinters,
+                    isScanningBluetooth = isScanningBluetooth,
+                    bluetoothAvailability = backofficeVm.getBluetoothAvailability(),
+                    requiredBluetoothPermissions = backofficeVm.requiredBluetoothPermissions(),
+                    onRefreshPairedPrinters = { backofficeVm.loadPairedBluetoothPrinters() },
+                    onStartBluetoothScan = { backofficeVm.startBluetoothPrinterScan() },
+                    onStopBluetoothScan = { backofficeVm.stopBluetoothPrinterScan() },
+                    onSelectBluetoothPrinter = { dev, width -> backofficeVm.selectBluetoothPrinter(dev, width) },
+                    onSaveLowStockThreshold = { threshold, applyGlobally, applyAll ->
+                        backofficeVm.updateLowStockThreshold(threshold, applyGlobally, applyAll)
+                    },
+                    onSaveCurrencySymbols = { usdSym, localSym ->
+                        backofficeVm.updateCurrencySymbols(usdSym, localSym)
+                    },
+                    onResetCurrencySymbols = {
+                        backofficeVm.updateCurrencySymbols("$", "ل.س")
+                    },
+                    onOpenSubScreen = { target ->
+                        when (target) {
+                            MoreSubScreen.STOCK_MOVEMENTS -> {
+                                stockMovementsOriginTab = MainTab.MORE
+                                stockMovementsOriginSubScreen = MoreSubScreen.SETTINGS
+                                moreSubScreen = MoreSubScreen.STOCK_MOVEMENTS
+                            }
+                            MoreSubScreen.ANALYTICS_OVERVIEW -> {
+                                analyticsOriginSubScreen = MoreSubScreen.SETTINGS
+                                moreSubScreen = MoreSubScreen.ANALYTICS_OVERVIEW
+                            }
+                            MoreSubScreen.STORAGE_COMPRESSION -> {
+                                storageOriginSubScreen = MoreSubScreen.SETTINGS
+                                moreSubScreen = MoreSubScreen.STORAGE_COMPRESSION
+                            }
+                            MoreSubScreen.COMPREHENSIVE_REPORTS -> {
+                                reportsOriginTab = MainTab.MORE
+                                reportsOriginSubScreen = MoreSubScreen.SETTINGS
+                                moreSubScreen = MoreSubScreen.COMPREHENSIVE_REPORTS
+                            }
+                            MoreSubScreen.AI_ADVISOR -> {
+                                advisorOriginTab = MainTab.MORE
+                                advisorOriginSubScreen = MoreSubScreen.SETTINGS
+                                openAdvisorModelManager = false
+                                moreSubScreen = MoreSubScreen.AI_ADVISOR
+                            }
+                            MoreSubScreen.BULK_IMPORT -> {
+                                bulkImportOriginTab = MainTab.MORE
+                                bulkImportOriginSubScreen = MoreSubScreen.SETTINGS
+                                moreSubScreen = MoreSubScreen.BULK_IMPORT
+                            }
+                            else -> {
+                                generalSubScreenReturn = MoreSubScreen.SETTINGS
+                                moreSubScreen = target
+                            }
+                        }
+                    },
+                    onOpenAiModelManager = {
+                        advisorOriginTab = MainTab.MORE
+                        advisorOriginSubScreen = MoreSubScreen.SETTINGS
+                        openAdvisorModelManager = true
+                        moreSubScreen = MoreSubScreen.AI_ADVISOR
+                    },
+                    onToggleGzipBackupCompression = { dashVm.setCompressLocalBackups(it) }
                 )
                 MoreSubScreen.MENU -> Unit
             }
@@ -610,6 +896,18 @@ private fun MainAppShell(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
             )
+            pendingAdminGate?.let { (title, desc, onUnlocked) ->
+                com.example.ui.components.AdminPinVerificationDialog(
+                    title = title,
+                    actionDescription = desc,
+                    onVerifyPin = { pin -> verifyAdminPinFn(pin, title) },
+                    onVerified = {
+                        pendingAdminGate = null
+                        onUnlocked()
+                    },
+                    onDismiss = { pendingAdminGate = null }
+                )
+            }
         }
         return
     }
@@ -695,8 +993,13 @@ private fun MainAppShell(
                         if (session.role == UserRole.ADMIN) {
                             IconButton(
                                 onClick = {
-                                    selectedTab = MainTab.MORE
-                                    moreSubScreen = MoreSubScreen.SETTINGS
+                                    openWithAdminPinGate(
+                                        "حماية إعدادات التطبيق",
+                                        "الدخول إلى إعدادات المتجر والأمان يتطلب رمز PIN المدير."
+                                    ) {
+                                        selectedTab = MainTab.MORE
+                                        moreSubScreen = MoreSubScreen.SETTINGS
+                                    }
                                 },
                                 modifier = Modifier.testTag("topbar_settings_btn")
                             ) {
@@ -778,51 +1081,19 @@ private fun MainAppShell(
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     when (selectedTab) {
                         MainTab.HOME -> DashboardScreen(
-                            uiState = dashState,
+                            uiState = homeState,
                             session = session,
                             prefs = prefs,
-                            isBusy = dashBusy,
-                            pdfGenerator = pdfGenerator,
                             onUpdateRate = { rate, note -> dashVm.updateDailyRate(rate, note) },
                             onUpdateRateForDate = { dateKey, rate, note -> dashVm.updateRateForDate(dateKey, rate, note) },
-                            onRefreshSqlite = { dashVm.refreshSqliteHealthAndBackups() },
-                            onLocalBackup = { dashVm.runLocalBackup() },
-                            onOpenRestoreScreen = {
-                                selectedTab = MainTab.MORE
-                                moreSubScreen = MoreSubScreen.BACKUP_RESTORE
-                            },
+                            onLoadDailyPriceSnapshots = { dashVm.loadDailyPriceSnapshots() },
                             onNavigateToPos = { showQuickSaleDialog = true },
-                            onExportCsv = { uri, rows -> dashVm.exportReportCsv(uri, rows) },
                             onNavigateToInventory = { selectedTab = MainTab.INVENTORY },
                             onNavigateToInvoices = { selectedTab = MainTab.INVOICES },
                             onToggleDisplayCurrency = {
                                 sessionViewModel.setDisplayCurrency(
                                     if (prefs.displayCurrency == CurrencyCode.USD) CurrencyCode.SYP else CurrencyCode.USD
                                 )
-                            },
-                            onSelectProfitPeriod = { preset, start, end ->
-                                dashVm.selectProfitPeriod(preset, start, end)
-                            },
-                            onOpenComprehensiveReports = {
-                                reportsOriginTab = MainTab.HOME
-                                selectedTab = MainTab.MORE
-                                moreSubScreen = MoreSubScreen.COMPREHENSIVE_REPORTS
-                            },
-                            activeAiModelName = advisorState.runtime.activeModelName,
-                            downloadedAiModelsCount = advisorState.models.count { it.installState is ModelInstallState.Downloaded },
-                            onOpenAiAdvisor = {
-                                advisorOriginTab = MainTab.HOME
-                                advisorOriginSubScreen = MoreSubScreen.MENU
-                                openAdvisorModelManager = false
-                                selectedTab = MainTab.MORE
-                                moreSubScreen = MoreSubScreen.AI_ADVISOR
-                            },
-                            onOpenAiModelManager = {
-                                advisorOriginTab = MainTab.HOME
-                                advisorOriginSubScreen = MoreSubScreen.MENU
-                                openAdvisorModelManager = true
-                                selectedTab = MainTab.MORE
-                                moreSubScreen = MoreSubScreen.AI_ADVISOR
                             }
                         )
                         MainTab.INVENTORY -> InventoryScreen(
@@ -844,12 +1115,32 @@ private fun MainAppShell(
                             observeMovements = { invVm.observeProductMovements(it) },
                             onOpenBulkImport = {
                                 bulkImportOriginTab = MainTab.INVENTORY
+                                bulkImportOriginSubScreen = MoreSubScreen.MENU
                                 selectedTab = MainTab.MORE
                                 moreSubScreen = MoreSubScreen.BULK_IMPORT
                             },
                             onLoadMoreProducts = { invVm.loadMoreProducts() },
                             onMergeProducts = { primaryId, secondaryId, rPrice, rCurr, wPrice, wCurr ->
                                 invVm.mergeProducts(primaryId, secondaryId, rPrice, rCurr, wPrice, wCurr)
+                            },
+                            onUpdateLowStockThreshold = { threshold, applyGlobally, applyAll ->
+                                invVm.updateLowStockThreshold(threshold, applyGlobally, applyAll)
+                            },
+                            onVerifyAdminPin = verifyAdminPinFn,
+                            onPrintQrLabelsPdf = { invVm.printQrLabelsPdf(it) },
+                            onPrintQrLabelsThermal = { items ->
+                                if (invVm.requiresBluetoothPrintPermission(prefs)) {
+                                    pendingBluetoothPrintAction = { invVm.printQrLabelsThermal(items) }
+                                    bluetoothPrintPermLauncher.launch(invVm.requiredBluetoothPermissions())
+                                } else {
+                                    invVm.printQrLabelsThermal(items)
+                                }
+                            },
+                            onOpenStockMovements = {
+                                stockMovementsOriginTab = MainTab.INVENTORY
+                                stockMovementsOriginSubScreen = MoreSubScreen.MENU
+                                selectedTab = MainTab.MORE
+                                moreSubScreen = MoreSubScreen.STOCK_MOVEMENTS
                             }
                         )
                         MainTab.POS -> PosScreen(
@@ -871,7 +1162,13 @@ private fun MainAppShell(
                             onPaidAmountChange = { posVm.setPaidAmountText(it) },
                             onDiscountChange = { posVm.setDiscountText(it) },
                             onNotesChange = { posVm.setNotes(it) },
-                            onCompleteSale = { action, ctx -> posVm.completeSale(action, ctx) },
+                            onCompleteSale = { action, ctx ->
+                                if (action == com.example.ui.viewmodel.PosCompletionAction.SAVE_AND_PRINT) {
+                                    runWithBluetoothPrintPermission { posVm.completeSale(action, ctx) }
+                                } else {
+                                    posVm.completeSale(action, ctx)
+                                }
+                            },
                             onLoadMoreProducts = { posVm.loadMorePosProducts() },
                             onDebtDueDateChange = { posVm.setDebtDueDateAt(it) }
                         )
@@ -881,7 +1178,7 @@ private fun MainAppShell(
                             session = session,
                             prefs = prefs,
                             onLoadSaleItems = { backofficeVm.loadSaleItems(it) },
-                            onPrintThermalSale = { backofficeVm.printThermalSale(it) },
+                            onPrintThermalSale = { inv -> runWithBluetoothPrintPermission { backofficeVm.printThermalSale(inv) } },
                             onPrintA4Sale = { ctx, inv -> backofficeVm.printA4Sale(ctx, inv) },
                             onShareSalePdf = { backofficeVm.shareSalePdf(it) },
                             onSharePurchasePdf = { backofficeVm.sharePurchasePdf(it) },
@@ -900,18 +1197,54 @@ private fun MainAppShell(
                             onFilterPurchaseCategory = { backofficeVm.setPurchaseCategoryFilter(it) },
                             onFindExistingProductForPurchase = { q, bc -> backofficeVm.findExistingProductForPurchase(q, bc) },
                             onQuickAddSupplier = { n, p, a, onCreated -> backofficeVm.addSupplier(n, p, a, onCreated) },
-                            onDeleteSupplier = { id, onDone -> backofficeVm.deleteSupplier(id, onDone) }
+                            onDeleteSupplier = { id, onDone -> backofficeVm.deleteSupplier(id, onDone) },
+                            onVerifyAdminPin = verifyAdminPinFn,
+                            onShareSaleWhatsApp = { backofficeVm.shareSaleToWhatsApp(it) }
                         )
                         MainTab.MORE -> MoreMenuScreen(
                             session = session,
                             unreadNotifications = backofficeState.unreadNotifications,
-                            onNavigateSub = { moreSubScreen = it },
+                            onNavigateSub = { target ->
+                                when (target) {
+                                    MoreSubScreen.SETTINGS -> openWithAdminPinGate(
+                                        "حماية إعدادات التطبيق",
+                                        "الدخول إلى إعدادات المتجر والأمان يتطلب رمز PIN المدير."
+                                    ) { moreSubScreen = target }
+                                    MoreSubScreen.COMPREHENSIVE_REPORTS -> openWithAdminPinGate(
+                                        "حماية التقارير المالية",
+                                        "استعراض التقارير المالية والأرباح يتطلب رمز PIN المدير."
+                                    ) { moreSubScreen = target }
+                                    MoreSubScreen.WORKERS_AUDIT -> openWithAdminPinGate(
+                                        "حماية سجل التدقيق والعمال",
+                                        "إدارة الموظفين وسجل التدقيق تتطلب رمز PIN المدير."
+                                    ) { moreSubScreen = target }
+                                    MoreSubScreen.BACKUP_RESTORE,
+                                    MoreSubScreen.RESTORE_DATABASE -> openWithAdminPinGate(
+                                        "حماية النسخ الاحتياطي والاستعادة",
+                                        "إدارة النسخ الاحتياطي أو استعادة البيانات تتطلب رمز PIN المدير."
+                                    ) { moreSubScreen = target }
+                                    else -> moreSubScreen = target
+                                }
+                            },
                             onLockApp = { sessionViewModel.lockApp() }
                         )
                     }
                 }
             }
         }
+    }
+
+    pendingAdminGate?.let { (title, desc, onUnlocked) ->
+        com.example.ui.components.AdminPinVerificationDialog(
+            title = title,
+            actionDescription = desc,
+            onVerifyPin = { pin -> verifyAdminPinFn(pin, title) },
+            onVerified = {
+                pendingAdminGate = null
+                onUnlocked()
+            },
+            onDismiss = { pendingAdminGate = null }
+        )
     }
 
     if (showQuickSaleDialog) {
@@ -926,23 +1259,30 @@ private fun MainAppShell(
                 moreSubScreen = MoreSubScreen.MENU
             },
             onSubmitCartSale = { cartItems, mode, curr, custId, custName, custPhone, custAddr, payMethod, paidAmt, disc, notes, action, ctx ->
-                posVm.submitQuickCartSale(
-                    cartItems = cartItems,
-                    saleMode = mode,
-                    currency = curr,
-                    customerId = custId,
-                    customerName = custName,
-                    customerPhone = custPhone,
-                    customerAddress = custAddr,
-                    paymentMethod = payMethod,
-                    paidAmountInCurrency = paidAmt,
-                    discountInCurrency = disc,
-                    notes = notes,
-                    action = action,
-                    contextForPrint = ctx,
-                    debtDueDateAt = posState.debtDueDateAt,
-                    onCompleted = { showQuickSaleDialog = false }
-                )
+                val submitBlock = {
+                    posVm.submitQuickCartSale(
+                        cartItems = cartItems,
+                        saleMode = mode,
+                        currency = curr,
+                        customerId = custId,
+                        customerName = custName,
+                        customerPhone = custPhone,
+                        customerAddress = custAddr,
+                        paymentMethod = payMethod,
+                        paidAmountInCurrency = paidAmt,
+                        discountInCurrency = disc,
+                        notes = notes,
+                        action = action,
+                        contextForPrint = ctx,
+                        debtDueDateAt = posState.debtDueDateAt,
+                        onCompleted = { showQuickSaleDialog = false }
+                    )
+                }
+                if (action == com.example.ui.viewmodel.PosCompletionAction.SAVE_AND_PRINT) {
+                    runWithBluetoothPrintPermission(submitBlock)
+                } else {
+                    submitBlock()
+                }
             },
             onQuickSaleCategoryChange = { posVm.setQuickSaleCategory(it) },
             onQuickSaleSearchChange = { posVm.setQuickSaleProductQuery(it) },
@@ -962,9 +1302,10 @@ private fun MainAppShell(
             prefs = prefs,
             customerPhone = lastCompletedCustomerInfo.first,
             customerAddress = lastCompletedCustomerInfo.second,
-            onPrintThermal = { posVm.printThermalInvoice(invoice, items) },
+            onPrintThermal = { runWithBluetoothPrintPermission { posVm.printThermalInvoice(invoice, items) } },
             onPrintA4 = { posVm.printA4Invoice(context, invoice, items, lastCompletedCustomerInfo.first, lastCompletedCustomerInfo.second) },
             onSharePdf = { posVm.shareInvoicePdf(invoice, items, lastCompletedCustomerInfo.first, lastCompletedCustomerInfo.second) },
+            onShareWhatsApp = { posVm.shareInvoiceToWhatsApp(invoice, items, lastCompletedCustomerInfo.first, lastCompletedCustomerInfo.second) },
             onDismiss = { posVm.clearLastInvoice() }
         )
     }

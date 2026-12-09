@@ -45,6 +45,42 @@ object CurrencyConverter {
 }
 
 object NumberFormatter {
+    @Volatile
+    var customUsdSymbol: String = "$"
+        private set
+
+    @Volatile
+    var customLocalSymbol: String = "ل.س"
+        private set
+
+    fun setDisplaySymbols(usdSymbol: String, localSymbol: String) {
+        customUsdSymbol = usdSymbol.trim().ifBlank { "$" }
+        customLocalSymbol = localSymbol.trim().ifBlank { "ل.س" }
+    }
+
+    fun resetDisplaySymbols() {
+        customUsdSymbol = "$"
+        customLocalSymbol = "ل.س"
+    }
+
+    fun symbolFor(
+        currency: CurrencyCode,
+        usdSymbol: String = customUsdSymbol,
+        localSymbol: String = customLocalSymbol
+    ): String = when (currency) {
+        CurrencyCode.USD -> usdSymbol.trim().ifBlank { "$" }
+        CurrencyCode.SYP -> localSymbol.trim().ifBlank { "ل.س" }
+    }
+
+    private fun attachCurrencySymbol(formattedNumber: String, symbol: String, prefixIfSingleChar: Boolean): String {
+        val clean = symbol.trim()
+        return if (prefixIfSingleChar && clean.length == 1 && clean[0] in charArrayOf('$', '€', '£', '¥', '₺')) {
+            "$clean$formattedNumber"
+        } else {
+            "$formattedNumber $clean"
+        }
+    }
+
     private val enSymbols = DecimalFormatSymbols(Locale.US).apply {
         groupingSeparator = ','
         decimalSeparator = '.'
@@ -76,17 +112,22 @@ object NumberFormatter {
     fun formatCurrency(
         amount: Double,
         currency: CurrencyCode,
-        digitStyle: DigitStyle = DigitStyle.ENGLISH
+        digitStyle: DigitStyle = DigitStyle.ENGLISH,
+        usdSymbol: String = customUsdSymbol,
+        localSymbol: String = customLocalSymbol
     ): String {
         val decimals = if (currency == CurrencyCode.SYP) 0 else 2
         val formatted = formatNumber(amount, decimals, digitStyle)
-        return if (currency == CurrencyCode.USD) "$$formatted" else "$formatted ل.س"
+        val sym = symbolFor(currency, usdSymbol, localSymbol)
+        return attachCurrencySymbol(formatted, sym, prefixIfSingleChar = currency == CurrencyCode.USD)
     }
 
     fun formatInvoiceCurrency(
         amount: Double,
         currency: CurrencyCode,
-        digitStyle: DigitStyle = DigitStyle.ENGLISH
+        digitStyle: DigitStyle = DigitStyle.ENGLISH,
+        usdSymbol: String = customUsdSymbol,
+        localSymbol: String = customLocalSymbol
     ): String {
         val safeVal = if (abs(amount) < 0.0001) 0.0 else amount
         val raw = if (currency == CurrencyCode.SYP) {
@@ -95,27 +136,32 @@ object NumberFormatter {
             DecimalFormat("#,##0.00", enSymbols).format(safeVal)
         }
         val formatted = if (digitStyle == DigitStyle.ARABIC) toArabicDigits(raw) else raw
-        return if (currency == CurrencyCode.USD) "$$formatted" else "$formatted ل.س"
+        val sym = symbolFor(currency, usdSymbol, localSymbol)
+        return attachCurrencySymbol(formatted, sym, prefixIfSingleChar = currency == CurrencyCode.USD)
     }
 
     fun formatDualCurrency(
         amountUsd: Double,
         usdToSypRate: Double,
-        digitStyle: DigitStyle = DigitStyle.ENGLISH
+        digitStyle: DigitStyle = DigitStyle.ENGLISH,
+        usdSymbol: String = customUsdSymbol,
+        localSymbol: String = customLocalSymbol
     ): String {
-        val usdStr = formatCurrency(amountUsd, CurrencyCode.USD, digitStyle)
+        val usdStr = formatCurrency(amountUsd, CurrencyCode.USD, digitStyle, usdSymbol, localSymbol)
         val sypVal = CurrencyConverter.fromUsd(amountUsd, CurrencyCode.SYP, usdToSypRate)
-        val sypStr = formatCurrency(sypVal, CurrencyCode.SYP, digitStyle)
+        val sypStr = formatCurrency(sypVal, CurrencyCode.SYP, digitStyle, usdSymbol, localSymbol)
         return "$usdStr • $sypStr"
     }
 
     fun formatDualCurrencyExact(
         amountUsd: Double,
         amountSyp: Double,
-        digitStyle: DigitStyle = DigitStyle.ENGLISH
+        digitStyle: DigitStyle = DigitStyle.ENGLISH,
+        usdSymbol: String = customUsdSymbol,
+        localSymbol: String = customLocalSymbol
     ): String {
-        val usdStr = formatCurrency(amountUsd, CurrencyCode.USD, digitStyle)
-        val sypStr = formatCurrency(amountSyp, CurrencyCode.SYP, digitStyle)
+        val usdStr = formatCurrency(amountUsd, CurrencyCode.USD, digitStyle, usdSymbol, localSymbol)
+        val sypStr = formatCurrency(amountSyp, CurrencyCode.SYP, digitStyle, usdSymbol, localSymbol)
         return "$usdStr • $sypStr"
     }
 

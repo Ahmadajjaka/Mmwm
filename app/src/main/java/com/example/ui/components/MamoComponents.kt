@@ -320,7 +320,9 @@ fun StatusPill(
 fun CurrencySwitchRow(
     selected: CurrencyCode,
     onSelect: (CurrencyCode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    usdSymbol: String = com.example.domain.engine.NumberFormatter.customUsdSymbol,
+    localSymbol: String = com.example.domain.engine.NumberFormatter.customLocalSymbol
 ) {
     Row(
         modifier = modifier,
@@ -329,13 +331,13 @@ fun CurrencySwitchRow(
         FilterChip(
             selected = selected == CurrencyCode.USD,
             onClick = { onSelect(CurrencyCode.USD) },
-            label = { Text("دولار ($)") },
+            label = { Text("العملة الرئيسية ($usdSymbol)") },
             modifier = Modifier.testTag("currency_usd_chip")
         )
         FilterChip(
             selected = selected == CurrencyCode.SYP,
             onClick = { onSelect(CurrencyCode.SYP) },
-            label = { Text("ليرة سورية (ل.س)") },
+            label = { Text("العملة المحلية ($localSymbol)") },
             modifier = Modifier.testTag("currency_syp_chip")
         )
     }

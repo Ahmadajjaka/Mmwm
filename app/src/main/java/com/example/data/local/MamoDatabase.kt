@@ -76,7 +76,7 @@ import com.example.data.local.entity.UserEntity
         MonthlyReportArchiveEntity::class,
         AdvisorMessageEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class MamoDatabase : RoomDatabase() {
@@ -260,6 +260,53 @@ abstract class MamoDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_advisor_messages_createdAt ON advisor_messages(createdAt)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_advisor_messages_isDeleted ON advisor_messages(isDeleted)")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Products: immutable unique internalCode backfilled deterministically
+                db.execSQL("ALTER TABLE products ADD COLUMN internalCode TEXT NOT NULL DEFAULT ''")
+                val usedCodes = HashSet<String>()
+                var seq = 1
+                db.query("SELECT id, internalCode FROM products ORDER BY createdAt ASC, id ASC").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0)
+                        val existingCode = cursor.getString(1)?.trim().orEmpty()
+                        val code = if (existingCode.isNotEmpty() && usedCodes.add(existingCode)) {
+                            existingCode
+                        } else {
+                            var candidate: String
+                            do {
+                                candidate = "MM-${seq.toString().padStart(6, '0')}"
+                                seq++
+                            } while (!usedCodes.add(candidate))
+                            candidate
+                        }
+                        db.execSQL(
+                            "UPDATE products SET internalCode = ? WHERE id = ?",
+                            arrayOf<Any>(code, id)
+                        )
+                    }
+                }
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_products_internalCode ON products(internalCode)")
+
+                // 2. Audit Log: diff values, referenceCode, severity, unusual flag
+                db.execSQL("ALTER TABLE audit_log ADD COLUMN referenceCode TEXT")
+                db.execSQL("ALTER TABLE audit_log ADD COLUMN oldValue TEXT")
+                db.execSQL("ALTER TABLE audit_log ADD COLUMN newValue TEXT")
+                db.execSQL("ALTER TABLE audit_log ADD COLUMN severity TEXT NOT NULL DEFAULT 'INFO'")
+                db.execSQL("ALTER TABLE audit_log ADD COLUMN isUnusual INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_audit_log_severity ON audit_log(severity)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_audit_log_isUnusual ON audit_log(isUnusual)")
+
+                // 3. Cash Closings: breakdown snapshot columns & immutability lock
+                db.execSQL("ALTER TABLE cash_closings ADD COLUMN openingCashUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE cash_closings ADD COLUMN cashSalesUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE cash_closings ADD COLUMN debtCollectionsUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE cash_closings ADD COLUMN outflowsAndExpensesUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE cash_closings ADD COLUMN ownerWithdrawalsUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE cash_closings ADD COLUMN isLocked INTEGER NOT NULL DEFAULT 1")
             }
         }
     }
