@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -19,13 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileOpen
@@ -37,25 +32,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,24 +54,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.preferences.AppPreferences
-import com.example.domain.engine.NumberFormatter
-import com.example.domain.model.AnalyzedImportRow
 import com.example.domain.model.BulkImportField
 import com.example.domain.model.BulkImportMode
 import com.example.domain.model.BulkImportPreviewFilter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DuplicateHandlingAction
-import com.example.domain.model.ImportRowStatus
-import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.BulkImportUiState
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BulkImportScreen(
+fun BulkImportContent(
     uiState: BulkImportUiState,
     prefs: AppPreferences,
-    onBack: () -> Unit,
     onPickSpreadsheetUri: (Uri) -> Unit,
     onExportTemplate: (Uri, Boolean) -> Unit,
     onExportErrors: (Uri, Boolean) -> Unit,
@@ -98,9 +77,9 @@ fun BulkImportScreen(
     onSelectDefaultCurrency: (CurrencyCode) -> Unit,
     onSelectFilter: (BulkImportPreviewFilter) -> Unit,
     onExecuteImport: () -> Unit,
-    onReset: () -> Unit
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
 
     var showColumnMapper by remember { mutableStateOf(false) }
@@ -136,26 +115,13 @@ fun BulkImportScreen(
         if (uri != null) onExportErrors(uri, false)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("الاستيراد الجماعي للأصناف") },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("bulk_import_back_btn")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .testTag("bulk_import_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("bulk_import_list"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             if (uiState.isLoadingFile || uiState.isImporting) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -553,7 +519,6 @@ fun BulkImportScreen(
                 }
             }
         }
-    }
 
     if (showFullReplaceConfirm) {
         AlertDialog(
@@ -579,172 +544,6 @@ fun BulkImportScreen(
             dismissButton = {
                 TextButton(onClick = { showFullReplaceConfirm = false }) { Text("إلغاء") }
             }
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ColumnMappingDropdown(
-    field: BulkImportField,
-    headers: List<String>,
-    selectedIndex: Int?,
-    onSelect: (Int?) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val selectedLabel = selectedIndex?.let { idx ->
-        headers.getOrNull(idx)?.let { "${idx + 1}. $it" }
-    } ?: "غير مطابق (تجاهل)"
-
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = !expanded }
-    ) {
-        OutlinedTextField(
-            value = selectedLabel,
-            onValueChange = {},
-            readOnly = true,
-            label = { Text(if (field.isRequired) "${field.labelAr} *" else field.labelAr) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-        )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            DropdownMenuItem(
-                text = { Text("غير مطابق (تجاهل)") },
-                onClick = {
-                    onSelect(null)
-                    expanded = false
-                }
-            )
-            headers.forEachIndexed { idx, header ->
-                DropdownMenuItem(
-                    text = { Text("${idx + 1}. $header") },
-                    onClick = {
-                        onSelect(idx)
-                        expanded = false
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AnalyzedImportRowCard(
-    row: AnalyzedImportRow,
-    defaultDuplicateAction: DuplicateHandlingAction,
-    prefs: AppPreferences,
-    showDuplicateControls: Boolean,
-    onSelectDuplicateAction: (DuplicateHandlingAction) -> Unit
-) {
-    val ext = LocalMamoColors.current
-    val (container, content, label) = when (row.status) {
-        ImportRowStatus.VALID -> Triple(ext.profitContainer, ext.profit, "صالح")
-        ImportRowStatus.DUPLICATE -> Triple(ext.warningContainer, ext.warning, "مكرر")
-        ImportRowStatus.ERROR -> Triple(ext.lossContainer, ext.loss, "خطأ")
-    }
-    val curr = row.rowCurrency ?: CurrencyCode.USD
-
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("bulk_row_card_${row.rowNumber}"),
-        border = BorderStroke(1.dp, content.copy(alpha = 0.35f))
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "#${row.rowNumber} • ${row.name.ifBlank { "(بدون اسم)" }}",
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                StatusPill(label = label, containerColor = container, contentColor = content)
-            }
-
-            Text(
-                "التصنيف: ${row.categoryNameDisplay} • الوحدة: ${row.unit} • الكمية: ${NumberFormatter.formatNumber(row.quantity, 0, prefs.digitStyle)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Text(
-                "شراء: ${NumberFormatter.formatCurrency(row.purchasePrice, curr, prefs.digitStyle)} | مفرق: ${NumberFormatter.formatCurrency(row.retailPrice, curr, prefs.digitStyle)} | جملة: ${NumberFormatter.formatCurrency(row.wholesalePrice, curr, prefs.digitStyle)}",
-                style = MaterialTheme.typography.labelMedium
-            )
-
-            if (!row.supplierName.isNullOrBlank()) {
-                Text(
-                    "المورد: ${row.supplierName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            if (row.status == ImportRowStatus.DUPLICATE) {
-                Text(
-                    "سبب التكرار: ${row.duplicateReason.labelAr}${row.matchedProductName?.let { " («$it»)" }.orEmpty()}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ext.warning
-                )
-                if (showDuplicateControls) {
-                    val activeAction = row.duplicateActionOverride ?: defaultDuplicateAction
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DuplicateHandlingAction.entries.forEach { act ->
-                            FilterChip(
-                                selected = activeAction == act,
-                                onClick = { onSelectDuplicateAction(act) },
-                                label = { Text(act.labelAr) },
-                                modifier = Modifier.testTag("row_${row.rowNumber}_dup_${act.name}")
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (row.status == ImportRowStatus.ERROR && row.errorReasons.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = ext.loss, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        row.errorReasons.joinToString(" • "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.loss
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatMiniPill(
-    text: String,
-    container: androidx.compose.ui.graphics.Color,
-    content: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = container,
-        modifier = modifier
-    ) {
-        Text(
-            text = text,
-            color = content,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
         )
     }
 }

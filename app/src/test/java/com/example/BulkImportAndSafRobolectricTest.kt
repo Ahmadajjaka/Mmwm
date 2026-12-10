@@ -35,9 +35,10 @@ import com.example.domain.model.RawSpreadsheetTable
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
 import com.example.domain.model.SupportedProductUnits
-import com.example.ui.screens.BulkImportScreen
+import com.example.ui.screens.RestoreAndImportScreen
 import com.example.ui.theme.MamoAccountingTheme
 import com.example.ui.viewmodel.BulkImportUiState
+import com.example.ui.viewmodel.DashboardUiState
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -579,10 +580,18 @@ class BulkImportAndSafRobolectricTest {
 
         composeRule.setContent {
             MamoAccountingTheme {
-                BulkImportScreen(
-                    uiState = state,
+                RestoreAndImportScreen(
+                    dashboardState = DashboardUiState(),
+                    bulkImportState = state,
                     prefs = AppPreferences(),
+                    isRestoreBusy = false,
+                    canRestoreDatabase = true,
+                    initialTab = 1,
                     onBack = {},
+                    onInspectSafUri = {},
+                    onInspectEntry = {},
+                    onConfirmRestore = {},
+                    onClearInspection = {},
                     onPickSpreadsheetUri = {},
                     onExportTemplate = { _, _ -> },
                     onExportErrors = { _, _ -> },
@@ -594,7 +603,7 @@ class BulkImportAndSafRobolectricTest {
                     onSelectDefaultCurrency = {},
                     onSelectFilter = {},
                     onExecuteImport = { executeCalled = true },
-                    onReset = {}
+                    onResetBulkImport = {}
                 )
             }
         }

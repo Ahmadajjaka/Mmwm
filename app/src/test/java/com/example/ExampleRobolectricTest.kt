@@ -41,7 +41,7 @@ import com.example.ui.screens.MamoGlassLoginScreen
 import com.example.ui.screens.MamoWelcomeScreen
 import com.example.ui.screens.PinLoginScreen
 import com.example.ui.screens.QuickSaleDialog
-import com.example.ui.screens.RestoreDatabaseScreen
+import com.example.ui.screens.RestoreAndImportScreen
 import com.example.ui.screens.WorkersAndAuditScreen
 import com.example.ui.theme.MamoAccountingTheme
 import com.example.ui.viewmodel.PosUiState
@@ -1191,112 +1191,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `dashboard weekly and monthly profit buttons open summary dialog and seller tab displays USD and SYP profit`() {
-        val fakeSession = com.example.data.repository.ActiveSession(
-            user = com.example.data.local.entity.UserEntity(
-                id = "a1", name = "أحمد نوار المامو", role = UserRole.ADMIN.name,
-                pinSalt = "s", pinHash = "h", permissionsJson = "{}"
-            ),
-            role = UserRole.ADMIN,
-            permissions = WorkerPermissions.ADMIN_ALL
-        )
-        val weekly = com.example.domain.model.PeriodProfitSummary(
-            periodTitle = "تقرير أرباح وتكلفة الأسبوع",
-            dateRangeLabel = "من 2026-11-23 إلى 2026-11-29",
-            invoiceCount = 3,
-            totalSoldQuantity = 12.0,
-            totalSalesUsd = 100.0,
-            totalSalesSyp = 1_350_000.0,
-            totalCostUsd = 60.0,
-            totalCostSyp = 810_000.0,
-            grossProfitUsd = 40.0,
-            grossProfitSyp = 540_000.0,
-            netProfitUsd = 40.0,
-            netProfitSyp = 540_000.0,
-            marginPercent = 66.7
-        )
-        val monthly = weekly.copy(
-            periodTitle = "تقرير أرباح وتكلفة الشهر",
-            dateRangeLabel = "شهر 2026-11",
-            invoiceCount = 8,
-            totalSoldQuantity = 30.0,
-            totalCostUsd = 150.0,
-            totalCostSyp = 2_000_000.0,
-            netProfitUsd = 95.0,
-            netProfitSyp = 1_250_000.0
-        )
-        val sellerRow = com.example.domain.model.WorkerPerformanceRow(
-            userId = "seller-1",
-            userName = "بائع المحل",
-            invoiceCount = 4,
-            soldQuantity = 15.0,
-            totalSalesUsd = 120.0,
-            totalSalesSyp = 1_620_000.0,
-            totalCostUsd = 80.0,
-            totalCostSyp = 1_080_000.0,
-            totalProfitUsd = 40.0,
-            totalProfitSyp = 540_000.0,
-            marginPercent = 50.0
-        )
-
-        composeRule.setContent {
-            MamoAccountingTheme {
-                com.example.ui.screens.AnalyticsOverviewScreen(
-                    uiState = com.example.ui.viewmodel.DashboardUiState(
-                        currentExchangeRate = 13500.0,
-                        isTodayRateMissing = false,
-                        weeklyProfitSummary = weekly,
-                        monthlyProfitSummary = monthly,
-                        workerPerformance = listOf(sellerRow),
-                        isLoading = false
-                    ),
-                    session = fakeSession,
-                    prefs = com.example.data.preferences.AppPreferences(),
-                    isBusy = false,
-                    pdfGenerator = com.example.core.printing.PdfInvoiceGenerator(context),
-                    onBack = {},
-                    onRefreshSqlite = {},
-                    onLocalBackup = {},
-                    onOpenRestoreScreen = {},
-                    onExportCsv = { _, _ -> }
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        // 1. Scroll LazyColumn to Weekly Profit button, click it, and check dialog displays quantity, cost, and USD + SYP net profit
-        composeRule.onNodeWithTag("analytics_overview_lazy_column")
-            .performScrollToNode(hasAnyDescendant(hasTestTag("weekly_profit_btn")))
-        composeRule.onNodeWithTag("weekly_profit_btn").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("period_profit_dialog").assertExists()
-        assertTrue(composeRule.onAllNodes(hasText("$40", substring = true)).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodes(hasText("540,000 ل.س", substring = true)).fetchSemanticsNodes().isNotEmpty())
-
-        // Switch to Monthly inside dialog
-        composeRule.onNodeWithTag("period_dialog_monthly_chip").performClick()
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodes(hasText("$95", substring = true)).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodes(hasText("1,250,000 ل.س", substring = true)).fetchSemanticsNodes().isNotEmpty())
-
-        // Close dialog
-        composeRule.onNode(hasText("إغلاق")).performClick()
-        composeRule.waitForIdle()
-
-        // 2. Scroll LazyColumn to report tabs row, scroll horizontally to "أرباح البائعين", select it, and verify seller USD + SYP profit appears
-        composeRule.onNodeWithTag("analytics_overview_lazy_column")
-            .performScrollToNode(hasAnyDescendant(hasTestTag("dashboard_report_tabs_row")))
-        composeRule.onNodeWithTag("dashboard_report_tabs_row")
-            .performScrollToNode(hasTestTag("seller_profit_tab"))
-        composeRule.onNodeWithTag("seller_profit_tab").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("analytics_overview_lazy_column")
-            .performScrollToNode(hasAnyDescendant(hasTestTag("seller_profit_row_seller-1")))
-        composeRule.onNodeWithTag("seller_profit_row_seller-1").assertExists()
-        assertTrue(composeRule.onAllNodes(hasText("بائع المحل", substring = true)).fetchSemanticsNodes().isNotEmpty())
-    }
-
-    @Test
     fun `invoices screen searches sales by customer name, purchases by supplier name, and filters by today date`() {
         val now = System.currentTimeMillis()
         val threeDaysAgo = now - 3L * 24L * 60L * 60L * 1000L
@@ -1449,18 +1343,33 @@ class ExampleRobolectricTest {
 
         composeRule.setContent {
             MamoAccountingTheme {
-                RestoreDatabaseScreen(
+                RestoreAndImportScreen(
                     dashboardState = com.example.ui.viewmodel.DashboardUiState(
                         inspectedBackup = validInspection,
                         isLoading = false
                     ),
+                    bulkImportState = com.example.ui.viewmodel.BulkImportUiState(),
                     prefs = com.example.data.preferences.AppPreferences(),
-                    isBusy = false,
+                    isRestoreBusy = false,
+                    canRestoreDatabase = true,
+                    initialTab = 0,
                     onBack = {},
                     onInspectSafUri = {},
                     onInspectEntry = {},
                     onConfirmRestore = { confirmedRestore = true },
-                    onClearInspection = {}
+                    onClearInspection = {},
+                    onPickSpreadsheetUri = {},
+                    onExportTemplate = { _, _ -> },
+                    onExportErrors = { _, _ -> },
+                    onUpdateColumnMapping = { _, _ -> },
+                    onSelectImportMode = {},
+                    onSelectDefaultDuplicateAction = {},
+                    onSetRowDuplicateAction = { _, _ -> },
+                    onToggleApproveQtyUpdate = {},
+                    onSelectDefaultCurrency = {},
+                    onSelectFilter = {},
+                    onExecuteImport = {},
+                    onResetBulkImport = {}
                 )
             }
         }
@@ -1473,6 +1382,10 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("restore_final_confirm_btn").performClick()
         composeRule.waitForIdle()
         assertTrue(confirmedRestore)
+
+        composeRule.onNodeWithTag("restore_import_tab_import").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bulk_pick_file_btn").assertExists()
     }
 
     @Test

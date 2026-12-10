@@ -43,12 +43,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
@@ -58,7 +56,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TableView
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -124,15 +121,12 @@ enum class MoreSubScreen {
     AI_ADVISOR,
     PARTIES_DEBTS,
     FINANCE_LEDGER,
-    CASH_CLOSING,
-    BULK_IMPORT,
+    RESTORE_AND_IMPORT,
     BACKUP_RESTORE,
-    RESTORE_DATABASE,
     WORKERS_AUDIT,
     NOTIFICATIONS,
     SETTINGS,
     STOCK_MOVEMENTS,
-    ANALYTICS_OVERVIEW,
     STORAGE_COMPRESSION
 }
 
@@ -144,7 +138,7 @@ fun MoreMenuScreen(
     onLockApp: () -> Unit
 ) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("more_menu_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -180,15 +174,6 @@ fun MoreMenuScreen(
         if (session.role == UserRole.ADMIN || session.permissions.canViewReports || session.permissions.canViewProfits) {
             item {
                 MoreMenuRow(
-                    Icons.Filled.Insights,
-                    "ملخص الأداء والرسوم البيانية",
-                    "المؤشرات اليومية والشهرية، حاسبة الربح، وأداء البائعين"
-                ) {
-                    onNavigateSub(MoreSubScreen.ANALYTICS_OVERVIEW)
-                }
-            }
-            item {
-                MoreMenuRow(
                     Icons.Filled.Analytics,
                     "التقارير المالية الشاملة والتحليل الشهري الذكي",
                     "المؤشرات (14)، الأرباح الحقيقية، التدفق النقدي، الجرد الشامل، والمستشار المحلي"
@@ -218,15 +203,19 @@ fun MoreMenuScreen(
                 }
             }
         }
-        item {
-            MoreMenuRow(Icons.Filled.PointOfSale, "إغلاق الصندوق اليومي والمطابقة", "جرد الكاش المتوقع والفعلي بالدولار والليرة وحفظ سجل الإغلاق") {
-                onNavigateSub(MoreSubScreen.CASH_CLOSING)
-            }
-        }
         if (session.role == UserRole.ADMIN || session.permissions.canEditPrices) {
             item {
-                MoreMenuRow(Icons.Filled.UploadFile, "الاستيراد الجماعي للأصناف (Excel / CSV)", "استيراد آلاف الأصناف ومعاينة الأخطاء والتكرار وتحميل القوالب") {
-                    onNavigateSub(MoreSubScreen.BULK_IMPORT)
+                MoreMenuRow(
+                    Icons.Filled.Restore,
+                    "استعادة قاعدة البيانات واستيراد الأصناف",
+                    if (session.role == UserRole.ADMIN) {
+                        "فحص واستعادة ملف .db أو استيراد الأصناف جماعياً (Excel / CSV)"
+                    } else {
+                        "استيراد الأصناف جماعياً (Excel / CSV)"
+                    },
+                    modifier = Modifier.testTag("more_menu_restore_import_row")
+                ) {
+                    onNavigateSub(MoreSubScreen.RESTORE_AND_IMPORT)
                 }
             }
         }
@@ -251,11 +240,6 @@ fun MoreMenuScreen(
                 }
             }
             item {
-                MoreMenuRow(Icons.Filled.Restore, "استعادة قاعدة البيانات", "فحص ملف .db والتحقق من سلامة SQLite قبل الاستبدال الآمن") {
-                    onNavigateSub(MoreSubScreen.RESTORE_DATABASE)
-                }
-            }
-            item {
                 MoreMenuRow(Icons.Filled.ManageAccounts, "العمال والصلاحيات وسجل العمليات", "إدارة الموظفين ومراقبة Audit Log") {
                     onNavigateSub(MoreSubScreen.WORKERS_AUDIT)
                 }
@@ -274,10 +258,11 @@ private fun MoreMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        modifier = modifier.fillMaxWidth().clickable(onClick = onClick)
     ) {
         Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = title, tint = MaterialTheme.colorScheme.primary)
@@ -1052,7 +1037,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("مركز الأدوات والأقسام المتقدمة", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "كل التحليلات، حركة المخزون، وضغط البيانات في أيقونات سريعة لإبقاء الرئيسية خفيفة",
+                                "حركة المخزون، ضغط البيانات، التقارير، واستعادة/استيراد البيانات في أيقونات سريعة لإبقاء الرئيسية خفيفة",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1062,15 +1047,13 @@ fun SettingsScreen(
                     val hubItems = listOf(
                         Triple(Icons.Filled.SwapVert, "حركة المخزون", MoreSubScreen.STOCK_MOVEMENTS to "settings_hub_stock_movements_btn"),
                         Triple(Icons.Filled.Compress, "ضغط البيانات", MoreSubScreen.STORAGE_COMPRESSION to "settings_hub_storage_compression_btn"),
-                        Triple(Icons.Filled.Insights, "المؤشرات والرسوم", MoreSubScreen.ANALYTICS_OVERVIEW to "settings_hub_analytics_btn"),
                         Triple(Icons.Filled.Analytics, "التقارير الشاملة", MoreSubScreen.COMPREHENSIVE_REPORTS to "settings_hub_reports_btn"),
-                        Triple(Icons.Filled.PointOfSale, "إغلاق الصندوق", MoreSubScreen.CASH_CLOSING to "settings_hub_cash_closing_btn"),
                         Triple(Icons.Filled.Psychology, "المستشار الذكي", MoreSubScreen.AI_ADVISOR to "settings_hub_ai_advisor_btn"),
                         Triple(Icons.Filled.ManageAccounts, "العمال والتدقيق", MoreSubScreen.WORKERS_AUDIT to "settings_hub_workers_audit_btn"),
                         Triple(Icons.Filled.Backup, "النسخ الاحتياطي", MoreSubScreen.BACKUP_RESTORE to "settings_hub_backup_btn"),
+                        Triple(Icons.Filled.Restore, "استعادة واستيراد", MoreSubScreen.RESTORE_AND_IMPORT to "settings_hub_restore_import_btn"),
                         Triple(Icons.Filled.People, "الزبائن والديون", MoreSubScreen.PARTIES_DEBTS to "settings_hub_parties_btn"),
                         Triple(Icons.Filled.AccountBalanceWallet, "المصاريف والمال", MoreSubScreen.FINANCE_LEDGER to "settings_hub_finance_btn"),
-                        Triple(Icons.Filled.UploadFile, "استيراد جماعي", MoreSubScreen.BULK_IMPORT to "settings_hub_bulk_import_btn"),
                         Triple(Icons.Filled.Notifications, "الإشعارات", MoreSubScreen.NOTIFICATIONS to "settings_hub_notifications_btn")
                     )
 

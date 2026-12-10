@@ -6,8 +6,10 @@ import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -30,10 +32,14 @@ import com.example.domain.model.StorageUsageSnapshot
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.MoreMenuScreen
 import com.example.ui.screens.MoreSubScreen
+import com.example.ui.screens.RestoreAndImportScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageCompressionScreen
 import com.example.ui.theme.MamoAccountingTheme
+import com.example.ui.viewmodel.BulkImportUiState
+import com.example.ui.viewmodel.DashboardUiState
 import com.example.ui.viewmodel.HomeSummaryUiState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -354,7 +360,7 @@ class StorageCompressionAndHomeRobolectricTest {
     }
 
     @Test
-    fun settingsIconHub_routesToStockMovementsAndStorageCompression() {
+    fun settingsIconHub_hidesDeletedScreensAndUsesSingleUnifiedRestoreImportIcon() {
         val clickedTargets = mutableListOf<MoreSubScreen>()
         composeRule.setContent {
             MamoAccountingTheme {
@@ -376,16 +382,94 @@ class StorageCompressionAndHomeRobolectricTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_tools_icon_hub_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_analytics_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_hub_cash_closing_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_hub_bulk_import_btn").assertDoesNotExist()
+
         composeRule.onNodeWithTag("settings_hub_stock_movements_btn").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("settings_hub_storage_compression_btn").performScrollTo().assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("settings_hub_analytics_btn").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("settings_hub_restore_import_btn").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(
             listOf(
                 MoreSubScreen.STOCK_MOVEMENTS,
                 MoreSubScreen.STORAGE_COMPRESSION,
-                MoreSubScreen.ANALYTICS_OVERVIEW
+                MoreSubScreen.RESTORE_AND_IMPORT
             ),
             clickedTargets
         )
+    }
+
+    @Test
+    fun moreMenu_hidesDeletedScreensAndRoutesToUnifiedRestoreAndImportScreen() {
+        val session = ActiveSession(
+            user = UserEntity(
+                id = "admin",
+                name = "أحمد",
+                role = UserRole.ADMIN.name,
+                pinSalt = "s",
+                pinHash = "h",
+                permissionsJson = "{}"
+            ),
+            role = UserRole.ADMIN,
+            permissions = WorkerPermissions.ADMIN_ALL
+        )
+        var navigatedTarget: MoreSubScreen? = null
+        composeRule.setContent {
+            MamoAccountingTheme {
+                MoreMenuScreen(
+                    session = session,
+                    unreadNotifications = 0,
+                    onNavigateSub = { navigatedTarget = it },
+                    onLockApp = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("ملخص الأداء والرسوم البيانية").assertDoesNotExist()
+        composeRule.onNodeWithText("إغلاق الصندوق اليومي والمطابقة").assertDoesNotExist()
+        composeRule.onNodeWithTag("more_menu_list")
+            .performScrollToNode(hasTestTag("more_menu_restore_import_row"))
+        composeRule.onNodeWithTag("more_menu_restore_import_row").performClick()
+        assertEquals(MoreSubScreen.RESTORE_AND_IMPORT, navigatedTarget)
+    }
+
+    @Test
+    fun restoreAndImportScreen_switchesBetweenRestoreDatabaseAndImportProductsTabs() {
+        composeRule.setContent {
+            MamoAccountingTheme {
+                RestoreAndImportScreen(
+                    dashboardState = DashboardUiState(),
+                    bulkImportState = BulkImportUiState(),
+                    prefs = AppPreferences(),
+                    isRestoreBusy = false,
+                    canRestoreDatabase = true,
+                    initialTab = 0,
+                    onBack = {},
+                    onInspectSafUri = {},
+                    onInspectEntry = {},
+                    onConfirmRestore = {},
+                    onClearInspection = {},
+                    onPickSpreadsheetUri = {},
+                    onExportTemplate = { _, _ -> },
+                    onExportErrors = { _, _ -> },
+                    onUpdateColumnMapping = { _, _ -> },
+                    onSelectImportMode = {},
+                    onSelectDefaultDuplicateAction = {},
+                    onSetRowDuplicateAction = { _, _ -> },
+                    onToggleApproveQtyUpdate = {},
+                    onSelectDefaultCurrency = {},
+                    onSelectFilter = {},
+                    onExecuteImport = {},
+                    onResetBulkImport = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("restore_pick_external_db_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("restore_import_tab_import").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bulk_pick_file_btn").assertIsDisplayed()
     }
 }

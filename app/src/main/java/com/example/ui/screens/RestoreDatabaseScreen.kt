@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -19,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileOpen
@@ -30,18 +28,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,20 +55,18 @@ import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.DashboardUiState
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RestoreDatabaseScreen(
+fun RestoreDatabaseContent(
     dashboardState: DashboardUiState,
     prefs: AppPreferences,
     isBusy: Boolean,
-    onBack: () -> Unit,
     onInspectSafUri: (android.net.Uri) -> Unit,
     onInspectEntry: (LocalBackupEntry) -> Unit,
     onConfirmRestore: (BackupFileInspection) -> Unit,
     onClearInspection: () -> Unit,
-    onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null
+    onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null,
+    modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
     var showConfirmRestoreDialog by remember { mutableStateOf(false) }
     var showPinRestoreDialog by remember { mutableStateOf(false) }
@@ -87,26 +79,13 @@ fun RestoreDatabaseScreen(
 
     val inspection = dashboardState.inspectedBackup
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("استعادة قاعدة البيانات") },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("restore_back_btn")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .testTag("restore_screen_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("restore_screen_list"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             if (isBusy || dashboardState.isInspectingBackup) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
             }
@@ -255,7 +234,6 @@ fun RestoreDatabaseScreen(
                         }
                     }
                 }
-            }
         }
     }
 

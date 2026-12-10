@@ -48,6 +48,8 @@ private const val INVENTORY_PAGE_SIZE = 50
 enum class StockMovementFilter(val labelAr: String) {
     ALL("الكل"),
     LOW_STOCK("منخفض/نافد"),
+    OUT_OF_STOCK("نافد"),
+    STAGNANT("راكد"),
     SALE("بيع"),
     PURCHASE("شراء"),
     STOCKTAKE("جرد وتعديل"),
@@ -65,7 +67,9 @@ data class StockMovementsUiState(
     val outOfStockTotalCount: Int = 0,
     val stagnantTotalCount: Int = 0,
     val searchQuery: String = "",
-    val filter: StockMovementFilter = StockMovementFilter.ALL
+    val filter: StockMovementFilter = StockMovementFilter.ALL,
+    val productsById: Map<String, ProductEntity> = emptyMap(),
+    val allProductsForPicker: List<ProductEntity> = emptyList()
 )
 
 data class InventoryUiState(
@@ -109,6 +113,9 @@ class InventoryViewModel @Inject constructor(
 
     private val _generatedQrPdfFile = MutableStateFlow<File?>(null)
     val generatedQrPdfFile: StateFlow<File?> = _generatedQrPdfFile.asStateFlow()
+
+    private val _generatedMovementsPdfFile = MutableStateFlow<File?>(null)
+    val generatedMovementsPdfFile: StateFlow<File?> = _generatedMovementsPdfFile.asStateFlow()
 
     private val debouncedQueryFlow = _searchQuery
         .debounce { q -> if (q.isBlank()) 0L else 180L }
@@ -224,20 +231,31 @@ class InventoryViewModel @Inject constructor(
         combine(
             inventoryRepository.allMovements,
             inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysMs, useGlobal, globalThreshold),
-            inventoryRepository.observeLowStockPreview(40, useGlobal, globalThreshold),
-            inventoryRepository.observeOutOfStockPreview(30),
-            inventoryRepository.observeStagnantPreview(thirtyDaysMs, 30)
+            inventoryRepository.observeLowStockPreview(60, useGlobal, globalThreshold),
+            inventoryRepository.observeOutOfStockPreview(60),
+            inventoryRepository.observeStagnantPreview(thirtyDaysMs, 60)
         ) { movements, stats, lowPrev, outPrev, stagPrev ->
             arrayOf<Any?>(movements, stats, lowPrev, outPrev, stagPrev)
         }
     }
 
+    private val debouncedMovementQueryFlow = _movementSearchQuery
+        .debounce { if (it.isBlank()) 0L else 120L }
+
+    private val movementQueryFilterSnapshotFlow = combine(
+        _movementSearchQuery,
+        debouncedMovementQueryFlow,
+        _movementFilter
+    ) { rawQuery, debouncedQuery, filter ->
+        Triple(rawQuery, debouncedQuery, filter)
+    }
+
     val stockMovementsState: StateFlow<StockMovementsUiState> = combine(
         movementSummaryBundleFlow,
         inventoryRepository.categories,
-        _movementSearchQuery.debounce { if (it.isBlank()) 0L else 150L },
-        _movementFilter
-    ) { bundle, cats, query, filter ->
+        inventoryRepository.products,
+        movementQueryFilterSnapshotFlow
+    ) { bundle, cats, allProducts, queryFilter ->
         @Suppress("UNCHECKED_CAST")
         val allMovements = bundle[0] as List<StockMovementEntity>
         val stats = bundle[1] as com.example.data.local.dao.InventorySummaryStatsRow
@@ -248,49 +266,74 @@ class InventoryViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val stagList = bundle[4] as List<ProductEntity>
 
-        val q = query.trim().lowercase()
+        val (rawQuery, debouncedQuery, filter) = queryFilter
+        val activeSearch = if (rawQuery.isBlank()) "" else debouncedQuery
+        val q = activeSearch.trim().lowercase()
+        val productsById = allProducts.associateBy { it.id }
+
+        fun ProductEntity.matchesQuery(): Boolean {
+            if (q.isEmpty()) return true
+            return name.lowercase().contains(q) ||
+                internalCode.lowercase().contains(q) ||
+                sku.lowercase().contains(q) ||
+                (barcode?.lowercase()?.contains(q) == true)
+        }
+
         val filteredMovements = allMovements.filter { m ->
             val typeOk = when (filter) {
                 StockMovementFilter.ALL -> true
-                StockMovementFilter.LOW_STOCK -> false
+                StockMovementFilter.LOW_STOCK,
+                StockMovementFilter.OUT_OF_STOCK,
+                StockMovementFilter.STAGNANT -> false
                 StockMovementFilter.SALE -> m.movementType.equals("SALE", ignoreCase = true)
                 StockMovementFilter.PURCHASE -> m.movementType.equals("PURCHASE", ignoreCase = true)
                 StockMovementFilter.STOCKTAKE -> m.movementType.contains("STOCKTAKE", ignoreCase = true) ||
                     m.movementType.contains("ADJUST", ignoreCase = true) ||
-                    m.movementType.contains("MANUAL", ignoreCase = true)
+                    m.movementType.contains("MANUAL", ignoreCase = true) ||
+                    m.movementType.equals("INITIAL", ignoreCase = true) ||
+                    m.movementType.contains("MERGE", ignoreCase = true)
                 StockMovementFilter.RETURN -> m.movementType.contains("RETURN", ignoreCase = true) ||
                     m.movementType.contains("CANCEL", ignoreCase = true)
             }
+            val linkedProduct = productsById[m.productId]
             val queryOk = q.isEmpty() ||
                 m.productName.lowercase().contains(q) ||
                 m.userName.lowercase().contains(q) ||
-                (m.note?.lowercase()?.contains(q) == true)
+                (m.note?.lowercase()?.contains(q) == true) ||
+                (m.referenceInvoiceId?.lowercase()?.contains(q) == true) ||
+                (linkedProduct != null && linkedProduct.matchesQuery())
             typeOk && queryOk
         }
 
         val combinedLow = (outList + lowList)
             .distinctBy { it.id }
-            .filter { p ->
-                q.isEmpty() || p.name.lowercase().contains(q) || p.internalCode.lowercase().contains(q)
-            }
+            .filter { it.matchesQuery() }
+        val filteredOut = outList.filter { it.matchesQuery() }
+        val filteredStagnant = stagList.filter { it.matchesQuery() }
 
         StockMovementsUiState(
             movements = filteredMovements,
             lowStockProducts = combinedLow,
-            outOfStockProducts = outList,
-            stagnantProducts = stagList,
+            outOfStockProducts = filteredOut,
+            stagnantProducts = filteredStagnant,
             categoryNameById = cats.associate { it.id to it.name },
             totalProductsCount = stats.totalCount,
             lowStockTotalCount = stats.lowStockCount,
             outOfStockTotalCount = stats.outOfStockCount,
             stagnantTotalCount = stats.stagnantCount,
-            searchQuery = query,
-            filter = filter
+            searchQuery = rawQuery,
+            filter = filter,
+            productsById = productsById,
+            allProductsForPicker = allProducts.take(200)
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StockMovementsUiState())
 
     fun setMovementSearchQuery(q: String) {
-        _movementSearchQuery.value = q
+        _movementSearchQuery.value = if (q.trim().startsWith(QrCodeGenerator.PAYLOAD_PREFIX, ignoreCase = true)) {
+            QrCodeGenerator.extractLookupCode(q)
+        } else {
+            q
+        }
     }
 
     fun setMovementFilter(filter: StockMovementFilter) {
@@ -303,6 +346,34 @@ class InventoryViewModel @Inject constructor(
 
     fun clearGeneratedQrPdf() {
         _generatedQrPdfFile.value = null
+    }
+
+    fun clearGeneratedMovementsPdf() {
+        _generatedMovementsPdfFile.value = null
+    }
+
+    fun exportStockMovementsCsv(uri: Uri, movements: List<StockMovementEntity>) {
+        viewModelScope.launch {
+            csvHandler.exportStockMovementsCsv(uri, movements)
+                .onSuccess { _statusMessage.value = "تم تصدير سجل حركات المخزون بصيغة CSV بنجاح ✓" }
+                .onFailure { _statusMessage.value = "تعذر تصدير الملف: ${it.localizedMessage}" }
+        }
+    }
+
+    fun generateStockMovementsPdf(movements: List<StockMovementEntity>, filterLabel: String) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            runCatching {
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    pdfGenerator.generateStockMovementsPdf(movements, filterLabel, prefs)
+                }
+            }.onSuccess { file ->
+                _generatedMovementsPdfFile.value = file
+                _statusMessage.value = "تم تجهيز تقرير حركات المخزون PDF ✓"
+            }.onFailure {
+                _statusMessage.value = "تعذر إنشاء ملف PDF: ${it.localizedMessage}"
+            }
+        }
     }
 
     fun requiresBluetoothPrintPermission(prefs: AppPreferences): Boolean =

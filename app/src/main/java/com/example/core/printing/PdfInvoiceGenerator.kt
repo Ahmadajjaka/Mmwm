@@ -806,6 +806,104 @@ class PdfInvoiceGenerator @Inject constructor(
         return outFile
     }
 
+    fun generateStockMovementsPdf(
+        movements: List<com.example.data.local.entity.StockMovementEntity>,
+        filterLabel: String,
+        prefs: AppPreferences
+    ): File {
+        val doc = PdfDocument()
+        val pageWidth = 595
+        val pageHeight = 842
+        val marginX = 32f
+        val contentWidth = pageWidth - 64
+
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = 16f
+            color = "#1A334D".toColorInt()
+            isFakeBoldText = true
+        }
+        val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = 10f
+            color = "#475569".toColorInt()
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = 9.5f
+            color = "#0F172A".toColorInt()
+        }
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = "#CBD5E1".toColorInt()
+            strokeWidth = 0.8f
+        }
+
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+        var canvas = page.canvas
+        var y = 34f
+
+        fun drawHeader(c: Canvas): Float {
+            var curY = 30f
+            val storeHeader = prefs.storeName.ifBlank { "متجر خردوات المامو" }
+            curY = drawRtlText(c, "سجل حركات المخزون — $storeHeader", titlePaint, contentWidth, marginX, curY, Layout.Alignment.ALIGN_NORMAL)
+            val generatedAt = NumberFormatter.formatDateTime(System.currentTimeMillis(), prefs.digitStyle)
+            curY = drawRtlText(
+                c,
+                "التصنيف: $filterLabel  •  عدد الحركات: ${NumberFormatter.formatNumber(movements.size.toDouble(), 0, prefs.digitStyle)}  •  $generatedAt",
+                subtitlePaint,
+                contentWidth,
+                marginX,
+                curY + 4f,
+                Layout.Alignment.ALIGN_NORMAL
+            )
+            c.drawLine(marginX, curY + 8f, pageWidth - marginX, curY + 8f, dividerPaint)
+            return curY + 14f
+        }
+
+        y = drawHeader(canvas)
+
+        if (movements.isEmpty()) {
+            drawRtlText(canvas, "لا توجد حركات مخزون مطابقة للفلتر الحالي.", bodyPaint, contentWidth, marginX, y + 10f, Layout.Alignment.ALIGN_NORMAL)
+        } else {
+            movements.forEach { m ->
+                if (y > pageHeight - 68f) {
+                    doc.finishPage(page)
+                    pageNum++
+                    page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+                    canvas = page.canvas
+                    y = drawHeader(canvas)
+                }
+                val typeLabel = when {
+                    m.movementType.equals("SALE", ignoreCase = true) -> "بيع"
+                    m.movementType.equals("PURCHASE", ignoreCase = true) -> "شراء"
+                    m.movementType.equals("INITIAL", ignoreCase = true) -> "رصيد افتتاحي"
+                    m.movementType.contains("STOCKTAKE", ignoreCase = true) -> "جرد"
+                    m.movementType.contains("RETURN", ignoreCase = true) -> "مرتجع"
+                    m.movementType.contains("CANCEL", ignoreCase = true) -> "إلغاء فاتورة"
+                    m.movementType.contains("MERGE", ignoreCase = true) -> "دمج صنف"
+                    else -> "تعديل رصيد"
+                }
+                val sign = if (m.quantityDelta >= 0) "+" else ""
+                val deltaStr = "$sign${NumberFormatter.formatNumber(m.quantityDelta, 1, prefs.digitStyle)}"
+                val beforeStr = NumberFormatter.formatNumber(m.quantityBefore, 1, prefs.digitStyle)
+                val afterStr = NumberFormatter.formatNumber(m.quantityAfter, 1, prefs.digitStyle)
+                val dateStr = NumberFormatter.formatDateTime(m.createdAt, prefs.digitStyle)
+                val notePart = m.note?.takeIf { it.isNotBlank() }?.let { " | $it" } ?: ""
+                val line = "${m.productName} [$typeLabel] | التغيير: $deltaStr ($beforeStr ← $afterStr) | الموظف: ${m.userName} | $dateStr$notePart"
+                y = drawRtlText(canvas, line, bodyPaint, contentWidth, marginX, y + 4f, Layout.Alignment.ALIGN_NORMAL)
+                canvas.drawLine(marginX, y + 4f, pageWidth - marginX, y + 4f, dividerPaint)
+                y += 8f
+            }
+        }
+
+        doc.finishPage(page)
+        val outFile = File(exportsDir(), "stock_movements_${System.currentTimeMillis()}.pdf")
+        FileOutputStream(outFile).use { doc.writeTo(it) }
+        doc.close()
+        return outFile
+    }
+
     fun buildSharePdfIntent(file: File): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         return Intent(Intent.ACTION_SEND).apply {

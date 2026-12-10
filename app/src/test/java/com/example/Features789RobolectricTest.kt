@@ -50,7 +50,6 @@ import com.example.domain.model.SalePriceMode
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
 import com.example.ui.components.QrLabelPrintDialog
-import com.example.ui.screens.CashClosingScreen
 import com.example.ui.theme.MamoAccountingTheme
 import com.example.ui.viewmodel.BackofficeUiState
 import kotlinx.coroutines.test.runTest
@@ -709,84 +708,6 @@ class Features789RobolectricTest {
         assertEquals("application/pdf", intent.type)
         assertEquals(WhatsAppShareHelper.WHATSAPP_PACKAGE, intent.`package`)
         assertEquals("963933123456@s.whatsapp.net", intent.getStringExtra("jid"))
-    }
-
-    @Test
-    fun qrLabelPrintDialog_rendersWithoutPrice_andCashClosingScreen_computesLiveVarianceAndLocksWithPin() {
-        val adminUser = UserEntity(
-            id = "u1",
-            name = "أحمد نوار المامو",
-            role = "ADMIN",
-            pinHash = "h",
-            pinSalt = "s",
-            permissionsJson = "{}"
-        )
-        val session = ActiveSession(adminUser, UserRole.ADMIN, WorkerPermissions.ADMIN_ALL)
-        var submittedUsd: Double? = null
-        var submittedSyp: Double? = null
-
-        composeRule.setContent {
-            MamoAccountingTheme {
-                CashClosingScreen(
-                    uiState = BackofficeUiState(
-                        currentExchangeRate = 10000.0,
-                        salesInvoices = listOf(
-                            SalesInvoiceEntity(
-                                id = "s1",
-                                invoiceNumber = 1,
-                                customerId = null,
-                                customerName = "نقدي",
-                                saleType = "RETAIL",
-                                displayCurrency = "USD",
-                                exchangeRateAtCreation = 10000.0,
-                                subtotalUsd = 100.0,
-                                discountUsd = 0.0,
-                                totalUsd = 100.0,
-                                paidUsd = 100.0,
-                                remainingUsd = 0.0,
-                                totalCostUsd = 60.0,
-                                totalProfitUsd = 40.0,
-                                paymentMethod = "CASH",
-                                paymentStatus = "PAID",
-                                notes = null,
-                                userId = "u1",
-                                userName = "أحمد",
-                                createdBy = "u1"
-                            )
-                        )
-                    ),
-                    session = session,
-                    prefs = AppPreferences(digitStyle = DigitStyle.ENGLISH),
-                    onBack = {},
-                    onSubmitClosing = { usd, syp, _ ->
-                        submittedUsd = usd
-                        submittedSyp = syp
-                    },
-                    onVerifyAdminPin = { pin, _ -> pin == "1234" }
-                )
-            }
-        }
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("cash_closing_lazy_list").performScrollToNode(hasTestTag("cash_closing_usd_input"))
-        composeRule.onNodeWithTag("cash_closing_usd_input").performTextReplacement("90")
-        composeRule.onNodeWithTag("cash_closing_lazy_list").performScrollToNode(hasTestTag("cash_closing_syp_input"))
-        composeRule.onNodeWithTag("cash_closing_syp_input").performTextReplacement("100000")
-        composeRule.waitForIdle()
-        // $90 + 100,000 SYP ($10 @ 10,000) = $100 -> matches expected $100 exactly
-        composeRule.onNodeWithTag("cash_closing_lazy_list").performScrollToNode(hasTestTag("cash_closing_variance_card"))
-        composeRule.onNodeWithText("مطابق تماماً", substring = true).assertIsDisplayed()
-
-        composeRule.onNodeWithTag("cash_closing_lazy_list").performScrollToNode(hasTestTag("cash_closing_submit_btn"))
-        composeRule.onNodeWithTag("cash_closing_submit_btn").performClick()
-        composeRule.waitForIdle()
-        // Admin PIN verification dialog pops up
-        composeRule.onNodeWithTag("admin_pin_gate_input").performTextReplacement("1234")
-        composeRule.onNodeWithTag("admin_pin_gate_confirm_btn").performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(90.0, submittedUsd!!, 0.001)
-        assertEquals(100000.0, submittedSyp!!, 0.001)
     }
 
     @Test

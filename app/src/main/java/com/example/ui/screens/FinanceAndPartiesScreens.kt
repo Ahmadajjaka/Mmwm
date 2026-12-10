@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Share
@@ -513,16 +512,13 @@ fun CashLedgerAndExpensesScreen(
     onBack: () -> Unit,
     onAddExpense: (String, Double, CurrencyCode, Boolean, String?, String?, String, String?) -> Unit,
     onAddWithdrawal: (Double, CurrencyCode, String?) -> Unit,
-    onAddCapital: (String, Double, CurrencyCode, String?) -> Unit,
-    onCloseCash: (Double, Double, String?) -> Unit,
-    onOpenCashClosingScreen: (() -> Unit)? = null
+    onAddCapital: (String, Double, CurrencyCode, String?) -> Unit
 ) {
     BackHandler(onBack = onBack)
     val ext = LocalMamoColors.current
     var tab by remember { mutableIntStateOf(0) }
     var showExpenseDialog by remember { mutableStateOf(false) }
     var showWithdrawalDialog by remember { mutableStateOf(false) }
-    var showCashClosingDialog by remember { mutableStateOf(false) }
     var showCapitalDialog by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -578,38 +574,6 @@ fun CashLedgerAndExpensesScreen(
                                         "الصافي التقديري: ${NumberFormatter.formatCurrency(inventoryValueUsd + receivables - payables, CurrencyCode.USD, prefs.digitStyle)}",
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-                        item {
-                            Button(
-                                onClick = {
-                                    if (onOpenCashClosingScreen != null) {
-                                        onOpenCashClosingScreen()
-                                    } else {
-                                        showCashClosingDialog = true
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                                modifier = Modifier.fillMaxWidth().height(50.dp)
-                            ) {
-                                Icon(Icons.Filled.Lock, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("إغلاق الصندوق اليومي ومطابقة النقد")
-                            }
-                        }
-                        item {
-                            Text("سجل إغلاقات الصندوق", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        }
-                        items(uiState.cashClosings, key = { it.id }) { closing ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Text("${closing.dateKey} • ${closing.closedByUserName}", fontWeight = FontWeight.Bold)
-                                    Text("المتوقع: ${NumberFormatter.formatCurrency(closing.expectedCashUsd, CurrencyCode.USD, prefs.digitStyle)} | الفعلي: ${NumberFormatter.formatCurrency(closing.actualCountedUsd, CurrencyCode.USD, prefs.digitStyle)}")
-                                    Text(
-                                        "الفرق: ${NumberFormatter.formatCurrency(closing.varianceUsd, CurrencyCode.USD, prefs.digitStyle)}",
-                                        color = if (closing.varianceUsd >= 0) ext.profit else ext.loss
                                     )
                                 }
                             }
@@ -869,40 +833,6 @@ fun CashLedgerAndExpensesScreen(
                 }) { Text("حفظ") }
             },
             dismissButton = { TextButton(onClick = { showCapitalDialog = false }) { Text("إلغاء") } }
-        )
-    }
-
-    if (showCashClosingDialog) {
-        var usdCounted by remember { mutableStateOf("0") }
-        var sypCounted by remember { mutableStateOf("0") }
-        var note by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showCashClosingDialog = false },
-            title = { Text("إغلاق الصندوق اليومي") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = usdCounted,
-                        onValueChange = { usdCounted = it },
-                        label = { Text("النقد المعدود بالدولار ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-                    )
-                    OutlinedTextField(
-                        value = sypCounted,
-                        onValueChange = { sypCounted = it },
-                        label = { Text("النقد المعدود بالليرة السورية (ل.س)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-                    )
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("ملاحظات الإغلاق") })
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onCloseCash(usdCounted.toDoubleOrNull() ?: 0.0, sypCounted.toDoubleOrNull() ?: 0.0, note)
-                    showCashClosingDialog = false
-                }) { Text("اعتماد الإغلاق") }
-            },
-            dismissButton = { TextButton(onClick = { showCashClosingDialog = false }) { Text("إلغاء") } }
         )
     }
 }

@@ -108,6 +108,32 @@ class CsvExcelHandler @Inject constructor(
         }
     }
 
+    suspend fun exportStockMovementsCsv(
+        uri: Uri,
+        movements: List<com.example.data.local.entity.StockMovementEntity>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val sb = StringBuilder("\uFEFF") // UTF-8 BOM for Arabic Excel compatibility
+            sb.append("التاريخ والوقت,الصنف,نوع الحركة,التغيير,الرصيد قبل,الرصيد بعد,الموظف,رقم المرجع,ملاحظة\n")
+            movements.forEach { m ->
+                val dateText = com.example.domain.engine.NumberFormatter.formatDateTime(
+                    m.createdAt,
+                    com.example.domain.model.DigitStyle.ENGLISH
+                )
+                val safeName = m.productName.replace("\"", "\"\"")
+                val safeType = m.movementType.replace("\"", "\"\"")
+                val safeUser = m.userName.replace("\"", "\"\"")
+                val safeRef = (m.referenceInvoiceId ?: "").replace("\"", "\"\"")
+                val safeNote = (m.note ?: "").replace("\"", "\"\"")
+                sb.append("\"$dateText\",\"$safeName\",\"$safeType\",${m.quantityDelta},${m.quantityBefore},${m.quantityAfter},\"$safeUser\",\"$safeRef\",\"$safeNote\"\n")
+            }
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(sb.toString().toByteArray(Charsets.UTF_8))
+            } ?: error("تعذر الكتابة إلى ملف التصدير")
+            Unit
+        }
+    }
+
     private fun normalizeCurrency(raw: String?, fallback: String = "USD"): String {
         val v = raw?.trim()?.uppercase().orEmpty()
         return when {
