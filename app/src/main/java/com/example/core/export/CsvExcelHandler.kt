@@ -54,15 +54,15 @@ class CsvExcelHandler @Inject constructor(
                     val catId = categories.firstOrNull { it.name.equals(catName, ignoreCase = true) }?.id ?: defaultCatId
                     val retailUnit = cols.getOrNull(4)?.trim().orEmpty().ifBlank { "قطعة" }
                     val wholesaleUnit = cols.getOrNull(5)?.trim().orEmpty().ifBlank { "كرتونة" }
-                    val unitsPerWholesale = cols.getOrNull(6)?.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0
-                    val purchasePrice = cols.getOrNull(7)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val unitsPerWholesale = cols.getOrNull(6)?.parseFiniteDouble(min = 1.0) ?: 1.0
+                    val purchasePrice = cols.getOrNull(7)?.parseFiniteDouble(min = 0.0) ?: 0.0
                     val purchaseCurr = normalizeCurrency(cols.getOrNull(8))
-                    val wholesalePrice = cols.getOrNull(9)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: purchasePrice
+                    val wholesalePrice = cols.getOrNull(9)?.parseFiniteDouble(min = 0.0) ?: purchasePrice
                     val wholesaleCurr = normalizeCurrency(cols.getOrNull(10), purchaseCurr)
-                    val retailPrice = cols.getOrNull(11)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: wholesalePrice
+                    val retailPrice = cols.getOrNull(11)?.parseFiniteDouble(min = 0.0) ?: wholesalePrice
                     val retailCurr = normalizeCurrency(cols.getOrNull(12), purchaseCurr)
-                    val qty = cols.getOrNull(13)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                    val minAlert = cols.getOrNull(14)?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 5.0
+                    val qty = cols.getOrNull(13)?.parseFiniteDouble(min = 0.0) ?: 0.0
+                    val minAlert = cols.getOrNull(14)?.parseFiniteDouble(min = 0.0) ?: 5.0
 
                     result += ProductEntity(
                         name = name,
@@ -97,8 +97,8 @@ class CsvExcelHandler @Inject constructor(
             val sb = StringBuilder("\uFEFF") // UTF-8 BOM for Arabic Excel compatibility
             sb.append("الصنف/التصنيف,التصنيف الفرعي,الكمية المباعة,المبيعات USD,التكلفة USD,الربح USD,نسبة الربح %\n")
             rows.forEach { r ->
-                sb.append("\"${r.title.replace("\"", "\"\"")}\",")
-                sb.append("\"${r.subtitle.replace("\"", "\"\"")}\",")
+                sb.append("\"${sanitizeCsvCell(r.title).replace("\"", "\"\"")}\",")
+                sb.append("\"${sanitizeCsvCell(r.subtitle).replace("\"", "\"\"")}\",")
                 sb.append("${r.soldQty},${r.revenueUsd},${r.costUsd},${r.profitUsd},${r.marginPercent}\n")
             }
             context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -120,11 +120,11 @@ class CsvExcelHandler @Inject constructor(
                     m.createdAt,
                     com.example.domain.model.DigitStyle.ENGLISH
                 )
-                val safeName = m.productName.replace("\"", "\"\"")
-                val safeType = m.movementType.replace("\"", "\"\"")
-                val safeUser = m.userName.replace("\"", "\"\"")
-                val safeRef = (m.referenceInvoiceId ?: "").replace("\"", "\"\"")
-                val safeNote = (m.note ?: "").replace("\"", "\"\"")
+                val safeName = sanitizeCsvCell(m.productName).replace("\"", "\"\"")
+                val safeType = sanitizeCsvCell(m.movementType).replace("\"", "\"\"")
+                val safeUser = sanitizeCsvCell(m.userName).replace("\"", "\"\"")
+                val safeRef = sanitizeCsvCell(m.referenceInvoiceId ?: "").replace("\"", "\"\"")
+                val safeNote = sanitizeCsvCell(m.note ?: "").replace("\"", "\"\"")
                 sb.append("\"$dateText\",\"$safeName\",\"$safeType\",${m.quantityDelta},${m.quantityBefore},${m.quantityAfter},\"$safeUser\",\"$safeRef\",\"$safeNote\"\n")
             }
             context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -132,6 +132,18 @@ class CsvExcelHandler @Inject constructor(
             } ?: error("تعذر الكتابة إلى ملف التصدير")
             Unit
         }
+    }
+
+    private fun String.parseFiniteDouble(min: Double): Double? =
+        trim().toDoubleOrNull()?.takeIf { it.isFinite() && it >= min }
+
+    private fun sanitizeCsvCell(value: String): String {
+        val trimmed = value.trimStart()
+        val first = trimmed.firstOrNull() ?: return value
+        val isDangerous = first == '=' || first == '+' || first == '@' ||
+            value.firstOrNull() == '\t' || value.firstOrNull() == '\r' ||
+            (first == '-' && trimmed.toDoubleOrNull()?.isFinite() != true)
+        return if (isDangerous) "'$value" else value
     }
 
     private fun normalizeCurrency(raw: String?, fallback: String = "USD"): String {

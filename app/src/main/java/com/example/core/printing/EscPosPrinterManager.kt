@@ -443,14 +443,36 @@ class EscPosPrinterManager @Inject constructor(
         sendRawEscPos(buildEscPosRasterBytes(bmp), prefs)
     }
 
+    internal fun parseWifiHostAndPort(address: String): Pair<String, Int> {
+        val trimmed = address.trim()
+        require(trimmed.isNotBlank()) { "يرجى إدخال عنوان IP للطابعة في الإعدادات" }
+        val colonCount = trimmed.count { it == ':' }
+        val host: String
+        val port: Int
+        if (colonCount == 1 && !trimmed.contains("[")) {
+            val idx = trimmed.indexOf(':')
+            host = trimmed.substring(0, idx).trim()
+            val rawPort = trimmed.substring(idx + 1).trim()
+            val parsedPort = rawPort.toIntOrNull()
+            require(parsedPort != null && parsedPort in 1..65535) {
+                "رقم منفذ الطابعة غير صالح (يجب أن يكون بين 1 و 65535)"
+            }
+            port = parsedPort
+        } else {
+            host = trimmed
+            port = 9100
+        }
+        require(host.isNotBlank() && !host.any { it.isWhitespace() }) {
+            "يرجى إدخال عنوان IP صالح للطابعة في الإعدادات"
+        }
+        return host to port
+    }
+
     @SuppressLint("MissingPermission")
     private fun sendRawEscPos(payload: ByteArray, prefs: AppPreferences): Result<Unit> = runCatching {
         when (prefs.printerType) {
             PrinterConnectionType.WIFI -> {
-                val parts = prefs.printerAddress.split(":")
-                val host = parts.getOrNull(0)?.trim().orEmpty()
-                val port = parts.getOrNull(1)?.toIntOrNull() ?: 9100
-                require(host.isNotBlank()) { "يرجى إدخال عنوان IP للطابعة في الإعدادات" }
+                val (host, port) = parseWifiHostAndPort(prefs.printerAddress)
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(host, port), 4000)
                     socket.getOutputStream().use { it.write(payload); it.flush() }

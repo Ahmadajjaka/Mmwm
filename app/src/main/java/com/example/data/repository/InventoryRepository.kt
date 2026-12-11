@@ -355,7 +355,7 @@ class InventoryRepository @Inject constructor(
         dateKey: String = NumberFormatter.todayDateKey()
     ): Result<ExchangeRateEntity> = withContext(Dispatchers.IO) {
         runCatching {
-            require(usdToSypRate > 0.0) { "سعر الصرف يجب أن يكون أكبر من صفر" }
+            require(usdToSypRate.isFinite() && usdToSypRate > 0.0) { "سعر الصرف يجب أن يكون أكبر من صفر" }
             val now = System.currentTimeMillis()
             val todayKey = NumberFormatter.todayDateKey(now)
             val cleanNote = note?.trim()?.takeIf { it.isNotBlank() }
@@ -472,6 +472,14 @@ class InventoryRepository @Inject constructor(
         isNew: Boolean
     ): Result<ProductEntity> = runCatching {
         require(product.name.isNotBlank()) { "يرجى إدخال اسم الصنف" }
+        require(
+            product.purchasePrice.isFinite() && product.purchasePrice >= 0.0 &&
+                product.wholesalePrice.isFinite() && product.wholesalePrice >= 0.0 &&
+                product.retailPrice.isFinite() && product.retailPrice >= 0.0 &&
+                product.quantity.isFinite() && product.quantity >= 0.0 &&
+                product.minAlertQuantity.isFinite() && product.minAlertQuantity >= 0.0 &&
+                product.unitsPerWholesale.isFinite() && product.unitsPerWholesale >= 1.0
+        ) { "قيم الأسعار أو الكميات المدخلة غير صالحة" }
         val rate = getCurrentRateOrDefault()
         val now = System.currentTimeMillis()
         val cleanSku = product.sku.ifBlank { "MAMO-${now.toString().takeLast(6)}" }
@@ -613,6 +621,16 @@ class InventoryRepository @Inject constructor(
         userName: String
     ): Result<Int> = runCatching {
         require(products.isNotEmpty()) { "لا توجد أصناف صالحة للإضافة" }
+        require(
+            products.all { p ->
+                p.purchasePrice.isFinite() && p.purchasePrice >= 0.0 &&
+                    p.wholesalePrice.isFinite() && p.wholesalePrice >= 0.0 &&
+                    p.retailPrice.isFinite() && p.retailPrice >= 0.0 &&
+                    p.quantity.isFinite() && p.quantity >= 0.0 &&
+                    p.minAlertQuantity.isFinite() && p.minAlertQuantity >= 0.0 &&
+                    p.unitsPerWholesale.isFinite() && p.unitsPerWholesale >= 1.0
+            }
+        ) { "تحتوي قائمة الأصناف على قيم رقمية غير صالحة" }
         val rate = getCurrentRateOrDefault()
         db.withTransaction {
             val usedCodes = inventoryDao.getAllInternalCodesOnce().toMutableSet()
@@ -1377,6 +1395,9 @@ class InventoryRepository @Inject constructor(
         userName: String
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
+            require(percentageDelta.isFinite() && percentageDelta > -100.0 && percentageDelta <= 10000.0) {
+                "نسبة تعديل الأسعار غير صالحة"
+            }
             val items = if (categoryId == null) inventoryDao.getProductsOnce()
             else inventoryDao.getProductsByCategoryOnce(categoryId)
             require(items.isNotEmpty()) { "لا توجد أصناف لإعادة تسعيرها" }
@@ -1451,7 +1472,7 @@ class InventoryRepository @Inject constructor(
         userId: String,
         userName: String
     ): Result<Double> = runCatching {
-        require(actualQty >= 0.0) { "الكمية الفعلية لا يمكن أن تكون سالبة" }
+        require(actualQty.isFinite() && actualQty >= 0.0) { "الكمية الفعلية غير صالحة أو سالبة" }
         val p = inventoryDao.getProductById(productId) ?: error("الصنف غير موجود")
         val rate = getCurrentRateOrDefault()
         val delta = actualQty - p.quantity
@@ -1574,6 +1595,10 @@ class InventoryRepository @Inject constructor(
             require(primaryProductId != secondaryProductId) {
                 "يرجى اختيار صنفين مختلفين للدمج"
             }
+            require(
+                (updatedRetailPrice == null || (updatedRetailPrice.isFinite() && updatedRetailPrice >= 0.0)) &&
+                    (updatedWholesalePrice == null || (updatedWholesalePrice.isFinite() && updatedWholesalePrice >= 0.0))
+            ) { "قيم الأسعار المحدثة غير صالحة" }
             val rate = getCurrentRateOrDefault()
             val now = System.currentTimeMillis()
 

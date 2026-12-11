@@ -21,8 +21,12 @@ object PinSecurity {
     fun hashPin(pin: String, saltBase64: String): String {
         val salt = Base64.decode(saltBase64, Base64.NO_WRAP)
         val spec = PBEKeySpec(pin.toCharArray(), salt, 12_000, 256)
-        val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        return Base64.encodeToString(key, Base64.NO_WRAP)
+        return try {
+            val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            Base64.encodeToString(key, Base64.NO_WRAP)
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     fun verifyPin(pin: String, saltBase64: String, expectedHashBase64: String): Boolean {
@@ -42,8 +46,12 @@ object AesCrypto {
 
     fun deriveKey(passphrase: String, salt: ByteArray): SecretKeySpec {
         val spec = PBEKeySpec(passphrase.toCharArray(), salt, 32_000, 256)
-        val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
-        return SecretKeySpec(bytes, "AES")
+        return try {
+            val bytes = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            SecretKeySpec(bytes, "AES")
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     fun encrypt(plainBytes: ByteArray, passphrase: String): ByteArray {

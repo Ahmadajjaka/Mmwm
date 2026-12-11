@@ -156,7 +156,7 @@ object WhatsAppShareHelper {
     fun shareToWhatsApp(
         context: Context,
         request: WhatsAppShareRequest
-    ) {
+    ): Boolean {
         val pkg = resolveWhatsAppPackage(context.packageManager)
         if (pkg != null) {
             val directIntent = buildWhatsAppShareIntent(
@@ -174,7 +174,7 @@ object WhatsAppShareHelper {
             } catch (_: Exception) {
                 false
             }
-            if (launched) return
+            if (launched) return true
         }
         val fallbackIntent = buildWhatsAppShareIntent(
             context = context,
@@ -183,6 +183,13 @@ object WhatsAppShareHelper {
             phoneNumber = request.phoneNumber,
             targetPackage = null
         )
-        context.startActivity(Intent.createChooser(fallbackIntent, request.chooserTitle))
+        return try {
+            context.startActivity(Intent.createChooser(fallbackIntent, request.chooserTitle))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
     }
 }

@@ -143,6 +143,8 @@ fun BackupAndRestoreScreen(
     onUnlinkDriveAccount: () -> Unit = {},
     onSaveCloudPassphrase: (String) -> Unit = {},
     onDeleteLocalStorePreservingAuth: () -> Unit = {},
+    onPruneOldBackups: () -> Unit = {},
+    onWipeAllDeviceFiles: () -> Unit = {},
     onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null
 ) {
     BackHandler(onBack = onBack)
@@ -162,9 +164,10 @@ fun BackupAndRestoreScreen(
     var pendingDriveDeleteItem by remember { mutableStateOf<CloudBackupItem?>(null) }
     var pendingAdminPinAction by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
 
-    // Double Confirmation State for Store-Only Wipe (Keep Auth), Full Local DB Wipe & Firebase Wipe
+    // Double Confirmation State for Store-Only Wipe (Keep Auth), Full Local DB Wipe, Full Device Files Wipe & Firebase Wipe
     var storeKeepAuthWipeStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
     var localWipeStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
+    var wipeAllFilesStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
     var firebaseWipeStep by remember { mutableIntStateOf(0) } // 0 = closed, 1 = warn, 2 = final confirm
 
     var passphraseInput by remember(prefs.cloudBackupPassphrase) {
@@ -432,6 +435,27 @@ fun BackupAndRestoreScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("حذف قواعد البيانات المحلية بالكامل (شامل الحسابات)")
                         }
+
+                        HorizontalDivider()
+
+                        Button(
+                            onClick = { wipeAllFilesStep = 1 },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ext.loss,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("wipe_all_device_files_btn")
+                        ) {
+                            Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("حذف جميع البيانات والملفات كاملة من الجهاز")
+                        }
+                        Text(
+                            "إجراء نهائي: يمسح كل البيانات، النسخ الاحتياطية المحلية ومجلد SAF والملفات المصدرة والمؤقتة من الجهاز دون حفظ أي نسخة أمان.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.loss
+                        )
                     }
                 }
             }
@@ -581,13 +605,29 @@ fun BackupAndRestoreScreen(
                 }
             }
 
-            // 3. Saved Local Backups (SAF + Internal) with Inspect/Restore, Share, Delete
+            // 3. Saved Local Backups (SAF + Internal) with Inspect/Restore, Share, Delete & Age Pruning
             item {
-                Text(
-                    "النسخ المحلية المحفوظة (${dashboardState.localBackupEntries.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "النسخ المحلية المحفوظة (${dashboardState.localBackupEntries.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "ملاحظة: يُمنع تكرار النسخ عند عدم تغير البيانات، وتُحذف النسخ الأقدم من شهر (30 يوماً) والقديمة جداً تلقائياً.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onPruneOldBackups,
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("prune_old_backups_btn")
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("حذف النسخ القديمة والأقدم من شهر الآن")
+                    }
+                }
             }
             if (dashboardState.localBackupEntries.isEmpty()) {
                 item {
@@ -618,9 +658,11 @@ fun BackupAndRestoreScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
-                                        context.startActivity(
-                                            Intent.createChooser(backupManager.buildShareBackupEntryIntent(entry), "مشاركة النسخة")
-                                        )
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent.createChooser(backupManager.buildShareBackupEntryIntent(entry), "مشاركة النسخة")
+                                            )
+                                        }
                                     }
                                 ) {
                                     Icon(Icons.Filled.Share, contentDescription = "مشاركة")
@@ -1258,6 +1300,61 @@ fun BackupAndRestoreScreen(
             },
             dismissButton = {
                 TextButton(onClick = { localWipeStep = 0 }) { Text("تراجع") }
+            }
+        )
+    }
+
+    // Double Confirmation 1/2: Complete Wipe of ALL App Data & Device Files (NO safety copy)
+    if (wipeAllFilesStep == 1) {
+        AlertDialog(
+            onDismissRequest = { wipeAllFilesStep = 0 },
+            modifier = Modifier.testTag("wipe_all_files_step1_dialog"),
+            icon = { Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = ext.loss) },
+            title = { Text("تحذير شديد: حذف كامل من ملفات الجهاز (1 من 2)") },
+            text = {
+                Text("سيتم حذف جميع بيانات المتجر والحسابات وكل النسخ الاحتياطية (الداخلية ومجلد SAF) والملفات المصدرة وملفات التطبيق من الجهاز نهائياً دون الاحتفاظ بأي نسخة أمان.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = { wipeAllFilesStep = 2 },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.loss),
+                    modifier = Modifier.testTag("wipe_all_files_step1_next")
+                ) { Text("متابعة للتأكيد النهائي") }
+            },
+            dismissButton = {
+                TextButton(onClick = { wipeAllFilesStep = 0 }) { Text("إلغاء") }
+            }
+        )
+    } else if (wipeAllFilesStep == 2) {
+        AlertDialog(
+            onDismissRequest = { wipeAllFilesStep = 0 },
+            modifier = Modifier.testTag("wipe_all_files_step2_dialog"),
+            icon = { Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = ext.loss) },
+            title = { Text("التأكيد النهائي للحذف الكامل (2 من 2)") },
+            text = {
+                Text("لا يمكن التراجع بعد هذه الخطوة أو استعادة أي نسخة محلية من الجهاز. هل تريد مسح جميع البيانات والملفات نهائياً الآن؟")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        wipeAllFilesStep = 0
+                        if (onVerifyAdminPin != null) {
+                            pendingAdminPinAction = Triple(
+                                "حذف جميع البيانات والملفات من الجهاز",
+                                "المسح الكامل لقاعدة البيانات وكل النسخ والملفات من الجهاز يتطلب رمز PIN المدير."
+                            ) {
+                                onWipeAllDeviceFiles()
+                            }
+                        } else {
+                            onWipeAllDeviceFiles()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.loss),
+                    modifier = Modifier.testTag("wipe_all_files_step2_confirm")
+                ) { Text("مسح كل شيء نهائياً") }
+            },
+            dismissButton = {
+                TextButton(onClick = { wipeAllFilesStep = 0 }) { Text("تراجع") }
             }
         )
     }

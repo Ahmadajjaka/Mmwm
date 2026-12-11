@@ -18,6 +18,7 @@ import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DuplicateHandlingAction
 import com.example.domain.model.ImportRowStatus
 import com.example.domain.model.RawSpreadsheetTable
+import com.example.domain.model.UserRole
 import com.example.workers.WorkScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -81,7 +82,19 @@ class BulkImportViewModel @Inject constructor(
         _uiState.value = BulkImportUiState()
     }
 
+    private fun requireBulkImportSession(): com.example.data.repository.ActiveSession? {
+        val session = authRepository.activeSession.value
+        if (session == null || (session.role != UserRole.ADMIN && !session.permissions.canEditPrices)) {
+            _uiState.update {
+                it.copy(statusMessage = "استيراد وتعديل الأصناف محصور بالمدير أو المخوّلين فقط")
+            }
+            return null
+        }
+        return session
+    }
+
     fun loadSpreadsheetUri(uri: Uri) {
+        if (requireBulkImportSession() == null) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -124,6 +137,7 @@ class BulkImportViewModel @Inject constructor(
     }
 
     fun loadSpreadsheetTableForPreview(table: RawSpreadsheetTable) {
+        if (requireBulkImportSession() == null) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingFile = true, report = null) }
             val autoMapping = SpreadsheetEngine.autoDetectColumnMapping(table.headers)
@@ -144,6 +158,7 @@ class BulkImportViewModel @Inject constructor(
     }
 
     fun updateColumnMapping(field: BulkImportField, columnIndex: Int?) {
+        if (requireBulkImportSession() == null) return
         val current = _uiState.value
         val table = current.rawTable ?: return
         val updatedMapping = current.columnMapping.toMutableMap().apply {
@@ -223,13 +238,14 @@ class BulkImportViewModel @Inject constructor(
     }
 
     fun executeImport() {
+        val session = requireBulkImportSession() ?: return
         val state = _uiState.value
         if (state.isImporting || state.analyzedRows.isEmpty()) return
 
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user
-            val userId = user?.id ?: "ADMIN"
-            val userName = user?.name ?: "المدير"
+            val user = session.user
+            val userId = user.id
+            val userName = user.name
 
             _uiState.update {
                 it.copy(
@@ -240,6 +256,8 @@ class BulkImportViewModel @Inject constructor(
                 )
             }
 
+            val prefsSnapshot = preferencesRepository.preferences.first()
+            val shouldSyncCloud = prefsSnapshot.firebaseCloudEnabled && backupManager.isCloudEnabledAndLinked()
             var cloudQueued = false
             val result = inventoryRepository.executeBulkImport(
                 analyzedRows = state.analyzedRows,
@@ -261,25 +279,20 @@ class BulkImportViewModel @Inject constructor(
                     }
                 },
                 onAfterCommitCloudSync = {
-                    viewModelScope.launch {
-                        val prefs = preferencesRepository.preferences.first()
-                        if (prefs.firebaseCloudEnabled && backupManager.isCloudEnabledAndLinked()) {
-                            WorkScheduler.triggerImmediateCloudBackup(context)
-                            cloudQueued = true
-                        }
+                    if (shouldSyncCloud) {
+                        WorkScheduler.triggerImmediateCloudBackup(context)
+                        cloudQueued = true
                     }
                 }
             )
 
             result.onSuccess { report ->
-                val prefs = preferencesRepository.preferences.first()
-                val willSyncCloud = prefs.firebaseCloudEnabled && backupManager.isCloudEnabledAndLinked()
                 _uiState.update {
                     it.copy(
                         isImporting = false,
                         progressProcessed = report.totalProcessed,
                         progressTotal = report.totalProcessed,
-                        report = report.copy(cloudSyncQueued = cloudQueued || willSyncCloud),
+                        report = report.copy(cloudSyncQueued = cloudQueued),
                         statusMessage = "اكتمل الاستيراد بنجاح: أضيف ${report.addedCount}، حُدث ${report.updatedCount}، تُجاوز ${report.skippedCount}"
                     )
                 }

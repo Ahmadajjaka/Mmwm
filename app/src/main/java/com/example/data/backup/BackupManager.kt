@@ -2,6 +2,7 @@ package com.example.data.backup
 
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -19,9 +20,12 @@ import com.example.data.local.MamoDatabase
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BackupLogEntity
+import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.PreferencesRepository
+import com.example.domain.model.BackupCleanupSummary
 import com.example.domain.model.BackupFileInspection
 import com.example.domain.model.CompactionResultSummary
+import com.example.domain.model.CompleteWipeSummary
 import com.example.domain.model.LocalBackupEntry
 import com.example.domain.model.SafFolderTestResult
 import com.example.domain.model.StorageUsageSnapshot
@@ -42,6 +46,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -382,11 +389,41 @@ class BackupManager @Inject constructor(
         }.getOrDefault(false)
     }
 
-    private fun decompressGzipToFile(gzFile: File, destDbFile: File) {
-        GZIPInputStream(gzFile.inputStream().buffered()).use { gzIn ->
-            destDbFile.outputStream().buffered().use { out ->
-                gzIn.copyTo(out)
+    private fun copyBounded(input: InputStream, output: OutputStream, maxBytes: Long): Long {
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException(
+                    "حجم ملف النسخة الاحتياطية يتجاوز الحد الأقصى المسموح (${maxBytes / (1024L * 1024L)} MB)"
+                )
             }
+            output.write(buffer, 0, read)
+        }
+        return total
+    }
+
+    private fun decompressGzipBytesBounded(compressed: ByteArray, maxBytes: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPInputStream(ByteArrayInputStream(compressed)).use { gzIn ->
+            copyBounded(gzIn, out, maxBytes)
+        }
+        return out.toByteArray()
+    }
+
+    private fun decompressGzipToFile(gzFile: File, destDbFile: File) {
+        try {
+            GZIPInputStream(gzFile.inputStream().buffered()).use { gzIn ->
+                destDbFile.outputStream().buffered().use { out ->
+                    copyBounded(gzIn, out, MAX_BACKUP_DECOMPRESSED_BYTES)
+                }
+            }
+        } catch (t: Throwable) {
+            destDbFile.delete()
+            throw t
         }
     }
 
@@ -424,7 +461,9 @@ class BackupManager @Inject constructor(
             val stagedDb = File(context.cacheDir, "inspect_saf_${System.currentTimeMillis()}.db")
             try {
                 context.contentResolver.openInputStream(uri)?.use { inp ->
-                    stagedRaw.outputStream().buffered().use { out -> inp.copyTo(out) }
+                    stagedRaw.outputStream().buffered().use { out ->
+                        copyBounded(inp, out, MAX_BACKUP_STREAM_BYTES)
+                    }
                 } ?: error("تعذر قراءة الملف المختار")
                 val report = if (isGzipStream(stagedRaw) || displayName.endsWith(".gz", ignoreCase = true)) {
                     decompressGzipToFile(stagedRaw, stagedDb)
@@ -535,30 +574,85 @@ class BackupManager @Inject constructor(
 
     suspend fun createLocalBackup(
         backupType: String = "LOCAL",
-        createdBy: String = "ADMIN"
+        createdBy: String = "ADMIN",
+        forceCreate: Boolean = false
     ): Result<BackupLogEntity> = withContext(Dispatchers.IO) {
         backupMutex.withLock {
             runCatching {
+                val nowMs = System.currentTimeMillis()
                 val prefs = preferencesRepository.preferences.first()
-                val stamp = timeFmt.format(Date())
+                val stamp = timeFmt.format(Date(nowMs))
                 val useGzip = prefs.compressLocalBackups
+                val formatTag = if (useGzip) "gz" else "db"
                 val fileName = if (useGzip) "MAMO_BACKUP_$stamp.db.gz" else "MAMO_BACKUP_$stamp.db"
                 val stagingFile = File(context.cacheDir, "stage_$stamp.db")
-
-                val snapshotCount = createConsistentSnapshot(stagingFile)
-                val liveCount = countLiveCoreRecords()
-                require(snapshotCount == liveCount) {
-                    stagingFile.delete()
-                    "عدم تطابق عدد السجلات ($snapshotCount مقابل $liveCount)"
-                }
-
                 val outFile = File(backupDirectory(), fileName)
-                if (useGzip) {
-                    compressFileToGzip(stagingFile, outFile)
-                } else {
-                    stagingFile.copyTo(outFile, overwrite = true)
+                val snapshotCount: Long
+                val contentSha256: String
+                val signature = try {
+                    snapshotCount = createConsistentSnapshot(stagingFile)
+                    val liveCount = countLiveCoreRecords()
+                    require(snapshotCount == liveCount) {
+                        "عدم تطابق عدد السجلات ($snapshotCount مقابل $liveCount)"
+                    }
+
+                    contentSha256 = computeDatabaseContentSha256(stagingFile)
+                    val sig = "$contentSha256:$formatTag"
+
+                    // Always prune expired (> 1 month) and excess old backups first/safely
+                    val existingSafTree = prefs.safBackupTreeUri
+                        .takeIf { it.isNotBlank() }
+                        ?.let { runCatching { DocumentFile.fromTreeUri(context, it.toUri()) }.getOrNull() }
+
+                    val matchingExistingFile = findLatestValidMatchingLocalBackup(
+                        useGzip = useGzip,
+                        nowMs = nowMs,
+                        maxAgeMs = MAX_BACKUP_AGE_MS
+                    )
+                    val matchingSafExists = if (existingSafTree != null && existingSafTree.exists()) {
+                        hasValidMatchingSafBackup(
+                            treeDoc = existingSafTree,
+                            useGzip = useGzip,
+                            nowMs = nowMs,
+                            maxAgeMs = MAX_BACKUP_AGE_MS
+                        )
+                    } else {
+                        true
+                    }
+
+                    if (!forceCreate &&
+                        prefs.lastLocalBackupSignature == sig &&
+                        matchingExistingFile != null &&
+                        matchingSafExists
+                    ) {
+                        pruneLocalAndSafInternal(
+                            prefs = prefs,
+                            nowMs = nowMs,
+                            maxAgeMs = MAX_BACKUP_AGE_MS,
+                            keepCount = prefs.backupRetentionCount
+                        )
+                        preferencesRepository.recordLocalBackupError("")
+                        return@runCatching BackupLogEntity(
+                            backupType = backupType,
+                            fileName = matchingExistingFile.name,
+                            filePathOrUri = matchingExistingFile.absolutePath,
+                            sizeBytes = matchingExistingFile.length(),
+                            recordCount = snapshotCount,
+                            integrityPassed = true,
+                            status = STATUS_SKIPPED_UNCHANGED,
+                            createdBy = createdBy
+                        )
+                    }
+
+                    if (useGzip) {
+                        compressFileToGzip(stagingFile, outFile)
+                    } else {
+                        stagingFile.copyTo(outFile, overwrite = true)
+                    }
+                    sig
+                } finally {
+                    stagingFile.delete()
                 }
-                stagingFile.delete()
 
                 var savedLocation = outFile.absolutePath
 
@@ -573,11 +667,16 @@ class BackupManager @Inject constructor(
                         outFile.inputStream().buffered().use { inp -> inp.copyTo(out) }
                     } ?: error("تعذر الكتابة في مجلد SAF المحدد.")
                     savedLocation = docFile.uri.toString()
-                    pruneSafBackups(treeDoc, prefs.backupRetentionCount)
                 }
 
-                // Prune only AFTER successful backup & verification
-                pruneLocalBackups(prefs.backupRetentionCount)
+                // Prune expired (> 1 month) and excess old backups AFTER successful backup
+                pruneLocalAndSafInternal(
+                    prefs = prefs,
+                    nowMs = nowMs,
+                    maxAgeMs = MAX_BACKUP_AGE_MS,
+                    keepCount = prefs.backupRetentionCount
+                )
+                preferencesRepository.recordLocalBackupSignature(signature)
                 preferencesRepository.recordLocalBackupError("")
 
                 val log = BackupLogEntity(
@@ -620,27 +719,273 @@ class BackupManager @Inject constructor(
     }
 
     private fun isBackupFileName(name: String): Boolean {
-        val isAutoOrManualName = name.startsWith("MAMO_BACKUP_") || name.startsWith("mamo_backup_")
-        return isAutoOrManualName && isSqliteOrCompressedBackupExt(name)
+        val lower = name.lowercase(Locale.US)
+        val isAutoOrManualName = lower.startsWith("mamo_backup_")
+        return isAutoOrManualName && (isSqliteOrCompressedBackupExt(lower) || lower.endsWith(".mamo.enc"))
     }
 
-    private fun pruneLocalBackups(keepCount: Int) {
-        val files = backupDirectory()
-            .listFiles { f -> f.isFile && isBackupFileName(f.name) }
-            ?.sortedByDescending { it.lastModified() }
-            ?: return
-        if (files.size > keepCount) {
-            files.drop(keepCount).forEach { it.delete() }
+    private fun isSafetyBackupFileName(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower.startsWith("mamo_safety_pre_") && isSqliteOrCompressedBackupExt(lower)
+    }
+
+    private fun isMamoManagedFileName(name: String): Boolean =
+        isBackupFileName(name) || isSafetyBackupFileName(name)
+
+    private fun isMatchingFormatFileName(name: String, useGzip: Boolean): Boolean {
+        if (!isBackupFileName(name)) return false
+        val lower = name.lowercase(Locale.US)
+        return if (useGzip) lower.endsWith(".db.gz") else lower.endsWith(".db")
+    }
+
+    private fun findLatestValidMatchingLocalBackup(
+        useGzip: Boolean,
+        nowMs: Long,
+        maxAgeMs: Long
+    ): File? {
+        return backupDirectory()
+            .listFiles { f ->
+                f.isFile &&
+                    isMatchingFormatFileName(f.name, useGzip) &&
+                    f.length() > 0L &&
+                    (f.lastModified() <= 0L || (nowMs - f.lastModified()) <= maxAgeMs)
+            }
+            ?.maxByOrNull { it.lastModified() }
+    }
+
+    private fun hasValidMatchingSafBackup(
+        treeDoc: DocumentFile,
+        useGzip: Boolean,
+        nowMs: Long,
+        maxAgeMs: Long
+    ): Boolean {
+        return runCatching {
+            treeDoc.listFiles().any { doc ->
+                val name = doc.name.orEmpty()
+                doc.isFile &&
+                    isMatchingFormatFileName(name, useGzip) &&
+                    doc.length() > 0L &&
+                    (doc.lastModified() <= 0L || (nowMs - doc.lastModified()) <= maxAgeMs)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun computeDatabaseContentSha256(dbFile: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val checkDb = SQLiteDatabase.openDatabase(
+            dbFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        )
+        checkDb.use { sdb ->
+            val tableNames = mutableListOf<String>()
+            sdb.rawQuery(
+                """
+                SELECT name FROM sqlite_master
+                WHERE type='table'
+                  AND name NOT LIKE 'sqlite_%'
+                  AND name NOT IN ('android_metadata', 'room_master_table', 'backups_log')
+                ORDER BY name ASC
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    tableNames.add(c.getString(0))
+                }
+            }
+
+            val intBuf = ByteBuffer.allocate(8)
+            tableNames.forEach { table ->
+                val escapedTable = table.replace("\"", "\"\"")
+                digest.update("T:$table\n".toByteArray(Charsets.UTF_8))
+
+                sdb.rawQuery("PRAGMA table_info(\"$escapedTable\")", null).use { cols ->
+                    while (cols.moveToNext()) {
+                        val colName = cols.getString(1) ?: ""
+                        val colType = cols.getString(2) ?: ""
+                        digest.update("C:$colName:$colType;".toByteArray(Charsets.UTF_8))
+                    }
+                }
+
+                val queryCursor = try {
+                    sdb.rawQuery("SELECT * FROM \"$escapedTable\" ORDER BY rowid ASC", null)
+                } catch (_: Exception) {
+                    sdb.rawQuery("SELECT * FROM \"$escapedTable\"", null)
+                }
+                queryCursor.use { rowCursor ->
+                    val colCount = rowCursor.columnCount
+                    while (rowCursor.moveToNext()) {
+                        digest.update(0x1E.toByte())
+                        for (col in 0 until colCount) {
+                            when (rowCursor.getType(col)) {
+                                Cursor.FIELD_TYPE_NULL -> digest.update(0x00.toByte())
+                                Cursor.FIELD_TYPE_INTEGER -> {
+                                    digest.update(0x01.toByte())
+                                    intBuf.clear()
+                                    intBuf.putLong(rowCursor.getLong(col))
+                                    digest.update(intBuf.array())
+                                }
+                                Cursor.FIELD_TYPE_FLOAT -> {
+                                    digest.update(0x02.toByte())
+                                    intBuf.clear()
+                                    intBuf.putLong(java.lang.Double.doubleToRawLongBits(rowCursor.getDouble(col)))
+                                    digest.update(intBuf.array())
+                                }
+                                Cursor.FIELD_TYPE_STRING -> {
+                                    digest.update(0x03.toByte())
+                                    val bytes = (rowCursor.getString(col) ?: "").toByteArray(Charsets.UTF_8)
+                                    intBuf.clear()
+                                    intBuf.putInt(bytes.size)
+                                    digest.update(intBuf.array(), 0, 4)
+                                    digest.update(bytes)
+                                }
+                                Cursor.FIELD_TYPE_BLOB -> {
+                                    digest.update(0x04.toByte())
+                                    val bytes = rowCursor.getBlob(col) ?: ByteArray(0)
+                                    intBuf.clear()
+                                    intBuf.putInt(bytes.size)
+                                    digest.update(intBuf.array(), 0, 4)
+                                    digest.update(bytes)
+                                }
+                            }
+                            digest.update(0x1F.toByte())
+                        }
+                    }
+                }
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun pruneOldBackups(
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = MAX_BACKUP_AGE_MS,
+        keepCountOverride: Int? = null
+    ): BackupCleanupSummary = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            val prefs = preferencesRepository.preferences.first()
+            val keepCount = (keepCountOverride ?: prefs.backupRetentionCount).coerceAtLeast(1)
+            pruneLocalAndSafInternal(
+                prefs = prefs,
+                nowMs = nowMs,
+                maxAgeMs = maxAgeMs,
+                keepCount = keepCount
+            )
         }
     }
 
-    private fun pruneSafBackups(treeDoc: DocumentFile, keepCount: Int) {
-        val safFiles = treeDoc.listFiles()
-            .filter { it.isFile && isBackupFileName(it.name.orEmpty()) }
+    suspend fun pruneGoogleDriveOldBackups(
+        accessToken: String,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = MAX_BACKUP_AGE_MS
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val prefs = preferencesRepository.preferences.first()
+            require(prefs.firebaseCloudEnabled) { "النسخ السحابي عبر Google Drive متوقف حالياً." }
+            driveClient.pruneOldBackups(
+                accessToken = accessToken,
+                retentionCount = prefs.backupRetentionCount,
+                maxAgeMs = maxAgeMs,
+                nowMs = nowMs
+            )
+        }
+    }
+
+    private suspend fun pruneLocalAndSafInternal(
+        prefs: AppPreferences,
+        nowMs: Long,
+        maxAgeMs: Long,
+        keepCount: Int
+    ): BackupCleanupSummary {
+        var deletedLocal = 0
+        var deletedSaf = 0
+        var freedBytes = 0L
+
+        val localManaged = backupDirectory()
+            .listFiles { f ->
+                f.isFile && (isSqliteOrCompressedBackupExt(f.name) || f.name.lowercase(Locale.US).endsWith(".mamo.enc"))
+            }
+            ?.toList()
+            .orEmpty()
+
+        val expiredLocal = localManaged.filter { f ->
+            f.lastModified() > 0L && (nowMs - f.lastModified()) > maxAgeMs
+        }.toSet()
+        expiredLocal.forEach { file ->
+            val len = file.length()
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                deletedLocal++
+                freedBytes += len
+            }
+        }
+
+        val remainingLocal = localManaged.filterNot { it in expiredLocal }
+        val excessRegular = remainingLocal
+            .filter { isBackupFileName(it.name) }
             .sortedByDescending { it.lastModified() }
-        if (safFiles.size > keepCount) {
-            safFiles.drop(keepCount).forEach { runCatching { it.delete() } }
+            .drop(keepCount)
+        val excessSafety = remainingLocal
+            .filter { !isBackupFileName(it.name) }
+            .sortedByDescending { it.lastModified() }
+            .drop(MAX_SAFETY_BACKUPS_TO_KEEP)
+
+        (excessRegular + excessSafety).forEach { file ->
+            val len = file.length()
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                deletedLocal++
+                freedBytes += len
+            }
         }
+
+        if (prefs.safBackupTreeUri.isNotBlank()) {
+            runCatching {
+                val treeDoc = DocumentFile.fromTreeUri(context, prefs.safBackupTreeUri.toUri())
+                if (treeDoc != null && treeDoc.exists()) {
+                    val safManaged = treeDoc.listFiles()
+                        .filter { it.isFile && isMamoManagedFileName(it.name.orEmpty()) }
+                    val expiredSaf = safManaged.filter { doc ->
+                        doc.lastModified() > 0L && (nowMs - doc.lastModified()) > maxAgeMs
+                    }.toSet()
+                    expiredSaf.forEach { doc ->
+                        val len = doc.length().coerceAtLeast(0L)
+                        if (runCatching { doc.delete() }.getOrDefault(false)) {
+                            deletedSaf++
+                            freedBytes += len
+                        }
+                    }
+
+                    val remainingSaf = safManaged.filterNot { it in expiredSaf }
+                    val excessSafRegular = remainingSaf
+                        .filter { isBackupFileName(it.name.orEmpty()) }
+                        .sortedByDescending { it.lastModified() }
+                        .drop(keepCount)
+                    val excessSafSafety = remainingSaf
+                        .filter { !isBackupFileName(it.name.orEmpty()) }
+                        .sortedByDescending { it.lastModified() }
+                        .drop(MAX_SAFETY_BACKUPS_TO_KEEP)
+
+                    (excessSafRegular + excessSafSafety).forEach { doc ->
+                        val len = doc.length().coerceAtLeast(0L)
+                        if (runCatching { doc.delete() }.getOrDefault(false)) {
+                            deletedSaf++
+                            freedBytes += len
+                        }
+                    }
+                }
+            }
+        }
+
+        val deletedLogs = runCatching {
+            systemDao.deleteBackupLogsOlderThan(nowMs - maxAgeMs)
+        }.getOrDefault(0)
+
+        return BackupCleanupSummary(
+            deletedLocalCount = deletedLocal,
+            deletedSafCount = deletedSaf,
+            deletedDriveCount = 0,
+            deletedLogCount = deletedLogs,
+            freedBytes = freedBytes
+        )
     }
 
     fun listLocalBackupFiles(): List<File> {
@@ -761,21 +1106,57 @@ class BackupManager @Inject constructor(
         accessToken: String,
         backupType: String = "GOOGLE_DRIVE",
         createdBy: String = "ADMIN",
-        passphraseOverride: String? = null
+        passphraseOverride: String? = null,
+        forceUpload: Boolean = false
     ): Result<BackupLogEntity> = withContext(Dispatchers.IO) {
         backupMutex.withLock {
             runCatching {
+                val nowMs = System.currentTimeMillis()
                 val prefs = preferencesRepository.preferences.first()
                 require(prefs.firebaseCloudEnabled) {
                     "النسخ السحابي عبر Google Drive متوقف حالياً."
                 }
                 val passphrase = resolveBackupPassphrase(passphraseOverride, prefs.cloudBackupPassphrase)
-                val stamp = timeFmt.format(Date())
+                val stamp = timeFmt.format(Date(nowMs))
                 val tempDb = File(context.cacheDir, "drive_stage_$stamp.db")
+                val snapshotCount: Long
+                val contentSha256: String
+                val rawBytes: ByteArray
+                try {
+                    snapshotCount = createConsistentSnapshot(tempDb)
+                    contentSha256 = computeDatabaseContentSha256(tempDb)
+                    rawBytes = tempDb.readBytes()
+                } finally {
+                    tempDb.delete()
+                }
 
-                val snapshotCount = createConsistentSnapshot(tempDb)
-                val rawBytes = tempDb.readBytes()
-                tempDb.delete()
+                // Prune Drive backups older than 30 days & fetch current remote backups
+                runCatching {
+                    driveClient.pruneOldBackups(
+                        accessToken = accessToken,
+                        retentionCount = prefs.backupRetentionCount,
+                        maxAgeMs = MAX_BACKUP_AGE_MS,
+                        nowMs = nowMs
+                    )
+                }
+                val existingRemote = runCatching { driveClient.listBackups(accessToken) }.getOrNull().orEmpty()
+                if (!forceUpload &&
+                    prefs.lastUploadedContentSha256 == contentSha256 &&
+                    existingRemote.isNotEmpty()
+                ) {
+                    val latestRemote = existingRemote.first()
+                    preferencesRepository.recordCloudError("")
+                    return@runCatching BackupLogEntity(
+                        backupType = backupType,
+                        fileName = latestRemote.name,
+                        filePathOrUri = "gdrive://${latestRemote.fullPath}",
+                        sizeBytes = latestRemote.sizeBytes,
+                        recordCount = snapshotCount,
+                        integrityPassed = true,
+                        status = STATUS_SKIPPED_UNCHANGED,
+                        createdBy = createdBy
+                    )
+                }
 
                 val rawSha256 = sha256Hex(rawBytes)
                 val gzOut = ByteArrayOutputStream()
@@ -785,15 +1166,34 @@ class BackupManager @Inject constructor(
                 val encrypted = AesCrypto.encrypt(compressed, passphrase)
                 val remoteFileName = "MAMO_BACKUP_$stamp.mamo.enc"
 
-                val (driveItem, _) = driveClient.uploadEncryptedBackup(
+                val (driveItem, wasDuplicate) = driveClient.uploadEncryptedBackup(
                     accessToken = accessToken,
                     fileName = remoteFileName,
                     encryptedBytes = encrypted,
                     rawSha256 = rawSha256,
-                    retentionCount = prefs.backupRetentionCount
+                    retentionCount = prefs.backupRetentionCount,
+                    maxAgeMs = MAX_BACKUP_AGE_MS,
+                    nowMs = nowMs
                 )
 
-                preferencesRepository.recordCloudBackupSuccess(rawSha256)
+                preferencesRepository.recordCloudBackupSuccess(
+                    sha256 = rawSha256,
+                    timestamp = nowMs,
+                    contentSha256 = contentSha256
+                )
+
+                if (wasDuplicate) {
+                    return@runCatching BackupLogEntity(
+                        backupType = backupType,
+                        fileName = driveItem.name,
+                        filePathOrUri = "gdrive://${driveItem.fullPath}",
+                        sizeBytes = driveItem.sizeBytes.takeIf { it > 0 } ?: encrypted.size.toLong(),
+                        recordCount = snapshotCount,
+                        integrityPassed = true,
+                        status = STATUS_SKIPPED_UNCHANGED,
+                        createdBy = createdBy
+                    )
+                }
 
                 val log = BackupLogEntity(
                     backupType = backupType,
@@ -871,6 +1271,7 @@ class BackupManager @Inject constructor(
                     createConsistentSnapshot(safetyFile)
 
                     swapDatabaseFile(actualDbFile)
+                    resetBackupSignaturesAfterRestore()
                     inspection.recordCount
                 } finally {
                     stagedDecompressed?.delete()
@@ -887,7 +1288,9 @@ class BackupManager @Inject constructor(
             val staged = File(context.cacheDir, "restore_saf_${System.currentTimeMillis()}$ext")
             try {
                 context.contentResolver.openInputStream(uri)?.use { inp ->
-                    staged.outputStream().buffered().use { out -> inp.copyTo(out) }
+                    staged.outputStream().buffered().use { out ->
+                        copyBounded(inp, out, MAX_BACKUP_STREAM_BYTES)
+                    }
                 } ?: error("تعذر قراءة الملف المختار")
                 restoreFromLocalFile(staged).getOrThrow()
             } finally {
@@ -1054,7 +1457,7 @@ class BackupManager @Inject constructor(
                     primaryPassphrase = primaryKey,
                     legacyPassphrase = legacyUidKey?.takeIf { provided.isBlank() }
                 )
-                val plainBytes = GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes() }
+                val plainBytes = decompressGzipBytesBounded(compressed, MAX_BACKUP_DECOMPRESSED_BYTES)
 
                 if (!item.sha256.isNullOrBlank()) {
                     val actualSha = sha256Hex(plainBytes)
@@ -1074,6 +1477,7 @@ class BackupManager @Inject constructor(
                         "نسخة Google Drive تالفة أو غير متوافقة: ${inspection.integrityMessage}"
                     }
                     swapDatabaseFile(staged)
+                    resetBackupSignaturesAfterRestore()
                     inspection.recordCount
                 } finally {
                     staged.delete()
@@ -1125,7 +1529,108 @@ class BackupManager @Inject constructor(
                 }
 
                 db.clearAllTables()
+                preferencesRepository.recordLocalBackupSignature("")
                 safetyFile.absolutePath
+            }
+        }
+    }
+
+    /**
+     * Permanently erases 100% of application data, databases, preferences, and ALL stored
+     * device files (internal backups, SAF backup files, exported PDFs/CSVs/JSONs, caches,
+     * OCR/LLM local files) WITHOUT keeping any safety backup copy.
+     */
+    suspend fun wipeAllDataAndDeviceFiles(): Result<CompleteWipeSummary> = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            runCatching {
+                val prefs = preferencesRepository.preferences.first()
+                var deletedFilesCount = 0
+                var deletedSafFilesCount = 0
+                var freedBytes = 0L
+
+                fun deleteRecursivelyCounting(target: File) {
+                    if (!target.exists()) return
+                    if (target.isDirectory) {
+                        target.listFiles()?.forEach { child ->
+                            deleteRecursivelyCounting(child)
+                        }
+                        runCatching { target.delete() }
+                    } else {
+                        val len = target.length().coerceAtLeast(0L)
+                        if (runCatching { target.delete() }.getOrDefault(false)) {
+                            deletedFilesCount++
+                            freedBytes += len
+                        }
+                    }
+                }
+
+                // 1. Delete MAMO backup / export files in configured external SAF tree
+                if (prefs.safBackupTreeUri.isNotBlank()) {
+                    runCatching {
+                        val treeUri = prefs.safBackupTreeUri.toUri()
+                        val treeDoc = DocumentFile.fromTreeUri(context, treeUri)
+                        treeDoc?.listFiles()?.forEach { doc ->
+                            val name = doc.name.orEmpty()
+                            val lower = name.lowercase(Locale.US)
+                            val isMamoArtifact = lower.startsWith("mamo_") ||
+                                isMamoManagedFileName(name)
+                            if (doc.isFile && isMamoArtifact) {
+                                val len = doc.length().coerceAtLeast(0L)
+                                if (runCatching { doc.delete() }.getOrDefault(false)) {
+                                    deletedSafFilesCount++
+                                    freedBytes += len
+                                }
+                            }
+                        }
+                        runCatching {
+                            context.contentResolver.releasePersistableUriPermission(
+                                treeUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            )
+                        }
+                    }
+                }
+
+                // 2. Delete all internal & external backup folders and app-generated files
+                backupDirectory().listFiles()?.forEach { deleteRecursivelyCounting(it) }
+                context.getExternalFilesDir(null)?.listFiles()?.forEach { deleteRecursivelyCounting(it) }
+                context.externalCacheDir?.listFiles()?.forEach { deleteRecursivelyCounting(it) }
+                context.cacheDir.listFiles()?.forEach { deleteRecursivelyCounting(it) }
+                context.filesDir.listFiles()?.forEach { child ->
+                    if (!child.name.equals("datastore", ignoreCase = true)) {
+                        deleteRecursivelyCounting(child)
+                    }
+                }
+
+                // 3. Clear all SQLite tables and shrink database via WAL checkpoint + VACUUM
+                db.clearAllTables()
+                runCatching {
+                    val writableDb = db.openHelper.writableDatabase
+                    writableDb.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                    if (!writableDb.inTransaction()) {
+                        writableDb.execSQL("VACUUM")
+                    }
+                    writableDb.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                }
+                runCatching { db.invalidationTracker.refreshVersionsAsync() }
+
+                // 4. Clear all DataStore preferences and auth/cloud credentials
+                preferencesRepository.clearAllPreferences()
+                com.example.core.ocr.HighAccuracyOcrModelManager.clearPreference(context)
+                withContext(NonCancellable) {
+                    runCatching {
+                        withTimeoutOrNull(1200L) {
+                            CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+                        }
+                    }
+                    runCatching { Firebase.auth.signOut() }
+                }
+
+                CompleteWipeSummary(
+                    deletedFilesCount = deletedFilesCount,
+                    deletedSafFilesCount = deletedSafFilesCount,
+                    freedBytes = freedBytes
+                )
             }
         }
     }
@@ -1237,6 +1742,7 @@ class BackupManager @Inject constructor(
                 }
 
                 runCatching { db.invalidationTracker.refreshVersionsAsync() }
+                preferencesRepository.recordLocalBackupSignature("")
                 safetyFile.absolutePath
             }
         }
@@ -1280,6 +1786,10 @@ class BackupManager @Inject constructor(
         }
     }
 
+    suspend fun resetBackupSignaturesAfterRestore() {
+        preferencesRepository.clearBackupDedupSignatures()
+    }
+
     private fun swapDatabaseFile(validSourceDb: File) {
         val liveDb = context.getDatabasePath(MamoDatabase.DB_NAME)
         val walFile = File("${liveDb.absolutePath}-wal")
@@ -1306,6 +1816,12 @@ class BackupManager @Inject constructor(
 
     companion object {
         const val MIN_CLOUD_PASSPHRASE_LENGTH = 6
+        const val MAX_BACKUP_AGE_DAYS = 30L
+        const val MAX_BACKUP_AGE_MS = MAX_BACKUP_AGE_DAYS * 24L * 60L * 60L * 1000L
+        const val MAX_BACKUP_STREAM_BYTES = 128L * 1024L * 1024L
+        const val MAX_BACKUP_DECOMPRESSED_BYTES = 128L * 1024L * 1024L
+        const val MAX_SAFETY_BACKUPS_TO_KEEP = 3
+        const val STATUS_SKIPPED_UNCHANGED = "SKIPPED_UNCHANGED"
 
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)

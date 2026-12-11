@@ -129,7 +129,7 @@ class AuthRepository @Inject constructor(
             "رمز PIN يجب أن يكون 4 أرقام على الأقل"
         }
 
-        require(initialExchangeRate > 0.0) {
+        require(initialExchangeRate.isFinite() && initialExchangeRate > 0.0) {
             "يرجى إدخال سعر صرف صحيح"
         }
 

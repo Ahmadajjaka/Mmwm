@@ -36,10 +36,13 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -67,6 +70,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -96,13 +100,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.notifications.LocalAlertNotifier
+import com.example.core.ocr.HighAccuracyOcrModelManager
+import com.example.core.ocr.HighAccuracyOcrState
 import com.example.core.printing.BluetoothPrinterAvailability
 import com.example.core.printing.BluetoothPrinterDevice
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.DigitStyle
+import kotlin.math.roundToInt
 import com.example.domain.model.PaperWidthMm
 import com.example.domain.model.PrinterConnectionType
 import com.example.domain.model.ProfitFormulaMode
@@ -944,9 +952,22 @@ fun SettingsScreen(
     onResetCurrencySymbols: () -> Unit = {},
     onOpenSubScreen: (MoreSubScreen) -> Unit = {},
     onOpenAiModelManager: () -> Unit = {},
-    onToggleGzipBackupCompression: (Boolean) -> Unit = {}
+    onToggleGzipBackupCompression: (Boolean) -> Unit = {},
+    highAccuracyOcrState: HighAccuracyOcrState? = null,
+    onDownloadHighAccuracyOcr: (() -> Unit)? = null,
+    onCancelHighAccuracyOcrDownload: (() -> Unit)? = null,
+    onToggleHighAccuracyOcr: ((Boolean) -> Unit)? = null,
+    onDeleteHighAccuracyOcr: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val ocrModelMgr = remember(context) { HighAccuracyOcrModelManager.shared(context.applicationContext) }
+    val observedOcrState by ocrModelMgr.state.collectAsStateWithLifecycle()
+    val ocrState = highAccuracyOcrState ?: observedOcrState
+    val doDownloadOcr: () -> Unit = onDownloadHighAccuracyOcr ?: { ocrModelMgr.startDownload() }
+    val doCancelOcr: () -> Unit = onCancelHighAccuracyOcrDownload ?: { ocrModelMgr.cancelDownload() }
+    val doToggleOcr: (Boolean) -> Unit = onToggleHighAccuracyOcr ?: { enabled -> ocrModelMgr.setEnabled(enabled) }
+    val doDeleteOcr: () -> Unit = onDeleteHighAccuracyOcr ?: { ocrModelMgr.deleteDownloadedModels() }
     val ext = LocalMamoColors.current
     var storeName by remember(prefs) { mutableStateOf(prefs.storeName) }
     var storeSub by remember(prefs) { mutableStateOf(prefs.storeSubtitle) }
@@ -1106,6 +1127,135 @@ fun SettingsScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("ضغط GZIP", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                }
+            }
+
+            // High-Accuracy Offline OCR Model Pack Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_high_accuracy_ocr_card"),
+                border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.7f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("محرك قراءة النصوص (OCR عالي الدقة)", fontWeight = FontWeight.Bold)
+                        }
+                        StatusPill(
+                            label = when {
+                                ocrState.isDownloading -> "جارٍ التحميل"
+                                ocrState.isActive -> "عالي الدقة نشط"
+                                ocrState.isDownloaded -> "محمّل (متوقف)"
+                                else -> "الوضع القياسي"
+                            },
+                            containerColor = when {
+                                ocrState.isActive -> ext.profitContainer
+                                ocrState.isDownloading -> MaterialTheme.colorScheme.primaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            contentColor = when {
+                                ocrState.isActive -> ext.profit
+                                ocrState.isDownloading -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Text(
+                        text = "تحميل حزمة نماذج LSTM عالية الدقة (العربية + الإنجليزية ~30 MB) لقراءة الفواتير الصغيرة والصور ضعيفة التباين محلياً بدون إنترنت.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    when {
+                        ocrState.isDownloading -> {
+                            val pct = (ocrState.progressFraction * 100f).roundToInt().coerceIn(0, 100)
+                            LinearProgressIndicator(
+                                progress = { ocrState.progressFraction },
+                                modifier = Modifier.fillMaxWidth().testTag("settings_ocr_download_progress")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${ocrState.currentStepLabelAr} ($pct%) • ${HighAccuracyOcrModelManager.formatSizeMb(ocrState.downloadedBytes)} / ${HighAccuracyOcrModelManager.formatSizeMb(ocrState.totalBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = doCancelOcr,
+                                    modifier = Modifier.testTag("settings_ocr_cancel_download_btn")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("إلغاء")
+                                }
+                            }
+                        }
+
+                        ocrState.isDownloaded -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { doToggleOcr(!ocrState.isEnabled) },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("تفعيل الدقة العالية في الماسح", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = "الحجم المثبّت على الجهاز: ${HighAccuracyOcrModelManager.formatSizeMb(ocrState.installedSizeBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = ocrState.isEnabled,
+                                    onCheckedChange = doToggleOcr,
+                                    modifier = Modifier.testTag("settings_ocr_enable_switch")
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = doDeleteOcr,
+                                modifier = Modifier.fillMaxWidth().testTag("settings_ocr_delete_btn")
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("حذف حزمة الدقة العالية لتوفير المساحة")
+                            }
+                        }
+
+                        else -> {
+                            Button(
+                                onClick = doDownloadOcr,
+                                modifier = Modifier.fillMaxWidth().testTag("settings_ocr_download_btn")
+                            ) {
+                                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تحميل حزمة OCR عالية الدقة (~30 MB)")
+                            }
+                        }
+                    }
+
+                    if (ocrState.errorMessage != null) {
+                        Text(
+                            text = ocrState.errorMessage.orEmpty(),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }

@@ -537,7 +537,15 @@ object SpreadsheetEngine {
     }
 
     private fun escapeCsvCell(cell: String): String {
-        val escaped = cell.replace("\"", "\"\"")
+        val trimmed = cell.trimStart()
+        val first = trimmed.firstOrNull()
+        val isDangerous = first != null && (
+            first == '=' || first == '+' || first == '@' ||
+                cell.firstOrNull() == '\t' || cell.firstOrNull() == '\r' ||
+                (first == '-' && trimmed.toDoubleOrNull()?.isFinite() != true)
+            )
+        val safe = if (isDangerous) "'$cell" else cell
+        val escaped = safe.replace("\"", "\"\"")
         return "\"$escaped\""
     }
 
@@ -841,7 +849,7 @@ object SpreadsheetEngine {
             .replace("SYP", "", ignoreCase = true)
             .replace(" ", "")
             .replace(",", "")
-        return ascii.toDoubleOrNull()
+        return ascii.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
     fun resolveHardwareCategorySpec(raw: String?): HardwareCategorySpec? {

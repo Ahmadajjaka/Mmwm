@@ -98,6 +98,7 @@ class GoogleDriveBackupClient private constructor(
     companion object {
         const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
         const val BACKUP_FOLDER_NAME = "MAMO_Accounting_Backups"
+        const val MAX_BACKUP_AGE_MS = 30L * 24L * 60L * 60L * 1000L
 
         fun forTesting(
             client: OkHttpClient,
@@ -214,9 +215,18 @@ class GoogleDriveBackupClient private constructor(
         fileName: String,
         encryptedBytes: ByteArray,
         rawSha256: String,
-        retentionCount: Int = 7
+        retentionCount: Int = 7,
+        maxAgeMs: Long = MAX_BACKUP_AGE_MS,
+        nowMs: Long = System.currentTimeMillis()
     ): Pair<CloudBackupItem, Boolean> = withContext(Dispatchers.IO) {
         val folderId = ensureBackupFolder(accessToken)
+        pruneFolderBackupsInternal(
+            accessToken = accessToken,
+            folderId = folderId,
+            retentionCount = retentionCount,
+            maxAgeMs = maxAgeMs,
+            nowMs = nowMs
+        )
         val existing = listBackupsInFolder(accessToken, folderId)
         existing.firstOrNull { it.sha256?.equals(rawSha256, ignoreCase = true) == true }?.let { dup ->
             return@withContext dup to true
@@ -250,19 +260,64 @@ class GoogleDriveBackupClient private constructor(
             name = uploaded.name,
             fullPath = uploaded.id,
             sizeBytes = uploaded.size?.toLongOrNull() ?: encryptedBytes.size.toLong(),
-            updatedAt = parseRfc3339Millis(uploaded.modifiedTime).takeIf { it > 0 } ?: System.currentTimeMillis(),
+            updatedAt = parseRfc3339Millis(uploaded.modifiedTime).takeIf { it > 0 } ?: nowMs,
             sha256 = uploaded.appProperties["sha256"] ?: rawSha256
         )
 
-        // Enforce retention limit cleanly (keep latest 7)
-        val updatedList = listBackupsInFolder(accessToken, folderId)
-        if (updatedList.size > retentionCount) {
-            updatedList.drop(retentionCount).forEach { old ->
-                runCatching { deleteBackupInternal(accessToken, old.fullPath) }
-            }
-        }
+        pruneFolderBackupsInternal(
+            accessToken = accessToken,
+            folderId = folderId,
+            retentionCount = retentionCount,
+            maxAgeMs = maxAgeMs,
+            nowMs = nowMs
+        )
 
         item to false
+    }
+
+    suspend fun pruneOldBackups(
+        accessToken: String,
+        retentionCount: Int = 7,
+        maxAgeMs: Long = MAX_BACKUP_AGE_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int = withContext(Dispatchers.IO) {
+        val folderId = ensureBackupFolder(accessToken)
+        pruneFolderBackupsInternal(
+            accessToken = accessToken,
+            folderId = folderId,
+            retentionCount = retentionCount,
+            maxAgeMs = maxAgeMs,
+            nowMs = nowMs
+        )
+    }
+
+    private fun pruneFolderBackupsInternal(
+        accessToken: String,
+        folderId: String,
+        retentionCount: Int,
+        maxAgeMs: Long,
+        nowMs: Long
+    ): Int {
+        val items = listBackupsInFolder(accessToken, folderId)
+        val toDeleteIds = mutableSetOf<String>()
+
+        // 1. Delete any backup older than 1 month (30 days)
+        items.filter { it.updatedAt > 0L && (nowMs - it.updatedAt) > maxAgeMs }
+            .forEach { toDeleteIds.add(it.fullPath) }
+
+        // 2. Enforce count retention on remaining non-expired backups
+        val remaining = items.filterNot { it.fullPath in toDeleteIds }
+        if (remaining.size > retentionCount) {
+            remaining.drop(retentionCount).forEach { toDeleteIds.add(it.fullPath) }
+        }
+
+        var deleted = 0
+        toDeleteIds.forEach { fileId ->
+            if (runCatching { deleteBackupInternal(accessToken, fileId) }.isSuccess) {
+                deleted++
+            }
+        }
+        return deleted
     }
 
     suspend fun downloadBackupBytes(accessToken: String, fileId: String): ByteArray = withContext(Dispatchers.IO) {

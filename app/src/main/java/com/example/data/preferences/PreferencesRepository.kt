@@ -68,7 +68,9 @@ data class AppPreferences(
     val localCurrencySymbol: String = "ل.س",
     val compressLocalBackups: Boolean = true,
     val lastCompactionAt: Long = 0L,
-    val lastCompactionSavedBytes: Long = 0L
+    val lastCompactionSavedBytes: Long = 0L,
+    val lastLocalBackupSignature: String = "",
+    val lastUploadedContentSha256: String = ""
 )
 
 @Singleton
@@ -119,6 +121,8 @@ class PreferencesRepository @Inject constructor(
         val COMPRESS_LOCAL_BACKUPS = booleanPreferencesKey("compress_local_backups")
         val LAST_COMPACTION_AT = longPreferencesKey("last_compaction_at")
         val LAST_COMPACTION_SAVED_BYTES = longPreferencesKey("last_compaction_saved_bytes")
+        val LAST_LOCAL_BACKUP_SIGNATURE = stringPreferencesKey("last_local_backup_signature")
+        val LAST_UPLOADED_CONTENT_SHA256 = stringPreferencesKey("last_uploaded_content_sha256")
     }
 
     val preferences: Flow<AppPreferences> = context.mamoDataStore.data.map { prefs ->
@@ -178,7 +182,9 @@ class PreferencesRepository @Inject constructor(
             localCurrencySymbol = localSym,
             compressLocalBackups = prefs[Keys.COMPRESS_LOCAL_BACKUPS] ?: true,
             lastCompactionAt = prefs[Keys.LAST_COMPACTION_AT] ?: 0L,
-            lastCompactionSavedBytes = prefs[Keys.LAST_COMPACTION_SAVED_BYTES] ?: 0L
+            lastCompactionSavedBytes = prefs[Keys.LAST_COMPACTION_SAVED_BYTES] ?: 0L,
+            lastLocalBackupSignature = prefs[Keys.LAST_LOCAL_BACKUP_SIGNATURE] ?: "",
+            lastUploadedContentSha256 = prefs[Keys.LAST_UPLOADED_CONTENT_SHA256] ?: ""
         )
     }
 
@@ -268,6 +274,7 @@ class PreferencesRepository @Inject constructor(
         context.mamoDataStore.edit {
             it[Keys.DRIVE_ACCOUNT_EMAIL] = email.trim()
             it[Keys.LAST_CLOUD_ERROR] = ""
+            it[Keys.LAST_UPLOADED_CONTENT_SHA256] = ""
         }
     }
 
@@ -282,19 +289,46 @@ class PreferencesRepository @Inject constructor(
             it[Keys.DRIVE_ACCOUNT_EMAIL] = ""
             it[Keys.LAST_CLOUD_ERROR] = ""
             it[Keys.PENDING_CLOUD_BACKUP] = false
+            it[Keys.LAST_UPLOADED_CONTENT_SHA256] = ""
             if (clearPassphrase) {
                 it[Keys.CLOUD_BACKUP_PASSPHRASE] = ""
             }
         }
     }
 
-    suspend fun recordCloudBackupSuccess(sha256: String, timestamp: Long = System.currentTimeMillis()) {
+    suspend fun recordCloudBackupSuccess(
+        sha256: String,
+        timestamp: Long = System.currentTimeMillis(),
+        contentSha256: String? = null
+    ) {
         context.mamoDataStore.edit {
             it[Keys.LAST_UPLOADED_SHA256] = sha256
+            if (!contentSha256.isNullOrBlank()) {
+                it[Keys.LAST_UPLOADED_CONTENT_SHA256] = contentSha256
+            }
             it[Keys.LAST_CLOUD_BACKUP_AT] = timestamp
             it[Keys.LAST_CLOUD_ERROR] = ""
             it[Keys.PENDING_CLOUD_BACKUP] = false
         }
+    }
+
+    suspend fun recordLocalBackupSignature(signature: String) {
+        context.mamoDataStore.edit {
+            it[Keys.LAST_LOCAL_BACKUP_SIGNATURE] = signature
+        }
+    }
+
+    suspend fun clearBackupDedupSignatures() {
+        context.mamoDataStore.edit {
+            it[Keys.LAST_LOCAL_BACKUP_SIGNATURE] = ""
+            it[Keys.LAST_UPLOADED_CONTENT_SHA256] = ""
+            it[Keys.LAST_UPLOADED_SHA256] = ""
+        }
+    }
+
+    suspend fun clearAllPreferences() {
+        context.mamoDataStore.edit { it.clear() }
+        NumberFormatter.setDisplaySymbols("$", "ل.س")
     }
 
     suspend fun recordCloudError(error: String) {

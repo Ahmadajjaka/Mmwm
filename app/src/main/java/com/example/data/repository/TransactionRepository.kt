@@ -207,6 +207,10 @@ class TransactionRepository @Inject constructor(
         debtDueDateAt: Long? = null
     ): Result<Pair<SalesInvoiceEntity, List<SalesInvoiceItemEntity>>> = runCatching {
         require(cartItems.isNotEmpty()) { "السلة فارغة، أضف أصنافاً أولاً" }
+        require(
+            paidAmountInDisplayCurrency.isFinite() && paidAmountInDisplayCurrency >= 0.0 &&
+                invoiceDiscountInDisplayCurrency.isFinite() && invoiceDiscountInDisplayCurrency >= 0.0
+        ) { "قيم الدفع أو الخصم غير صالحة" }
         val rate = resolveRateForDate()
         val now = System.currentTimeMillis()
         val immediateLowStockAlerts = mutableListOf<LowStockAlertItem>()
@@ -224,7 +228,11 @@ class TransactionRepository @Inject constructor(
             val itemEntities = mutableListOf<SalesInvoiceItemEntity>()
 
             for (cart in cartItems) {
-                require(cart.quantity > 0.0) { "الكمية يجب أن تكون أكبر من صفر (${cart.productName})" }
+                require(cart.quantity.isFinite() && cart.quantity > 0.0) { "الكمية يجب أن تكون أكبر من صفر (${cart.productName})" }
+                require(
+                    cart.unitPrice.isFinite() && cart.unitPrice >= 0.0 &&
+                        cart.discountAmount.isFinite() && cart.discountAmount >= 0.0
+                ) { "سعر أو خصم غير صالح (${cart.productName})" }
                 val product = inventoryDao.getProductById(cart.productId)
                     ?: error("الصنف غير موجود: ${cart.productName}")
                 require(product.quantity + 0.0001 >= cart.quantity) {
@@ -475,6 +483,10 @@ class TransactionRepository @Inject constructor(
         debtDueDateAt: Long? = null
     ): Result<PurchaseInvoiceEntity> = runCatching {
         require(lines.isNotEmpty()) { "أضف صنفاً واحداً على الأقل لفاتورة الشراء" }
+        require(
+            paidAmountInDisplayCurrency.isFinite() && paidAmountInDisplayCurrency >= 0.0 &&
+                discountInDisplayCurrency.isFinite() && discountInDisplayCurrency >= 0.0
+        ) { "قيم الدفع أو الخصم غير صالحة" }
         val rate = resolveRateForDate()
         val now = System.currentTimeMillis()
         val invoiceId = UUID.randomUUID().toString()
@@ -535,7 +547,8 @@ class TransactionRepository @Inject constructor(
             }
 
             for ((lineIdx, line) in lines.withIndex()) {
-                require(line.quantity > 0.0) { "الكمية المشتراة يجب أن تكون أكبر من صفر" }
+                require(line.quantity.isFinite() && line.quantity > 0.0) { "الكمية المشتراة يجب أن تكون أكبر من صفر" }
+                require(line.unitCostOriginal.isFinite() && line.unitCostOriginal >= 0.0) { "سعر التكلفة غير صالح" }
 
                 val resolvedSpec = line.newProductSpec
                 val product: ProductEntity = if (resolvedSpec != null) {
@@ -790,7 +803,7 @@ class TransactionRepository @Inject constructor(
         userId: String,
         userName: String
     ): Result<ReturnEntity> = runCatching {
-        require(quantity > 0.0) { "كمية المرتجع يجب أن تكون أكبر من صفر" }
+        require(quantity.isFinite() && quantity > 0.0) { "كمية المرتجع يجب أن تكون أكبر من صفر" }
         val rate = resolveRateForDate()
         val now = System.currentTimeMillis()
 
@@ -1131,6 +1144,9 @@ class TransactionRepository @Inject constructor(
         userId: String
     ): Result<CustomerEntity> = runCatching {
         require(name.isNotBlank()) { "يرجى إدخال اسم الزبون" }
+        require(creditLimitUsd == null || (creditLimitUsd.isFinite() && creditLimitUsd >= 0.0)) {
+            "سقف الدين غير صالح"
+        }
         val customer = CustomerEntity(
             name = name.trim(),
             phone = phone?.trim()?.takeIf { it.isNotBlank() },
@@ -1206,7 +1222,7 @@ class TransactionRepository @Inject constructor(
         userId: String,
         userName: String
     ): Result<Unit> = runCatching {
-        require(amountOriginal > 0.0) { "المبلغ المدفوع يجب أن يكون أكبر من صفر" }
+        require(amountOriginal.isFinite() && amountOriginal > 0.0) { "المبلغ المدفوع يجب أن يكون أكبر من صفر" }
         val rate = resolveRateForDate()
         val amountUsd = CurrencyConverter.toUsd(amountOriginal, currency, rate)
         val now = System.currentTimeMillis()
@@ -1287,7 +1303,7 @@ class TransactionRepository @Inject constructor(
         attachmentName: String? = null,
         expenseDateAt: Long = System.currentTimeMillis()
     ): Result<ExpenseEntity> = runCatching {
-        require(amount > 0.0) { "المبلغ يجب أن يكون أكبر من صفر" }
+        require(amount.isFinite() && amount > 0.0) { "المبلغ يجب أن يكون أكبر من صفر" }
         val rate = resolveRateForDate(expenseDateAt)
         val amountUsd = CurrencyConverter.toUsd(amount, currency, rate)
         val expense = ExpenseEntity(
@@ -1331,7 +1347,7 @@ class TransactionRepository @Inject constructor(
         paymentMethod: String = "CASH",
         withdrawalDateAt: Long = System.currentTimeMillis()
     ): Result<OwnerWithdrawalEntity> = runCatching {
-        require(amount > 0.0) { "المبلغ يجب أن يكون أكبر من صفر" }
+        require(amount.isFinite() && amount > 0.0) { "المبلغ يجب أن يكون أكبر من صفر" }
         val rate = resolveRateForDate(withdrawalDateAt)
         val amountUsd = CurrencyConverter.toUsd(amount, currency, rate)
         val entry = OwnerWithdrawalEntity(
@@ -1371,7 +1387,7 @@ class TransactionRepository @Inject constructor(
         userName: String = "الإدارة",
         paymentMethod: String = "CASH"
     ): Result<CapitalEntity> = runCatching {
-        require(amount > 0.0) { "المبلغ يجب أن يكون أكبر من صفر" }
+        require(amount.isFinite() && amount > 0.0) { "المبلغ يجب أن يكون أكبر من صفر" }
         val rate = resolveRateForDate()
         val amountUsd = CurrencyConverter.toUsd(amount, currency, rate)
         val entry = CapitalEntity(
@@ -1412,7 +1428,7 @@ class TransactionRepository @Inject constructor(
         userName: String
     ): Result<OtherAssetEntity> = runCatching {
         require(name.isNotBlank()) { "يرجى إدخال اسم الأصل" }
-        require(amount >= 0.0) { "القيمة غير صالحة" }
+        require(amount.isFinite() && amount >= 0.0) { "القيمة غير صالحة" }
         val rate = resolveRateForDate()
         val amountUsd = CurrencyConverter.toUsd(amount, currency, rate)
         val entity = OtherAssetEntity(
@@ -1674,6 +1690,14 @@ class TransactionRepository @Inject constructor(
         outflowsAndExpensesUsd: Double = 0.0,
         ownerWithdrawalsUsd: Double = 0.0
     ): Result<CashClosingEntity> = runCatching {
+        require(
+            expectedCashUsd.isFinite() && expectedCashSyp.isFinite() &&
+                actualCountedUsd.isFinite() && actualCountedUsd >= 0.0 &&
+                actualCountedSyp.isFinite() && actualCountedSyp >= 0.0 &&
+                openingCashUsd.isFinite() && cashSalesUsd.isFinite() &&
+                debtCollectionsUsd.isFinite() && outflowsAndExpensesUsd.isFinite() &&
+                ownerWithdrawalsUsd.isFinite()
+        ) { "قيم إغلاق الصندوق غير صالحة" }
         val rate = resolveRateForDate()
         val now = System.currentTimeMillis()
         val totalActualUsd = actualCountedUsd + CurrencyConverter.toUsd(actualCountedSyp, CurrencyCode.SYP, rate)

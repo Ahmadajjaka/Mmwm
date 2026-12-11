@@ -109,6 +109,9 @@ interface SystemDao {
     @Upsert
     suspend fun insertBackupLog(log: BackupLogEntity)
 
+    @Query("DELETE FROM backups_log WHERE createdAt < :cutoffMs")
+    suspend fun deleteBackupLogsOlderThan(cutoffMs: Long): Int
+
     // SQLite Diagnostics & Counts
     @RawQuery
     suspend fun runRawIntQuery(query: SupportSQLiteQuery): Int

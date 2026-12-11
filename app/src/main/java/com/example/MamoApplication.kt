@@ -37,6 +37,7 @@ class MamoApplication : Application(), Configuration.Provider {
         super.onCreate()
         appScope.launch {
             runCatching { backupManager.ensureLegacyLocalDataVerified() }
+            runCatching { backupManager.pruneOldBackups() }
             val prefs = runCatching { preferencesRepository.preferences.first() }.getOrNull()
             WorkScheduler.schedulePeriodicJobs(
                 context = this@MamoApplication,

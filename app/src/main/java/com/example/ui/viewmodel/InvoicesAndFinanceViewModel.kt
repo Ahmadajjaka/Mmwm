@@ -39,6 +39,7 @@ import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PaperWidthMm
 import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.PrinterConnectionType
+import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
 import com.google.firebase.auth.FirebaseUser
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -221,6 +222,24 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     fun clearPdf() { _pdfToShare.value = null }
     fun clearShareFile() { _shareFile.value = null }
     fun clearWhatsAppShare() { _whatsAppShareRequest.value = null }
+
+    private fun requireAdminSession(actionLabel: String): com.example.data.repository.ActiveSession? {
+        val session = authRepository.activeSession.value
+        if (session == null || session.role != UserRole.ADMIN) {
+            _statusMessage.value = "هذه العملية محصورة بحساب المدير فقط ($actionLabel)"
+            return null
+        }
+        return session
+    }
+
+    private fun requireReportsOrAdminSession(actionLabel: String): com.example.data.repository.ActiveSession? {
+        val session = authRepository.activeSession.value
+        if (session == null || (session.role != UserRole.ADMIN && !session.permissions.canViewReports)) {
+            _statusMessage.value = "لا تملك صلاحية تنفيذ هذه العملية ($actionLabel)"
+            return null
+        }
+        return session
+    }
     fun setPurchaseProductQuery(query: String) { _purchaseProductQuery.value = query }
     fun setPurchaseCategoryFilter(categoryId: String?) { _purchaseCategoryId.value = categoryId }
 
@@ -330,8 +349,9 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         notes: String?,
         debtDueDateAt: Long? = null
     ) {
+        val session = requireAdminSession("إنشاء فاتورة شراء") ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             transactionRepository.completePurchase(
                 lines, supplierId, supplierName, displayCurrency, paymentMethod, paidAmount, discount, notes, user.id, user.name, debtDueDateAt
             ).onSuccess {
@@ -376,8 +396,9 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun deleteSupplier(supplierId: String, onDeleted: () -> Unit = {}) {
+        val session = requireAdminSession("حذف مورّد") ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             transactionRepository.deleteSupplier(supplierId, user.id, user.name)
                 .onSuccess {
                     _statusMessage.value = "تم حذف/أرشفة المورّد بنجاح مع حفظ الفواتير السابقة"
@@ -462,8 +483,9 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         paymentMethod: String = "CASH",
         attachmentName: String? = null
     ) {
+        val session = requireReportsOrAdminSession("تسجيل مصروف") ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             transactionRepository.addExpense(
                 category = category,
                 amount = amount,
@@ -487,8 +509,9 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         note: String?,
         paymentMethod: String = "CASH"
     ) {
+        val session = requireReportsOrAdminSession("تسجيل سحب شخصي") ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             transactionRepository.addOwnerWithdrawal(
                 amount = amount,
                 currency = currency,
@@ -503,9 +526,10 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun addCapital(type: String, amount: Double, currency: CurrencyCode, note: String?) {
+        val session = requireAdminSession("حركة رأس المال") ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
-            transactionRepository.addCapitalEntry(type, amount, currency, note, user.id)
+            transactionRepository.addCapitalEntry(type, amount, currency, note, user.id, user.name)
                 .onSuccess { _statusMessage.value = "تم تسجيل حركة رأس المال" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
         }
@@ -517,11 +541,18 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         note: String?,
         openingCashOverrideUsd: Double? = null
     ) {
+        val session = requireAdminSession("إغلاق الصندوق اليومي") ?: return
+        if (!actualUsd.isFinite() || actualUsd < 0.0 || !actualSyp.isFinite() || actualSyp < 0.0 ||
+            (openingCashOverrideUsd != null && (!openingCashOverrideUsd.isFinite() || openingCashOverrideUsd < 0.0))
+        ) {
+            _statusMessage.value = "القيم المالية المدخلة غير صالحة"
+            return
+        }
         if (_isClosingCash.value) return
         viewModelScope.launch {
             _isClosingCash.value = true
             try {
-                val user = authRepository.activeSession.value?.user ?: return@launch
+                val user = session.user
                 val today = NumberFormatter.todayDateKey()
                 val openingCashUsd = openingCashOverrideUsd ?: (
                     uiState.value.cashClosings
@@ -638,6 +669,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun exportDailyEmployeeOperationsPdf(dateKey: String) {
+        if (requireReportsOrAdminSession("تصدير تقرير الموظفين") == null) return
         viewModelScope.launch {
             val prefs = preferencesRepository.preferences.first()
             val dayLogs = uiState.value.auditLogs.filter { NumberFormatter.todayDateKey(it.createdAt) == dateKey }
@@ -650,6 +682,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun exportDailyEmployeeOperationsExcel(dateKey: String) {
+        if (requireReportsOrAdminSession("تصدير تقرير الموظفين") == null) return
         viewModelScope.launch {
             val dayLogs = uiState.value.auditLogs.filter { NumberFormatter.todayDateKey(it.createdAt) == dateKey }
             val file = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -662,6 +695,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
 
     // Settings
     fun updateStoreProfile(name: String, subtitle: String, phone: String, address: String, footer: String) {
+        if (requireAdminSession("بيانات المتجر") == null) return
         viewModelScope.launch {
             preferencesRepository.updateStoreProfile(name, subtitle, phone, address, footer)
             _statusMessage.value = "تم حفظ بيانات المتجر"
@@ -669,6 +703,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun updatePrinterConfig(type: PrinterConnectionType, address: String, name: String, width: PaperWidthMm) {
+        if (requireAdminSession("إعدادات الطابعة") == null) return
         viewModelScope.launch {
             preferencesRepository.updatePrinterConfig(type, address, name, width)
             _statusMessage.value = "تم حفظ إعدادات الطابعة"
@@ -733,6 +768,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
 
     fun selectBluetoothPrinter(device: BluetoothPrinterDevice, width: PaperWidthMm) {
         stopBluetoothPrinterScan()
+        if (requireAdminSession("اختيار الطابعة") == null) return
         viewModelScope.launch {
             preferencesRepository.updatePrinterConfig(
                 PrinterConnectionType.BLUETOOTH,
@@ -749,22 +785,23 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         applyGlobally: Boolean,
         applyToExistingProducts: Boolean = false
     ) {
+        val session = requireAdminSession("حد النقص العام") ?: return
+        if (!threshold.isFinite() || threshold < 0.0) {
+            _statusMessage.value = "قيمة حد النقص غير صالحة"
+            return
+        }
         val clean = threshold.coerceAtLeast(0.0)
         viewModelScope.launch {
             preferencesRepository.updateLowStockThreshold(clean, applyGlobally)
             if (applyToExistingProducts) {
-                val user = authRepository.activeSession.value?.user
-                if (user != null) {
-                    inventoryRepository.applyLowStockThresholdToAllProducts(clean, user.id, user.name)
-                        .onSuccess { count ->
-                            _statusMessage.value = "تم حفظ حد النقص ($clean) وتطبيقه على $count صنف ✓"
-                        }
-                        .onFailure {
-                            _statusMessage.value = "تم حفظ حد النقص العام، تعذر تعميمه على الأصناف"
-                        }
-                } else {
-                    _statusMessage.value = "تم حفظ إعدادات حد النقص بنجاح ✓"
-                }
+                val user = session.user
+                inventoryRepository.applyLowStockThresholdToAllProducts(clean, user.id, user.name)
+                    .onSuccess { count ->
+                        _statusMessage.value = "تم حفظ حد النقص ($clean) وتطبيقه على $count صنف ✓"
+                    }
+                    .onFailure {
+                        _statusMessage.value = "تم حفظ حد النقص العام، تعذر تعميمه على الأصناف"
+                    }
             } else {
                 _statusMessage.value = "تم حفظ حد النقص العام بنجاح ✓"
             }
@@ -772,6 +809,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun updateCurrencySymbols(usdSymbol: String, localSymbol: String) {
+        if (requireAdminSession("رموز العملة") == null) return
         viewModelScope.launch {
             preferencesRepository.updateCurrencySymbols(usdSymbol, localSymbol)
             _statusMessage.value = "تم تحديث رمز العملة في التقارير والفواتير ✓"
@@ -788,6 +826,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun updateBackupConfig(autoEnabled: Boolean, hour: Int, retention: Int) {
+        if (requireAdminSession("إعدادات النسخ الاحتياطي") == null) return
         viewModelScope.launch {
             preferencesRepository.updateBackupSettings(autoEnabled, hour, retention)
             _statusMessage.value = "تم تحديث جدول النسخ الاحتياطي"
@@ -795,6 +834,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun setSafBackupUri(uri: Uri) {
+        if (requireAdminSession("مجلد النسخ الاحتياطي") == null) return
         viewModelScope.launch {
             preferencesRepository.setSafBackupTreeUri(uri.toString())
             _statusMessage.value = "تم تحديد مجلد النسخ الاحتياطي المحلي بنجاح"
@@ -802,6 +842,7 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     fun updateAdminSecurity(newPin: String?, biometricEnabled: Boolean, firebaseUser: FirebaseUser?) {
+        if (requireAdminSession("إعدادات الأمان") == null) return
         viewModelScope.launch {
             authRepository.updateAdminSecurity(newPin, biometricEnabled, firebaseUser)
                 .onSuccess { _statusMessage.value = "تم تحديث إعدادات الأمان" }

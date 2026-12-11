@@ -400,3 +400,21 @@ data class CompactionResultSummary(
     val tempFilesDeleted: Int,
     val freedTempBytes: Long
 )
+
+data class BackupCleanupSummary(
+    val deletedLocalCount: Int = 0,
+    val deletedSafCount: Int = 0,
+    val deletedDriveCount: Int = 0,
+    val deletedLogCount: Int = 0,
+    val freedBytes: Long = 0L
+) {
+    val totalDeletedFiles: Int
+        get() = deletedLocalCount + deletedSafCount + deletedDriveCount
+}
+
+data class CompleteWipeSummary(
+    val deletedFilesCount: Int = 0,
+    val deletedSafFilesCount: Int = 0,
+    val freedBytes: Long = 0L
+)
+

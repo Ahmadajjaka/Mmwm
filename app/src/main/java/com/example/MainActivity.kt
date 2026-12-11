@@ -334,6 +334,11 @@ private fun MainAppShell(
     val lastCompletedInvoice by posVm.lastCompletedInvoice.collectAsStateWithLifecycle()
     val lastCompletedCustomerInfo by posVm.lastCompletedCustomerInfo.collectAsStateWithLifecycle()
 
+    val ocrModelManager = remember(context) {
+        com.example.core.ocr.HighAccuracyOcrModelManager.shared(context.applicationContext)
+    }
+    val highAccuracyOcrState by ocrModelManager.state.collectAsStateWithLifecycle()
+
     val snackbarHostState = remember { SnackbarHostState() }
     var promptedNotificationPerm by rememberSaveable { mutableStateOf(false) }
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -368,6 +373,13 @@ private fun MainAppShell(
             bulkImportVm.clearMessage()
         }
     }
+    LaunchedEffect(highAccuracyOcrState.statusMessage, highAccuracyOcrState.errorMessage) {
+        val msg = highAccuracyOcrState.statusMessage ?: highAccuracyOcrState.errorMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            ocrModelManager.clearStatusMessage()
+        }
+    }
     LaunchedEffect(posMsg) {
         posMsg?.let {
             snackbarHostState.showSnackbar(it)
@@ -399,51 +411,80 @@ private fun MainAppShell(
         }
     }
 
+    suspend fun safeShareChooser(intent: Intent, title: String) {
+        val launched = runCatching {
+            context.startActivity(Intent.createChooser(intent, title))
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            snackbarHostState.showSnackbar("تعذر فتح نافذة المشاركة: لا يوجد تطبيق متاح على الجهاز")
+        }
+    }
+
     LaunchedEffect(posPdf) {
         posPdf?.let { file ->
-            context.startActivity(Intent.createChooser(pdfGenerator.buildSharePdfIntent(file), "مشاركة فاتورة PDF"))
+            runCatching { pdfGenerator.buildSharePdfIntent(file) }
+                .onSuccess { intent -> safeShareChooser(intent, "مشاركة فاتورة PDF") }
+                .onFailure { snackbarHostState.showSnackbar("تعذر تجهيز ملف PDF للمشاركة") }
             posVm.clearGeneratedPdf()
         }
     }
     LaunchedEffect(invQrPdf) {
         invQrPdf?.let { file ->
-            context.startActivity(Intent.createChooser(pdfGenerator.buildSharePdfIntent(file), "مشاركة / طباعة ملصقات QR"))
+            runCatching { pdfGenerator.buildSharePdfIntent(file) }
+                .onSuccess { intent -> safeShareChooser(intent, "مشاركة / طباعة ملصقات QR") }
+                .onFailure { snackbarHostState.showSnackbar("تعذر تجهيز ملصقات QR للمشاركة") }
             invVm.clearGeneratedQrPdf()
         }
     }
     LaunchedEffect(invMovementsPdf) {
         invMovementsPdf?.let { file ->
-            context.startActivity(Intent.createChooser(pdfGenerator.buildSharePdfIntent(file), "مشاركة تقرير حركات المخزون PDF"))
+            runCatching { pdfGenerator.buildSharePdfIntent(file) }
+                .onSuccess { intent -> safeShareChooser(intent, "مشاركة تقرير حركات المخزون PDF") }
+                .onFailure { snackbarHostState.showSnackbar("تعذر تجهيز تقرير حركات المخزون للمشاركة") }
             invVm.clearGeneratedMovementsPdf()
         }
     }
     LaunchedEffect(posWhatsAppReq) {
         posWhatsAppReq?.let { req ->
-            WhatsAppShareHelper.shareToWhatsApp(context, req)
+            val ok = WhatsAppShareHelper.shareToWhatsApp(context, req)
             posVm.clearWhatsAppShare()
+            if (!ok) {
+                snackbarHostState.showSnackbar("تعذر فتح تطبيق واتساب أو نافذة المشاركة")
+            }
         }
     }
     LaunchedEffect(backofficeWhatsAppReq) {
         backofficeWhatsAppReq?.let { req ->
-            WhatsAppShareHelper.shareToWhatsApp(context, req)
+            val ok = WhatsAppShareHelper.shareToWhatsApp(context, req)
             backofficeVm.clearWhatsAppShare()
+            if (!ok) {
+                snackbarHostState.showSnackbar("تعذر فتح تطبيق واتساب أو نافذة المشاركة")
+            }
         }
     }
     LaunchedEffect(backofficePdf) {
         backofficePdf?.let { file ->
-            context.startActivity(Intent.createChooser(pdfGenerator.buildSharePdfIntent(file), "مشاركة مستند PDF"))
+            runCatching { pdfGenerator.buildSharePdfIntent(file) }
+                .onSuccess { intent -> safeShareChooser(intent, "مشاركة مستند PDF") }
+                .onFailure { snackbarHostState.showSnackbar("تعذر تجهيز مستند PDF للمشاركة") }
             backofficeVm.clearPdf()
         }
     }
     LaunchedEffect(backofficeShareFile) {
         backofficeShareFile?.let { (file, mime) ->
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = mime
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }.onSuccess { intent ->
+                safeShareChooser(intent, "مشاركة التقرير")
+            }.onFailure {
+                snackbarHostState.showSnackbar("تعذر تجهيز ملف التقرير للمشاركة")
             }
-            context.startActivity(Intent.createChooser(intent, "مشاركة التقرير"))
             backofficeVm.clearShareFile()
         }
     }
@@ -482,13 +523,18 @@ private fun MainAppShell(
     LaunchedEffect(portabilityShareableFile, moreSubScreen) {
         if (moreSubScreen == MoreSubScreen.BACKUP_RESTORE) {
             val share = portabilityShareableFile ?: return@LaunchedEffect
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = share.mimeType
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
+                Intent(Intent.ACTION_SEND).apply {
+                    type = share.mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }.onSuccess { intent ->
+                safeShareChooser(intent, "مشاركة نسخة JSON")
+            }.onFailure {
+                snackbarHostState.showSnackbar("تعذر تجهيز ملف JSON للمشاركة")
             }
-            context.startActivity(Intent.createChooser(intent, "مشاركة نسخة JSON"))
             portabilityVm.clearShareableFile()
         }
     }
@@ -766,6 +812,12 @@ private fun MainAppShell(
                         onConfirmJsonImport = { portabilityVm.confirmJsonImport(it) },
                         onClearJsonInspection = { portabilityVm.clearInspectedJsonBundle() },
                         onDeleteLocalStorePreservingAuth = { dashVm.deleteLocalStoreDataPreservingAuth() },
+                        onPruneOldBackups = { dashVm.pruneOldBackupsNow() },
+                        onWipeAllDeviceFiles = {
+                            dashVm.wipeAllDataFromDevice {
+                                sessionViewModel.handleLocalDatabaseReset()
+                            }
+                        },
                         onVerifyAdminPin = verifyAdminPinFn
                     )
                 }
@@ -882,7 +934,12 @@ private fun MainAppShell(
                         openAdvisorModelManager = true
                         moreSubScreen = MoreSubScreen.AI_ADVISOR
                     },
-                    onToggleGzipBackupCompression = { dashVm.setCompressLocalBackups(it) }
+                    onToggleGzipBackupCompression = { dashVm.setCompressLocalBackups(it) },
+                    highAccuracyOcrState = highAccuracyOcrState,
+                    onDownloadHighAccuracyOcr = { ocrModelManager.startDownload() },
+                    onCancelHighAccuracyOcrDownload = { ocrModelManager.cancelDownload() },
+                    onToggleHighAccuracyOcr = { enabled -> ocrModelManager.setEnabled(enabled) },
+                    onDeleteHighAccuracyOcr = { ocrModelManager.deleteDownloadedModels() }
                 )
                 MoreSubScreen.MENU -> Unit
             }

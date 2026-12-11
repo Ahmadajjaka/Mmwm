@@ -24,6 +24,7 @@ import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.PrinterConnectionType
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
+import com.example.domain.model.UserRole
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -495,6 +496,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun updateItemQuantity(productId: String, newQty: Double) {
+        if (!newQty.isFinite()) return
         if (newQty <= 0.0) {
             _cart.value = _cart.value.filterNot { it.productId == productId }
             return
@@ -511,9 +513,18 @@ class PosViewModel @Inject constructor(
     }
 
     fun updateItemPriceAndDiscount(productId: String, newPrice: Double, newDiscount: Double) {
+        val session = authRepository.activeSession.value
+        if (session == null || (session.role != UserRole.ADMIN && !session.permissions.canEditPrices)) {
+            _statusMessage.value = "تعديل الأسعار أو الخصم محصور بالمدير أو المخوّلين فقط"
+            return
+        }
+        if (!newPrice.isFinite() || newPrice < 0.0 || !newDiscount.isFinite() || newDiscount < 0.0) {
+            _statusMessage.value = "قيمة السعر أو الخصم غير صالحة"
+            return
+        }
         _cart.value = _cart.value.map { item ->
             if (item.productId == productId) {
-                item.copy(unitPrice = newPrice.coerceAtLeast(0.0), discountAmount = newDiscount.coerceAtLeast(0.0))
+                item.copy(unitPrice = newPrice, discountAmount = newDiscount)
             } else item
         }
     }
@@ -631,10 +642,15 @@ class PosViewModel @Inject constructor(
             return
         }
 
+        val paidVal = state.paidAmountText.toDoubleOrNull() ?: 0.0
+        val discVal = state.invoiceDiscountText.toDoubleOrNull() ?: 0.0
+        if (!paidVal.isFinite() || paidVal < 0.0 || !discVal.isFinite() || discVal < 0.0) {
+            _statusMessage.value = "قيم الدفع أو الخصم المدخلة غير صالحة"
+            return
+        }
+
         viewModelScope.launch {
             _isSubmitting.value = true
-            val paidVal = state.paidAmountText.toDoubleOrNull() ?: 0.0
-            val discVal = state.invoiceDiscountText.toDoubleOrNull() ?: 0.0
             val cust = state.selectedCustomerId?.let { transactionRepository.getCustomerById(it) }
 
             transactionRepository.completeSale(

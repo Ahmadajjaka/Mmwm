@@ -21,6 +21,7 @@ import com.example.data.repository.TransactionRepository
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PrinterConnectionType
 import com.example.domain.model.StockStatus
+import com.example.domain.model.UserRole
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -353,6 +354,10 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun exportStockMovementsCsv(uri: Uri, movements: List<StockMovementEntity>) {
+        if (authRepository.activeSession.value == null) {
+            _statusMessage.value = "يجب تسجيل الدخول أولاً"
+            return
+        }
         viewModelScope.launch {
             csvHandler.exportStockMovementsCsv(uri, movements)
                 .onSuccess { _statusMessage.value = "تم تصدير سجل حركات المخزون بصيغة CSV بنجاح ✓" }
@@ -361,6 +366,10 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun generateStockMovementsPdf(movements: List<StockMovementEntity>, filterLabel: String) {
+        if (authRepository.activeSession.value == null) {
+            _statusMessage.value = "يجب تسجيل الدخول أولاً"
+            return
+        }
         viewModelScope.launch {
             val prefs = preferencesRepository.preferences.first()
             runCatching {
@@ -438,9 +447,19 @@ class InventoryViewModel @Inject constructor(
     fun observeProductMovements(productId: String): Flow<List<StockMovementEntity>> =
         inventoryRepository.observeProductMovements(productId)
 
+    private fun requireInventoryEditSession(): com.example.data.repository.ActiveSession? {
+        val session = authRepository.activeSession.value
+        if (session == null || (session.role != UserRole.ADMIN && !session.permissions.canEditPrices)) {
+            _statusMessage.value = "تعديل الأصناف والأسعار والجرد محصور بالمدير أو المخوّلين فقط"
+            return null
+        }
+        return session
+    }
+
     fun saveProduct(product: ProductEntity, isNew: Boolean) {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             inventoryRepository.saveProduct(product, user.id, user.name, isNew)
                 .onSuccess { _statusMessage.value = if (isNew) "تمت إضافة الصنف بنجاح" else "تم تحديث الصنف" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
@@ -448,8 +467,9 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun saveMultiProducts(products: List<ProductEntity>) {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             val filled = products.map { it.copy(createdBy = user.id) }
             inventoryRepository.insertBulkProducts(filled, user.id, user.name)
                 .onSuccess { count -> _statusMessage.value = "تمت إضافة $count أصناف بنجاح" }
@@ -458,8 +478,9 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun importCsvUri(uri: Uri) {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             val cats = inventoryRepository.categories.first()
             csvHandler.parseProductsCsv(uri, cats, user.id)
                 .onSuccess { parsed ->
@@ -472,8 +493,9 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun deleteProduct(productId: String) {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             inventoryRepository.softDeleteProduct(productId, user.id, user.name)
                 .onSuccess { _statusMessage.value = "تم حذف الصنف من القائمة" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
@@ -481,8 +503,9 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun addCategory(name: String, colorHex: String = "#1C377E") {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             inventoryRepository.addCategory(name, colorHex, user.id)
                 .onSuccess { _statusMessage.value = "تمت إضافة التصنيف: ${it.name}" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
@@ -494,22 +517,27 @@ class InventoryViewModel @Inject constructor(
         applyGlobally: Boolean,
         applyToAllProducts: Boolean = false
     ) {
+        val session = authRepository.activeSession.value
+        if (session == null || session.role != UserRole.ADMIN) {
+            _statusMessage.value = "تعديل حد النقص العام محصور بحساب المدير فقط"
+            return
+        }
+        if (!threshold.isFinite() || threshold < 0.0) {
+            _statusMessage.value = "قيمة حد النقص غير صالحة"
+            return
+        }
         val clean = threshold.coerceAtLeast(0.0)
         viewModelScope.launch {
             preferencesRepository.updateLowStockThreshold(clean, applyGlobally)
             if (applyToAllProducts) {
-                val user = authRepository.activeSession.value?.user
-                if (user != null) {
-                    inventoryRepository.applyLowStockThresholdToAllProducts(clean, user.id, user.name)
-                        .onSuccess { count ->
-                            _statusMessage.value = "تم تحديث حد النقص ($clean) وتطبيقه على $count صنف ✓"
-                        }
-                        .onFailure {
-                            _statusMessage.value = "تم حفظ حد النقص العام، تعذر تعميمه على الأصناف"
-                        }
-                } else {
-                    _statusMessage.value = "تم تحديث حد النقص العام بنجاح ✓"
-                }
+                val user = session.user
+                inventoryRepository.applyLowStockThresholdToAllProducts(clean, user.id, user.name)
+                    .onSuccess { count ->
+                        _statusMessage.value = "تم تحديث حد النقص ($clean) وتطبيقه على $count صنف ✓"
+                    }
+                    .onFailure {
+                        _statusMessage.value = "تم حفظ حد النقص العام، تعذر تعميمه على الأصناف"
+                    }
             } else {
                 _statusMessage.value = "تم تحديث حد النقص العام بنجاح ✓"
             }
@@ -517,14 +545,17 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun loadRepricePreview(categoryId: String?, deltaPercent: Double) {
+        if (requireInventoryEditSession() == null) return
+        if (!deltaPercent.isFinite()) return
         viewModelScope.launch {
             _repricePreview.value = inventoryRepository.previewBatchReprice(categoryId, deltaPercent)
         }
     }
 
     fun applyBatchReprice(categoryId: String?, deltaPercent: Double) {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             inventoryRepository.applyBatchReprice(categoryId, deltaPercent, user.id, user.name)
                 .onSuccess { count ->
                     _repricePreview.value = emptyList()
@@ -535,8 +566,9 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun recordStocktake(productId: String, actualQty: Double, note: String?) {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             inventoryRepository.adjustStockByCount(productId, actualQty, note, user.id, user.name)
                 .onSuccess { delta ->
                     val label = if (delta < 0) "تم تسجيل نقص جرد كخسارة" else "تمت مطابقة الجرد وتحديث الكمية"
@@ -554,8 +586,9 @@ class InventoryViewModel @Inject constructor(
         updatedWholesalePrice: Double?,
         updatedWholesaleCurrency: CurrencyCode?
     ) {
+        val session = requireInventoryEditSession() ?: return
+        val user = session.user
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
             inventoryRepository.mergeProducts(
                 primaryProductId = primaryProductId,
                 secondaryProductId = secondaryProductId,

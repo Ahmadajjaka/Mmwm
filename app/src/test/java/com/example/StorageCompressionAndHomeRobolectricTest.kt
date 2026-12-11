@@ -19,6 +19,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.backup.BackupManager
 import com.example.data.backup.JsonDatabasePortabilityManager
 import com.example.data.local.MamoDatabase
+import com.example.data.local.entity.BackupLogEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.UserEntity
@@ -31,6 +32,7 @@ import com.example.domain.model.SqliteHealthReport
 import com.example.domain.model.StorageUsageSnapshot
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
+import com.example.ui.screens.BackupAndRestoreScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MoreMenuScreen
 import com.example.ui.screens.MoreSubScreen
@@ -472,4 +474,189 @@ class StorageCompressionAndHomeRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("bulk_pick_file_btn").assertIsDisplayed()
     }
+
+    @Test
+    fun backupDeduplication_skipsIdenticalSnapshot_andCreatesNewOneAfterDataChange() = runTest {
+        seedSampleData()
+        prefsRepo.recordLocalBackupSignature("")
+        prefsRepo.setCompressLocalBackups(true)
+
+        val first = backupManager.createLocalBackup(createdBy = "TEST").getOrThrow()
+        assertEquals("SUCCESS", first.status)
+        val countAfterFirst = backupManager.listLocalBackupFiles().size
+        assertEquals(1, countAfterFirst)
+
+        // Second backup with zero database changes must be skipped cleanly (no duplicate file or log)
+        val second = backupManager.createLocalBackup(createdBy = "TEST").getOrThrow()
+        assertEquals(BackupManager.STATUS_SKIPPED_UNCHANGED, second.status)
+        assertEquals(first.fileName, second.fileName)
+        assertEquals(1, backupManager.listLocalBackupFiles().size)
+        assertEquals(1, db.systemDao().getAllBackupLogsOnce().size)
+
+        // Mutate product quantity, wait >1s for unique timestamp filename, then backup -> creates new file
+        val existingProd = db.inventoryDao().getProductById("p-1")!!
+        db.inventoryDao().insertProduct(existingProd.copy(quantity = 99.0))
+        Thread.sleep(1050)
+
+        val third = backupManager.createLocalBackup(createdBy = "TEST").getOrThrow()
+        assertEquals("SUCCESS", third.status)
+        assertEquals(2, backupManager.listLocalBackupFiles().size)
+        assertEquals(2, db.systemDao().getAllBackupLogsOnce().size)
+    }
+
+    @Test
+    fun pruneOldBackups_deletesBackupsOlderThanOneMonth_andExcessOldSafetyFiles() = runTest {
+        seedSampleData()
+        val now = System.currentTimeMillis()
+        val fortyDaysAgo = now - (40L * 24L * 60L * 60L * 1000L)
+        val fiveDaysAgo = now - (5L * 24L * 60L * 60L * 1000L)
+
+        val dir = backupManager.backupDirectory()
+        val oldMonthlyBackup = File(dir, "MAMO_BACKUP_2026-01-01_100000.db.gz").apply {
+            writeBytes(ByteArray(256) { 1 })
+            setLastModified(fortyDaysAgo)
+        }
+        val oldMonthlySafety = File(dir, "MAMO_SAFETY_PRE_RESTORE_2026-01-02_100000.db").apply {
+            writeBytes(ByteArray(256) { 2 })
+            setLastModified(fortyDaysAgo)
+        }
+        val recentBackup = File(dir, "MAMO_BACKUP_2026-12-05_100000.db.gz").apply {
+            writeBytes(ByteArray(256) { 3 })
+            setLastModified(fiveDaysAgo)
+        }
+        // Create 4 recent safety backups; max safety backups kept should trim oldest 1 (keep 3)
+        val safetyFiles = (1..4).map { idx ->
+            File(dir, "MAMO_SAFETY_PRE_RESTORE_2026-12-0${idx}_100000.db").apply {
+                writeBytes(ByteArray(128) { idx.toByte() })
+                setLastModified(fiveDaysAgo + (idx * 60_000L))
+            }
+        }
+
+        db.systemDao().insertBackupLog(
+            BackupLogEntity(
+                id = "old-log",
+                backupType = "LOCAL",
+                fileName = oldMonthlyBackup.name,
+                filePathOrUri = oldMonthlyBackup.absolutePath,
+                sizeBytes = 256L,
+                recordCount = 1L,
+                integrityPassed = true,
+                status = "SUCCESS",
+                createdBy = "TEST",
+                createdAt = fortyDaysAgo
+            )
+        )
+        db.systemDao().insertBackupLog(
+            BackupLogEntity(
+                id = "recent-log",
+                backupType = "LOCAL",
+                fileName = recentBackup.name,
+                filePathOrUri = recentBackup.absolutePath,
+                sizeBytes = 256L,
+                recordCount = 1L,
+                integrityPassed = true,
+                status = "SUCCESS",
+                createdBy = "TEST",
+                createdAt = fiveDaysAgo
+            )
+        )
+
+        val summary = backupManager.pruneOldBackups(nowMs = now)
+        assertFalse(oldMonthlyBackup.exists())
+        assertFalse(oldMonthlySafety.exists())
+        assertTrue(recentBackup.exists())
+        assertFalse(safetyFiles.first().exists())
+        assertTrue(safetyFiles.drop(1).all { it.exists() })
+        assertEquals(3, summary.deletedLocalCount)
+        assertEquals(1, summary.deletedLogCount)
+        val remainingLogs = db.systemDao().getAllBackupLogsOnce()
+        assertEquals(listOf("recent-log"), remainingLogs.map { it.id })
+    }
+
+    @Test
+    fun wipeAllDataAndDeviceFiles_erasesDatabaseBackupsExportsAndPreferencesWithoutSafetyCopy() = runTest {
+        seedSampleData()
+        prefsRepo.updateStoreProfile("متجر تجريبي", "فرع 1", "0999", "حلب", "شكراً")
+        prefsRepo.setDriveAccountEmail("owner@gmail.com")
+        backupManager.createLocalBackup(createdBy = "TEST").getOrThrow()
+        assertTrue(backupManager.listLocalBackupFiles().isNotEmpty())
+
+        val exportsFile = File(File(context.cacheDir, "exports").apply { mkdirs() }, "inv.pdf").apply {
+            writeBytes(ByteArray(512) { 7 })
+        }
+        val ocrFile = File(File(context.filesDir, "tesseract").apply { mkdirs() }, "ara.traineddata").apply {
+            writeBytes(ByteArray(512) { 8 })
+        }
+
+        val summary = backupManager.wipeAllDataAndDeviceFiles().getOrThrow()
+        assertTrue(summary.deletedFilesCount >= 3)
+        assertEquals(0L, db.systemDao().countProducts())
+        assertEquals(0, db.userDao().countAdmins())
+        assertTrue(backupManager.listLocalBackupFiles().isEmpty())
+        assertFalse(exportsFile.exists())
+        assertFalse(ocrFile.exists())
+
+        val clearedPrefs = prefsRepo.preferences.first()
+        assertEquals("", clearedPrefs.driveAccountEmail)
+        assertEquals("", clearedPrefs.lastLocalBackupSignature)
+        assertEquals("متجر خردوات المامو", clearedPrefs.storeName)
+    }
+
+    @Test
+    fun backupAndRestoreScreen_triggersPruneAndFullDeviceWipeDoubleConfirmation() {
+        var pruneClicked = false
+        var fullDeviceWipeClicked = false
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                BackupAndRestoreScreen(
+                    dashboardState = DashboardUiState(isLoading = false),
+                    prefs = AppPreferences(),
+                    firebaseUser = null,
+                    isBusy = false,
+                    backupManager = backupManager,
+                    pendingDriveConsent = null,
+                    onBack = {},
+                    onOpenRestoreScreen = {},
+                    onRefreshHealth = {},
+                    onLinkGoogle = {},
+                    onSetSafFolder = {},
+                    onTestSafFolder = {},
+                    onRunLocalBackup = {},
+                    onDeleteLocalEntry = {},
+                    onUpdateAutoBackupConfig = { _, _, _, _, _, _ -> },
+                    onToggleFirebaseCloud = {},
+                    onDeleteLocalStoreDatabase = {},
+                    onDeleteFirebaseCloudData = {},
+                    onDriveAction = { _, _ -> },
+                    onDriveConsentResult = { _, _ -> },
+                    onPruneOldBackups = { pruneClicked = true },
+                    onWipeAllDeviceFiles = { fullDeviceWipeClicked = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("backup_settings_list")
+            .performScrollToNode(hasTestTag("prune_old_backups_btn"))
+        composeRule.onNodeWithTag("prune_old_backups_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(pruneClicked)
+
+        composeRule.onNodeWithTag("backup_settings_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("wipe_all_device_files_btn")))
+        composeRule.onNodeWithTag("wipe_all_device_files_btn").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("wipe_all_files_step1_dialog").assertExists()
+        assertFalse(fullDeviceWipeClicked)
+        composeRule.onNodeWithTag("wipe_all_files_step1_next").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("wipe_all_files_step2_dialog").assertExists()
+        composeRule.onNodeWithTag("wipe_all_files_step2_confirm").performClick()
+        composeRule.waitForIdle()
+        assertTrue(fullDeviceWipeClicked)
+    }
 }
+

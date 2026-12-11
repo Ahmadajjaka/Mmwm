@@ -47,7 +47,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -210,15 +212,36 @@ class JsonDatabasePortabilityManager @Inject constructor(
         }
     }
 
+    private fun readBoundedBytes(input: InputStream, maxBytes: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException(
+                    "حجم ملف JSON يتجاوز الحد الأقصى المسموح (${maxBytes / (1024L * 1024L)} MB)"
+                )
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     suspend fun inspectJsonUri(uri: Uri): Result<JsonPortableDatabaseBundle> = withContext(Dispatchers.IO) {
         runCatching {
-            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("تعذر قراءة ملف JSON المحدد")
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use {
+                readBoundedBytes(it, MAX_IMPORT_JSON_BYTES)
+            } ?: error("تعذر قراءة ملف JSON المحدد")
             val isGzip = rawBytes.size >= 2 &&
                 (rawBytes[0].toInt() and 0xFF) == 0x1F &&
                 (rawBytes[1].toInt() and 0xFF) == 0x8B
             val raw = if (isGzip) {
-                GZIPInputStream(rawBytes.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                GZIPInputStream(rawBytes.inputStream()).use { gzIn ->
+                    readBoundedBytes(gzIn, MAX_IMPORT_JSON_BYTES).toString(Charsets.UTF_8)
+                }
             } else {
                 rawBytes.toString(Charsets.UTF_8)
             }
@@ -306,6 +329,8 @@ class JsonDatabasePortabilityManager @Inject constructor(
                 if (bundle.backupLogs.isNotEmpty()) systemDao.insertBackupLogs(bundle.backupLogs.map { it.toEntity() })
             }
 
+            backupManager.resetBackupSignaturesAfterRestore()
+
             JsonImportResultSummary(
                 mode = mode,
                 totalRecordsImported = bundle.totalRecordCount(),
@@ -313,6 +338,10 @@ class JsonDatabasePortabilityManager @Inject constructor(
                 safetyBackupPath = safetyFile.absolutePath
             )
         }
+    }
+
+    companion object {
+        const val MAX_IMPORT_JSON_BYTES = 64L * 1024L * 1024L
     }
 }
 

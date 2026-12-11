@@ -45,6 +45,9 @@ class AutoBackupWorker @AssistedInject constructor(
         val prefs = preferencesRepository.preferences.first()
         val cloudSyncOnly = inputData.getBoolean(KEY_CLOUD_SYNC_ONLY, false)
 
+        // Always prune expired (> 1 month) and excess old local/SAF backups periodically
+        runCatching { backupManager.pruneOldBackups() }
+
         if (!cloudSyncOnly && !prefs.autoBackupEnabled) {
             return Result.success()
         }
@@ -68,6 +71,7 @@ class AutoBackupWorker @AssistedInject constructor(
 
         var driveConsentNeeded = false
         var drivePassphraseMissing = false
+        var driveNewBackupUploaded = false
 
         val driveSynced = if (
             prefs.firebaseCloudEnabled &&
@@ -91,7 +95,7 @@ class AutoBackupWorker @AssistedInject constructor(
                         .getOrNull()
                 ) {
                     is DriveAuthState.Authorized -> {
-                        backupManager.uploadEncryptedBackupToGoogleDrive(
+                        val driveRes = backupManager.uploadEncryptedBackupToGoogleDrive(
                             accessToken = authState.accessToken,
                             backupType = if (cloudSyncOnly) {
                                 "SYNC_AFTER_IMPORT"
@@ -99,7 +103,10 @@ class AutoBackupWorker @AssistedInject constructor(
                                 "AUTO_DRIVE"
                             },
                             createdBy = "WORK_MANAGER"
-                        ).isSuccess
+                        )
+                        driveNewBackupUploaded =
+                            driveRes.getOrNull()?.status == "SUCCESS"
+                        driveRes.isSuccess
                     }
 
                     is DriveAuthState.NeedsConsent -> {
@@ -120,7 +127,7 @@ class AutoBackupWorker @AssistedInject constructor(
         }
 
         if (cloudSyncOnly) {
-            if (driveSynced) {
+            if (driveNewBackupUploaded) {
                 systemDao.insertNotification(
                     NotificationEntity(
                         title = "مزامنة سحابية بعد الاستيراد",
@@ -133,28 +140,35 @@ class AutoBackupWorker @AssistedInject constructor(
             return Result.success()
         }
 
-        if (localResult?.isSuccess == true) {
-            val msg = when {
-                driveSynced ->
-                    "تم حفظ نسخة محلية ونسخة مشفرة على Google Drive (${prefs.driveAccountEmail.ifBlank { "الحساب المربوط" }}) بنجاح."
+        val localLog = localResult?.getOrNull()
+        if (localLog != null) {
+            val createdNewLocal = localLog.status == "SUCCESS"
+            if (createdNewLocal || driveNewBackupUploaded || driveConsentNeeded || drivePassphraseMissing) {
+                val msg = when {
+                    createdNewLocal && driveNewBackupUploaded ->
+                        "تم حفظ نسخة محلية ونسخة مشفرة على Google Drive (${prefs.driveAccountEmail.ifBlank { "الحساب المربوط" }}) بنجاح."
 
-                driveConsentNeeded ->
-                    "تم حفظ نسخة محلية بنجاح، لكن Google Drive (${prefs.driveAccountEmail}) يحتاج تجديد الموافقة من إعدادات النسخ."
+                    driveNewBackupUploaded ->
+                        "تم رفع نسخة محلية محدثة ومشفرة إلى Google Drive بنجاح."
 
-                drivePassphraseMissing ->
-                    "تم حفظ نسخة محلية بنجاح. يرجى تعيين كلمة سر التشفير لتفعيل الرفع التلقائي إلى Google Drive."
+                    driveConsentNeeded ->
+                        "تم حفظ النسخة المحلية، لكن Google Drive (${prefs.driveAccountEmail}) يحتاج تجديد الموافقة من إعدادات النسخ."
 
-                else ->
-                    "تم حفظ نسخة احتياطية محلية بنجاح."
-            }
+                    drivePassphraseMissing ->
+                        "يرجى تعيين كلمة سر التشفير لتفعيل الرفع التلقائي إلى Google Drive."
 
-            systemDao.insertNotification(
-                NotificationEntity(
-                    title = "نسخ احتياطي تلقائي",
-                    message = msg,
-                    type = "BACKUP"
+                    else ->
+                        "تم حفظ نسخة احتياطية محلية بنجاح."
+                }
+
+                systemDao.insertNotification(
+                    NotificationEntity(
+                        title = "نسخ احتياطي تلقائي",
+                        message = msg,
+                        type = "BACKUP"
+                    )
                 )
-            )
+            }
 
             return Result.success()
         }

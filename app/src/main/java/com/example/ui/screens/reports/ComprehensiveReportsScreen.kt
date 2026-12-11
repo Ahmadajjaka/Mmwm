@@ -132,13 +132,19 @@ fun ComprehensiveReportsScreen(
 
     LaunchedEffect(shareableFile) {
         val share = shareableFile ?: return@LaunchedEffect
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = share.mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val launched = runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = share.mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            snackbarHostState.showSnackbar("تعذر فتح نافذة مشاركة الملف")
         }
-        context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
         viewModel.clearShareableFile()
     }
 

@@ -49,6 +49,7 @@ import com.example.domain.model.ProfitFormulaMode
 import com.example.domain.model.SafFolderTestResult
 import com.example.domain.model.SqliteHealthReport
 import com.example.domain.model.StorageUsageSnapshot
+import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPerformanceRow
 import com.example.workers.WorkScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -277,6 +278,35 @@ class DashboardViewModel @Inject constructor(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    @Volatile
+    private var currentPrefs: AppPreferences = AppPreferences()
+
+    init {
+        viewModelScope.launch {
+            preferencesRepository.preferences.collect { prefs ->
+                currentPrefs = prefs
+            }
+        }
+    }
+
+    private fun requireAdminSession(actionLabel: String): com.example.data.repository.ActiveSession? {
+        val session = authRepository.activeSession.value
+        if (session == null || session.role != UserRole.ADMIN) {
+            _statusMessage.value = "هذه العملية محصورة بحساب المدير فقط ($actionLabel)"
+            return null
+        }
+        return session
+    }
+
+    private fun requirePriceEditSession(actionLabel: String): com.example.data.repository.ActiveSession? {
+        val session = authRepository.activeSession.value
+        if (session == null || (session.role != UserRole.ADMIN && !session.permissions.canEditPrices)) {
+            _statusMessage.value = "لا تملك صلاحية تنفيذ هذه العملية ($actionLabel)"
+            return null
+        }
+        return session
+    }
+
     val homeState: StateFlow<HomeSummaryUiState> = combine(
         transactionRepository.salesInvoices,
         transactionRepository.returns,
@@ -503,6 +533,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun setCompressLocalBackups(enabled: Boolean) {
+        if (requireAdminSession("إعدادات ضغط النسخ") == null) return
         viewModelScope.launch {
             preferencesRepository.setCompressLocalBackups(enabled)
             _statusMessage.value = if (enabled) {
@@ -514,6 +545,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun purgeTempCacheFiles() {
+        if (requireAdminSession("تنظيف الملفات المؤقتة") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             val (deletedCount, freedBytes) = backupManager.purgeTemporaryCaches()
@@ -528,12 +560,13 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun compactDatabaseAndCleanCaches(purgeTemp: Boolean = true) {
+        val session = requireAdminSession("ضغط قاعدة البيانات") ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val user = authRepository.activeSession.value?.user
+            val user = session.user
             backupManager.compactAndVacuumDatabase(
-                operatorUserId = user?.id ?: "ADMIN",
-                operatorUserName = user?.name ?: "الإدارة",
+                operatorUserId = user.id,
+                operatorUserName = user.name,
                 purgeTempFiles = purgeTemp
             ).onSuccess { summary ->
                 _lastCompactionResult.value = summary
@@ -590,6 +623,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun saveSafBackupFolder(uri: Uri) {
+        if (requireAdminSession("تحديد مجلد SAF") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             val res = backupManager.saveSafBackupFolder(uri)
@@ -601,6 +635,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun testSafFolder() {
+        if (requireAdminSession("فحص مجلد SAF") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             val res = backupManager.testSafFolderReadWrite()
@@ -618,6 +653,7 @@ class DashboardViewModel @Inject constructor(
         retention: Int,
         backupOnAppClose: Boolean
     ) {
+        if (requireAdminSession("إعدادات النسخ التلقائي") == null) return
         viewModelScope.launch {
             val effectiveHours = if (frequency == AutoBackupFrequency.CUSTOM_HOURS) {
                 intervalHours.coerceIn(1, 720)
@@ -647,6 +683,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun setFirebaseCloudEnabled(enabled: Boolean) {
+        if (requireAdminSession("إعدادات النسخ السحابي") == null) return
         viewModelScope.launch {
             preferencesRepository.setFirebaseCloudEnabled(enabled)
             if (!enabled) {
@@ -661,6 +698,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun selectDriveAccount(email: String, callerContext: Context = context) {
+        if (requireAdminSession("ربط حساب Drive") == null) return
         val clean = email.trim()
         if (clean.isBlank()) return
         viewModelScope.launch {
@@ -675,6 +713,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun unlinkDriveAccount() {
+        if (requireAdminSession("فك ربط Drive") == null) return
         viewModelScope.launch {
             backupManager.unlinkDriveAccountOnly()
             _driveAuthorized.value = false
@@ -685,6 +724,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun saveCloudBackupPassphrase(passphrase: String) {
+        if (requireAdminSession("كلمة سر النسخ السحابي") == null) return
         val clean = passphrase.trim()
         if (clean.length < BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH) {
             _statusMessage.value = "يجب أن تتكون كلمة سر التشفير من ${BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH} أحرف على الأقل."
@@ -697,8 +737,9 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun updateDailyRate(rate: Double, note: String? = null) {
+        val session = requirePriceEditSession("تحديث سعر الصرف") ?: return
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
+            val user = session.user
             inventoryRepository.saveDailyExchangeRate(rate, note, user.id, user.name)
                 .onSuccess { _statusMessage.value = "تم تحديث سعر الصرف اليومي بنجاح" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
@@ -706,8 +747,9 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun updateRateForDate(dateKey: String, rate: Double, note: String? = null) {
+        val session = requirePriceEditSession("تعديل سعر الصرف") ?: return
         viewModelScope.launch {
-            val user = authRepository.activeSession.value?.user ?: return@launch
+            val user = session.user
             inventoryRepository.saveDailyExchangeRate(rate, note, user.id, user.name, dateKey = dateKey)
                 .onSuccess { _statusMessage.value = "تم تثبيت سعر الصرف ليوم $dateKey بنجاح ✓" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
@@ -715,12 +757,17 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun runLocalBackup() {
+        val session = requireAdminSession("إنشاء نسخة احتياطية") ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val user = authRepository.activeSession.value?.user
-            backupManager.createLocalBackup(createdBy = user?.name ?: "ADMIN")
-                .onSuccess {
-                    _statusMessage.value = "تم حفظ النسخة (${it.fileName}) والتحقق من سلامتها ✓"
+            val user = session.user
+            backupManager.createLocalBackup(createdBy = user.name)
+                .onSuccess { log ->
+                    _statusMessage.value = if (log.status == BackupManager.STATUS_SKIPPED_UNCHANGED) {
+                        "لا توجد تغييرات جديدة منذ آخر نسخة (${log.fileName}) — تم منع التكرار ✓"
+                    } else {
+                        "تم حفظ النسخة (${log.fileName}) والتحقق من سلامتها ✓"
+                    }
                     refreshSqliteHealthAndBackups()
                 }
                 .onFailure { _statusMessage.value = "فشل النسخ المحلي: ${it.localizedMessage}" }
@@ -728,11 +775,33 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun exportDatabaseToSafFile(uri: Uri) {
+    fun pruneOldBackupsNow() {
+        if (requireAdminSession("تنظيف النسخ القديمة") == null) return
         viewModelScope.launch {
             _isBusy.value = true
-            val user = authRepository.activeSession.value?.user
-            backupManager.exportRoomDatabaseToSafFile(uri, createdBy = user?.name ?: "ADMIN")
+            runCatching { backupManager.pruneOldBackups() }
+                .onSuccess { summary ->
+                    val kbFreed = (summary.freedBytes / 1024L).coerceAtLeast(0L)
+                    _statusMessage.value = if (summary.totalDeletedFiles > 0) {
+                        "تم حذف ${summary.totalDeletedFiles} نسخة قديمة أو أقدم من شهر (توفير $kbFreed KB) ✓"
+                    } else {
+                        "لا توجد نسخ قديمة أو أقدم من شهر حالياً ✓"
+                    }
+                    refreshSqliteHealthAndBackups()
+                }
+                .onFailure {
+                    _statusMessage.value = "تعذر تنظيف النسخ القديمة: ${it.localizedMessage}"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun exportDatabaseToSafFile(uri: Uri) {
+        val session = requireAdminSession("تصدير قاعدة البيانات") ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val user = session.user
+            backupManager.exportRoomDatabaseToSafFile(uri, createdBy = user.name)
                 .onSuccess { info ->
                     val sizeKb = (info.sizeBytes / 1024).coerceAtLeast(1)
                     _statusMessage.value = "تم تصدير قاعدة البيانات عبر SAF بنجاح (${info.fileName} • $sizeKb KB • ${info.recordCount} سجل ✓)"
@@ -746,6 +815,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun inspectBackupFile(file: File) {
+        if (requireAdminSession("فحص ملف النسخة") == null) return
         viewModelScope.launch {
             _isInspectingBackup.value = true
             backupManager.inspectLocalFile(file)
@@ -756,6 +826,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun inspectSafBackupUri(uri: Uri) {
+        if (requireAdminSession("فحص ملف النسخة") == null) return
         viewModelScope.launch {
             _isInspectingBackup.value = true
             backupManager.inspectSafUri(uri)
@@ -766,6 +837,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun inspectBackupEntry(entry: LocalBackupEntry) {
+        if (requireAdminSession("فحص ملف النسخة") == null) return
         if (entry.isSaf) {
             inspectSafBackupUri(entry.uriStringOrPath.toUri())
         } else {
@@ -778,6 +850,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun confirmRestoreInspectedBackup(inspection: BackupFileInspection) {
+        if (requireAdminSession("استعادة قاعدة البيانات") == null) return
         if (inspection.uriOrPath.startsWith("content://")) {
             restoreFromSafUri(inspection.uriOrPath.toUri())
         } else {
@@ -786,6 +859,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun deleteLocalBackupEntry(entry: LocalBackupEntry) {
+        if (requireAdminSession("حذف ملف نسخة احتياطية") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             backupManager.deleteLocalBackupEntry(entry)
@@ -804,6 +878,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun restoreLocalBackup(file: File) {
+        if (requireAdminSession("استعادة قاعدة البيانات") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             backupManager.restoreFromLocalFile(file)
@@ -818,6 +893,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun restoreFromSafUri(uri: Uri) {
+        if (requireAdminSession("استعادة قاعدة البيانات") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             backupManager.restoreFromSafUri(uri)
@@ -832,6 +908,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun deleteLocalStoreDatabase(onResetComplete: () -> Unit) {
+        if (requireAdminSession("حذف بيانات المتجر") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             backupManager.clearLocalStoreDatabase()
@@ -848,13 +925,37 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun deleteLocalStoreDataPreservingAuth(onComplete: () -> Unit = {}) {
+    fun wipeAllDataFromDevice(onResetComplete: () -> Unit) {
+        if (requireAdminSession("الحذف الكامل للبيانات والملفات") == null) return
         viewModelScope.launch {
             _isBusy.value = true
-            val user = authRepository.activeSession.value?.user
+            backupManager.wipeAllDataAndDeviceFiles()
+                .onSuccess { summary ->
+                    _driveAuthorized.value = false
+                    _driveBackups.value = emptyList()
+                    _driveError.value = null
+                    _safTestResult.value = null
+                    _inspectedBackup.value = null
+                    val totalRemoved = summary.deletedFilesCount + summary.deletedSafFilesCount
+                    _statusMessage.value = "تم حذف جميع البيانات و$totalRemoved ملف نهائياً من الجهاز ✓"
+                    refreshSqliteHealthAndBackups()
+                    onResetComplete()
+                }
+                .onFailure {
+                    _statusMessage.value = "تعذر الحذف الكامل للبيانات والملفات: ${it.localizedMessage}"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteLocalStoreDataPreservingAuth(onComplete: () -> Unit = {}) {
+        val session = requireAdminSession("حذف بيانات المتجر") ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val user = session.user
             backupManager.clearLocalStoreDataPreservingAuth(
-                operatorUserId = user?.id ?: "ADMIN",
-                operatorUserName = user?.name ?: "الإدارة"
+                operatorUserId = user.id,
+                operatorUserName = user.name
             )
                 .onSuccess { safetyPath ->
                     val fileName = File(safetyPath).name
@@ -870,6 +971,7 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun deleteFirebaseCloudData(accessToken: String? = null, onUnlinked: () -> Unit) {
+        if (requireAdminSession("حذف البيانات السحابية") == null) return
         viewModelScope.launch {
             _isBusy.value = true
             backupManager.clearFirebaseCloudData(accessToken)
@@ -896,6 +998,12 @@ class DashboardViewModel @Inject constructor(
         allowConsentPrompt: Boolean = true,
         callerContext: Context = context
     ) {
+        if (authRepository.activeSession.value?.role != UserRole.ADMIN) {
+            if (allowConsentPrompt) {
+                _statusMessage.value = "عمليات Google Drive محصورة بحساب المدير فقط"
+            }
+            return
+        }
         viewModelScope.launch {
             val prefs = preferencesRepository.preferences.first()
             if (!prefs.firebaseCloudEnabled) {
@@ -956,6 +1064,7 @@ class DashboardViewModel @Inject constructor(
 
     fun onDriveConsentResult(accessToken: String?, errorMessage: String?) {
         _pendingDriveConsent.value = null
+        if (requireAdminSession("تفويض Drive") == null) return
         if (accessToken.isNullOrBlank()) {
             _driveAuthorized.value = false
             val msg = errorMessage ?: "تم إلغاء منح صلاحية Google Drive"
@@ -993,10 +1102,14 @@ class DashboardViewModel @Inject constructor(
                 backupManager.uploadEncryptedBackupToGoogleDrive(
                     accessToken = accessToken,
                     createdBy = user?.name ?: "ADMIN"
-                ).onSuccess {
+                ).onSuccess { log ->
                     _driveError.value = null
                     preferencesRepository.recordCloudError("")
-                    _statusMessage.value = "تم تشفير ورفع النسخة إلى Google Drive بنجاح ✓"
+                    _statusMessage.value = if (log.status == BackupManager.STATUS_SKIPPED_UNCHANGED) {
+                        "البيانات لم تتغير منذ آخر نسخة على Google Drive — تم منع التكرار ✓"
+                    } else {
+                        "تم تشفير ورفع النسخة إلى Google Drive بنجاح ✓"
+                    }
                     refreshSqliteHealthAndBackups()
                     backupManager.listGoogleDriveBackups(accessToken).onSuccess { _driveBackups.value = it }
                 }.onFailure { err ->
@@ -1006,7 +1119,11 @@ class DashboardViewModel @Inject constructor(
                 }
             }
             is PendingDriveAction.Restore -> {
-                backupManager.restoreFromGoogleDriveItem(accessToken, action.item)
+                backupManager.restoreFromGoogleDriveItem(
+                    accessToken = accessToken,
+                    item = action.item,
+                    decryptionPassphrase = action.passphrase.takeIf { it.isNotBlank() }
+                )
                     .onSuccess {
                         _driveError.value = null
                         preferencesRepository.recordCloudError("")
@@ -1034,11 +1151,20 @@ class DashboardViewModel @Inject constructor(
     }
 
     fun exportReportPdf(title: String, rows: List<ProfitAnalyticsRow>): File {
+        val session = authRepository.activeSession.value
+        if (session == null || (session.role != UserRole.ADMIN && !session.permissions.canViewReports && !session.permissions.canViewProfits)) {
+            throw SecurityException("لا تملك صلاحية تصدير التقارير المالية")
+        }
         val state = uiState.value
-        return pdfGenerator.generateProfitReportPdf(title, rows, state.currentExchangeRate, AppPreferences())
+        return pdfGenerator.generateProfitReportPdf(title, rows, state.currentExchangeRate, currentPrefs)
     }
 
     fun exportReportCsv(uri: Uri, rows: List<ProfitAnalyticsRow>) {
+        val session = authRepository.activeSession.value
+        if (session == null || (session.role != UserRole.ADMIN && !session.permissions.canViewReports && !session.permissions.canViewProfits)) {
+            _statusMessage.value = "لا تملك صلاحية تصدير التقارير المالية"
+            return
+        }
         viewModelScope.launch {
             csvHandler.exportProfitReportCsv(uri, rows)
                 .onSuccess { _statusMessage.value = "تم تصدير التقرير بصيغة Excel/CSV بنجاح" }
