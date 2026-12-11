@@ -1,19 +1,14 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ cloud backup and device transfer exclusions. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="database" path="." />
-        <exclude domain="datastore" path="." />
         <exclude domain="sharedpref" path="." />
         <exclude domain="file" path="." />
         <exclude domain="external" path="." />
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="." />
-        <exclude domain="datastore" path="." />
         <exclude domain="sharedpref" path="." />
         <exclude domain="file" path="." />
         <exclude domain="external" path="." />
