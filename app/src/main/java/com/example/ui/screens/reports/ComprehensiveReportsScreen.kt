@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +54,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -67,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -81,10 +87,11 @@ import com.example.domain.model.DigitStyle
 import com.example.domain.model.KpiDrillDownDetail
 import com.example.domain.model.ReportPeriodMode
 import com.example.ui.components.FormattedSalesInvoiceDialog
-import com.example.ui.theme.ExecutiveCharcoal
+import com.example.ui.theme.DeepEmeraldAction
 import com.example.ui.theme.ExecutiveGold
 import com.example.ui.theme.ExecutiveGoldSoft
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.ComprehensiveReportsViewModel
 import com.example.ui.viewmodel.PurchaseInvoiceModalData
 
@@ -98,6 +105,7 @@ fun ComprehensiveReportsScreen(
     BackHandler { onNavigateBack() }
 
     val context = LocalContext.current
+    val ext = LocalMamoColors.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val drillDown by viewModel.drillDownDetail.collectAsStateWithLifecycle()
     val saleModal by viewModel.saleModalData.collectAsStateWithLifecycle()
@@ -149,7 +157,7 @@ fun ComprehensiveReportsScreen(
     }
 
     val tabs = listOf(
-        "المؤشرات (14)",
+        "ملخص المبيعات (14)",
         "المبيعات",
         "المشتريات",
         "الأرباح الحقيقية",
@@ -166,20 +174,21 @@ fun ComprehensiveReportsScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = ext.darkCanvasStart,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text(
-                            "التقارير المالية الشاملة",
+                            "ملخص المبيعات والتقارير",
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.5.sp,
-                            color = ExecutiveGoldSoft
+                            fontSize = 16.sp,
+                            color = Color.White
                         )
                         Text(
-                            "التحليل الشهري الذكي • SQLite محلي",
+                            "نظرة شاملة على الأداء المالي والمبيعات",
                             fontSize = 10.5.sp,
-                            color = androidx.compose.ui.graphics.Color(0xFFCBD5E1)
+                            color = Color(0xFF9ED4BF)
                         )
                     }
                 },
@@ -188,7 +197,7 @@ fun ComprehensiveReportsScreen(
                         onClick = onNavigateBack,
                         modifier = Modifier.testTag("comprehensive_reports_back_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = ExecutiveGoldSoft)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
                     }
                 },
                 actions = {
@@ -196,13 +205,13 @@ fun ComprehensiveReportsScreen(
                         onClick = { viewModel.exportCurrentReportPdf(context, printDirect = false) },
                         modifier = Modifier.testTag("reports_export_pdf_btn")
                     ) {
-                        Icon(Icons.Filled.PictureAsPdf, contentDescription = "تصدير PDF", tint = ExecutiveGoldSoft)
+                        Icon(Icons.Filled.PictureAsPdf, contentDescription = "تصدير PDF", tint = Color.White)
                     }
                     IconButton(
                         onClick = { viewModel.exportCurrentReportPdf(context, printDirect = true) },
                         modifier = Modifier.testTag("reports_print_a4_btn")
                     ) {
-                        Icon(Icons.Filled.Print, contentDescription = "طباعة A4", tint = ExecutiveGoldSoft)
+                        Icon(Icons.Filled.Print, contentDescription = "طباعة A4", tint = Color.White)
                     }
                     IconButton(
                         onClick = {
@@ -210,10 +219,10 @@ fun ComprehensiveReportsScreen(
                         },
                         modifier = Modifier.testTag("reports_export_excel_btn")
                     ) {
-                        Icon(Icons.Filled.TableView, contentDescription = "تصدير Excel", tint = ExecutiveGold)
+                        Icon(Icons.Filled.TableView, contentDescription = "تصدير Excel", tint = VibrantEmerald)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = ExecutiveCharcoal)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ext.darkCanvasStart)
             )
         }
     ) { padding ->
@@ -221,6 +230,7 @@ fun ComprehensiveReportsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(ext.darkCanvasStart, ext.darkCanvasEnd)))
                     .padding(padding)
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
@@ -236,15 +246,20 @@ fun ComprehensiveReportsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(ext.darkCanvasStart, ext.darkCanvasEnd)))
                 .padding(padding)
         ) {
-            // Period Switcher Bar
+            // Period Switcher Bar (Dark Petrol Pill Card)
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth()
+                color = ext.darkElevated,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, ext.darkBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
@@ -253,13 +268,32 @@ fun ComprehensiveReportsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ReportPeriodMode.entries.forEach { mode ->
+                            val selected = state.periodMode == mode
                             FilterChip(
-                                selected = state.periodMode == mode,
+                                selected = selected,
                                 onClick = {
                                     if (mode == ReportPeriodMode.CUSTOM) showCustomRangePicker = true
                                     else viewModel.setPeriodMode(mode)
                                 },
-                                label = { Text(mode.labelAr, fontSize = 11.5.sp) },
+                                label = {
+                                    Text(
+                                        mode.labelAr,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = ext.darkCanvasStart,
+                                    labelColor = Color(0xFFB7E4D3),
+                                    selectedContainerColor = DeepEmeraldAction,
+                                    selectedLabelColor = Color.White
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = ext.darkBorder,
+                                    selectedBorderColor = VibrantEmerald
+                                ),
                                 modifier = Modifier.testTag("period_mode_${mode.name}")
                             )
                         }
@@ -276,18 +310,19 @@ fun ComprehensiveReportsScreen(
                                     onClick = { viewModel.shiftMonth(-1) },
                                     modifier = Modifier.testTag("prev_month_btn")
                                 ) {
-                                    Icon(Icons.Filled.ChevronRight, contentDescription = "الشهر السابق")
+                                    Icon(Icons.Filled.ChevronRight, contentDescription = "الشهر السابق", tint = Color.White)
                                 }
                                 Text(
                                     text = "${ComprehensiveFinancialEngine.arabicMonthName(state.selectedMonthZeroBased)} ${state.selectedYear}",
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp
+                                    fontSize = 13.5.sp,
+                                    color = Color.White
                                 )
                                 IconButton(
                                     onClick = { viewModel.shiftMonth(1) },
                                     modifier = Modifier.testTag("next_month_btn")
                                 ) {
-                                    Icon(Icons.Filled.ChevronLeft, contentDescription = "الشهر التالي")
+                                    Icon(Icons.Filled.ChevronLeft, contentDescription = "الشهر التالي", tint = Color.White)
                                 }
                             }
                         } else if (state.periodMode == ReportPeriodMode.YEARLY) {
@@ -296,28 +331,30 @@ fun ComprehensiveReportsScreen(
                                     onClick = { viewModel.shiftYear(-1) },
                                     modifier = Modifier.testTag("prev_year_btn")
                                 ) {
-                                    Icon(Icons.Filled.ChevronRight, contentDescription = "السنة السابقة")
+                                    Icon(Icons.Filled.ChevronRight, contentDescription = "السنة السابقة", tint = Color.White)
                                 }
                                 Text(
                                     text = NumberFormatter.formatNumber(state.selectedYear.toDouble(), 0, state.preferences.digitStyle),
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.sp
+                                    fontSize = 14.sp,
+                                    color = Color.White
                                 )
                                 IconButton(
                                     onClick = { viewModel.shiftYear(1) },
                                     modifier = Modifier.testTag("next_year_btn")
                                 ) {
-                                    Icon(Icons.Filled.ChevronLeft, contentDescription = "السنة التالية")
+                                    Icon(Icons.Filled.ChevronLeft, contentDescription = "السنة التالية", tint = Color.White)
                                 }
                             }
                         } else {
                             OutlinedButton(
                                 onClick = { showCustomRangePicker = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                border = BorderStroke(1.dp, ext.darkBorder)
                             ) {
-                                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp), tint = VibrantEmerald)
                                 Spacer(Modifier.width(4.dp))
-                                Text(report?.dateRangeLabel ?: "تحديد الفترة", fontSize = 11.5.sp)
+                                Text(report?.dateRangeLabel ?: "تحديد الفترة", fontSize = 11.5.sp, color = Color.White)
                             }
                         }
 
@@ -326,29 +363,49 @@ fun ComprehensiveReportsScreen(
                                 onClick = { viewModel.shareCurrentReportExcel() },
                                 modifier = Modifier.testTag("reports_share_excel_btn")
                             ) {
-                                Icon(Icons.Filled.Share, contentDescription = "مشاركة Excel")
+                                Icon(Icons.Filled.Share, contentDescription = "مشاركة Excel", tint = Color(0xFFB7E4D3))
                             }
                             IconButton(
                                 onClick = { viewModel.saveCurrentReportToArchive() },
                                 modifier = Modifier.testTag("reports_quick_archive_btn")
                             ) {
-                                Icon(Icons.Filled.Archive, contentDescription = "أرشفة التقرير")
+                                Icon(Icons.Filled.Archive, contentDescription = "أرشفة التقرير", tint = VibrantEmerald)
                             }
                         }
                     }
                 }
             }
 
-            // 11 Tabs Selector
+            // 12 Tabs Selector
             ScrollableTabRow(
                 selectedTabIndex = selectedTabIndex,
-                edgePadding = 8.dp
+                edgePadding = 10.dp,
+                containerColor = Color.Transparent,
+                contentColor = Color.White,
+                indicator = { tabPositions ->
+                    if (selectedTabIndex in tabPositions.indices) {
+                        TabRowDefaults.SecondaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTabIndex]),
+                            height = 3.dp,
+                            color = VibrantEmerald
+                        )
+                    }
+                },
+                divider = { HorizontalDivider(color = ext.darkBorder.copy(alpha = 0.6f)) }
             ) {
                 tabs.forEachIndexed { idx, label ->
+                    val selected = selectedTabIndex == idx
                     Tab(
-                        selected = selectedTabIndex == idx,
+                        selected = selected,
                         onClick = { selectedTabIndex = idx },
-                        text = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                        text = {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (selected) Color.White else Color(0xFF9ED4BF)
+                            )
+                        },
                         modifier = Modifier.testTag("reports_tab_$idx")
                     )
                 }
@@ -356,7 +413,7 @@ fun ComprehensiveReportsScreen(
 
             if (report == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(color = VibrantEmerald)
                 }
             } else {
                 LazyColumn(
@@ -405,7 +462,10 @@ fun ComprehensiveReportsScreen(
                                     digitStyle = state.preferences.digitStyle,
                                     canViewProfits = state.canViewProfits || state.isAdmin,
                                     canViewCostPrice = state.canViewCostPrice || state.isAdmin,
-                                    onKpiClick = { viewModel.openKpiDrillDown(it) }
+                                    onKpiClick = { viewModel.openKpiDrillDown(it) },
+                                    salesInvoices = state.periodSalesInvoices,
+                                    onOpenSaleInvoice = { viewModel.openSaleInvoiceDetails(it) },
+                                    onOpenSalesTab = { selectedTabIndex = 1 }
                                 )
                                 1 -> SalesReportSection(
                                     report = report,

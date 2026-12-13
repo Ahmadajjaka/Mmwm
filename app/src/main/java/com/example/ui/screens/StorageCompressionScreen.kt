@@ -20,9 +20,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.images.BatchImageOptimizationSummary
 import com.example.data.preferences.AppPreferences
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CompactionResultSummary
@@ -67,7 +70,10 @@ fun StorageCompressionScreen(
     onCompactDatabase: () -> Unit,
     onPurgeTempFiles: () -> Unit,
     onToggleGzipCompression: (Boolean) -> Unit,
-    onOpenBackupScreen: () -> Unit
+    onOpenBackupScreen: () -> Unit,
+    productImagesStats: Pair<Int, Long> = 0 to 0L,
+    lastImageBatchSummary: BatchImageOptimizationSummary? = null,
+    onOptimizeProductImages: (Boolean) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     LaunchedEffect(Unit) {
@@ -313,6 +319,71 @@ fun StorageCompressionScreen(
                             Spacer(Modifier.width(6.dp))
                             val countText = usage?.let { " (${it.tempFilesCount} ملف • ${formatSizeLabel(it.tempCacheBytes, digits)})" }.orEmpty()
                             Text("تنظيف المؤقتات الآن$countText")
+                        }
+                    }
+                }
+            }
+
+            // 5) Product Images WebP + WhiteBG (WYBG) Compression Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.7f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = ext.profit)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "ضغط صور المنتجات (WebP) + WhiteBG",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            StatusPill(
+                                label = "${productImagesStats.first} صورة • ${formatSizeLabel(productImagesStats.second, digits)}",
+                                containerColor = ext.profitContainer,
+                                contentColor = ext.profit
+                            )
+                        }
+                        Text(
+                            "يحوّل صور الأصناف إلى صيغة WebP خفيفة المساحة دون التأثير على وضوح الأداة، ويزيل الخلفية إلى أبيض ناصع (#FFFFFF - WhiteBG) لتبدو البطاقات كمتجر احترافي.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (lastImageBatchSummary != null) {
+                            Text(
+                                text = "آخر دفعة: ${lastImageBatchSummary.optimizedCount} صورة محسّنة • توفير ${formatSizeLabel(lastImageBatchSummary.savedBytes, digits)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.profit,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = { onOptimizeProductImages(true) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .testTag("storage_optimize_images_wybg_btn")
+                            ) {
+                                Text("ضغط WebP + WhiteBG", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { onOptimizeProductImages(false) },
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("storage_optimize_images_webp_btn")
+                            ) {
+                                Text("ضغط WebP فقط")
+                            }
                         }
                     }
                 }

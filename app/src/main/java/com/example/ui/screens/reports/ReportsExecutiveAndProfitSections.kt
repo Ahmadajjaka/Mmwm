@@ -1,6 +1,7 @@
 package com.example.ui.screens.reports
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,26 +35,36 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,12 +75,19 @@ import com.example.domain.model.ComprehensiveFinancialReport
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.domain.model.KpiCardMetric
+import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.ProductPerformanceMetric
+import com.example.ui.theme.DarkPetrolBorder
+import com.example.ui.theme.DarkPetrolCanvas
+import com.example.ui.theme.DarkPetrolElevated
+import com.example.ui.theme.DeepEmeraldAction
 import com.example.ui.theme.ExecutiveCharcoal
 import com.example.ui.theme.ExecutiveCharcoalElevated
 import com.example.ui.theme.ExecutiveGold
 import com.example.ui.theme.ExecutiveGoldSoft
+import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.VibrantEmerald
 import kotlin.math.abs
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -78,25 +97,423 @@ fun ExecutiveKpiDashboardSection(
     digitStyle: DigitStyle,
     canViewProfits: Boolean,
     canViewCostPrice: Boolean,
-    onKpiClick: (String) -> Unit
+    onKpiClick: (String) -> Unit,
+    salesInvoices: List<SalesInvoiceEntity> = emptyList(),
+    onOpenSaleInvoice: (String) -> Unit = {},
+    onOpenSalesTab: () -> Unit = {}
 ) {
+    val ext = LocalMamoColors.current
+    val ss = report.salesSummary
+    val avgInvoiceUsd = if (ss.invoiceCount > 0) ss.netSalesUsd / ss.invoiceCount else 0.0
+    val totalSoldUnits = ss.topSellingProducts.sumOf { it.quantityMoved }
+    val salesDelta = report.kpis.firstOrNull { it.keyName == "TOTAL_SALES" }?.deltaPercent
+    val netProfitDelta = report.kpis.firstOrNull { it.keyName == "NET_PROFIT" }?.deltaPercent
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Luxury Charcoal + Gold Executive Banner
+        // 4 Crisp White Highlight Cards matching Sales Analytics reference
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("sales_summary_top_kpis_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SalesTopHighlightCard(
+                title = "إجمالي المبيعات",
+                value = NumberFormatter.formatCurrency(ss.netSalesUsd, CurrencyCode.USD, digitStyle),
+                unitOrSub = "صافي الفترة",
+                deltaPercent = salesDelta,
+                icon = Icons.Filled.AttachMoney,
+                iconBg = DeepEmeraldAction,
+                valueColor = DeepEmeraldAction,
+                modifier = Modifier.weight(1f),
+                onClick = { onKpiClick("TOTAL_SALES") }
+            )
+            SalesTopHighlightCard(
+                title = "عدد الفواتير",
+                value = NumberFormatter.formatNumber(ss.invoiceCount.toDouble(), 0, digitStyle),
+                unitOrSub = "فاتورة",
+                deltaPercent = null,
+                icon = Icons.Filled.Receipt,
+                iconBg = Color(0xFF1D6CE0),
+                valueColor = Color(0xFF0F241E),
+                modifier = Modifier.weight(1f),
+                onClick = onOpenSalesTab
+            )
+            SalesTopHighlightCard(
+                title = "متوسط الطلب",
+                value = NumberFormatter.formatCurrency(avgInvoiceUsd, CurrencyCode.USD, digitStyle),
+                unitOrSub = "لكل فاتورة",
+                deltaPercent = null,
+                icon = Icons.Filled.ShoppingCart,
+                iconBg = HeroOrangeCta,
+                valueColor = HeroOrangeCta,
+                modifier = Modifier.weight(1f),
+                onClick = onOpenSalesTab
+            )
+            SalesTopHighlightCard(
+                title = if (canViewProfits) "صافي الربح" else "الأصناف المباعة",
+                value = if (canViewProfits) {
+                    NumberFormatter.formatCurrency(report.profitBreakdown.realizedNetProfitUsd, CurrencyCode.USD, digitStyle)
+                } else {
+                    NumberFormatter.formatNumber(totalSoldUnits, 0, digitStyle)
+                },
+                unitOrSub = if (canViewProfits) "محقق نقداً" else "وحدة",
+                deltaPercent = if (canViewProfits) netProfitDelta else null,
+                icon = Icons.Filled.Inventory2,
+                iconBg = DarkPetrolCanvas,
+                valueColor = Color(0xFF0F241E),
+                modifier = Modifier.weight(1f),
+                onClick = { onKpiClick(if (canViewProfits) "NET_PROFIT" else "TOTAL_SALES") }
+            )
+        }
+
+        // Dark Petrol-Teal Sales Chart Card (Green gradient rounded bars + Orange trend line)
+        val chartPoints: List<Pair<String, Double>> = when {
+            ss.bestDays.isNotEmpty() -> ss.bestDays
+                .sortedBy { it.dateKey }
+                .takeLast(12)
+                .map { day ->
+                    val shortLabel = day.dateKey.takeLast(5)
+                    shortLabel to day.totalSalesUsd
+                }
+            report.charts.salesVsPurchases.isNotEmpty() -> report.charts.salesVsPurchases
+                .take(10)
+                .map { it.label.take(8) to it.primaryValue }
+            else -> listOf(
+                "1" to ss.netSalesUsd * 0.45,
+                "2" to ss.netSalesUsd * 0.65,
+                "3" to ss.netSalesUsd * 0.55,
+                "4" to ss.netSalesUsd * 0.85,
+                "5" to ss.netSalesUsd.coerceAtLeast(1.0)
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = ext.darkElevated,
+            border = BorderStroke(1.dp, ext.darkBorder),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("sales_summary_chart_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(DeepEmeraldAction.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ShowChart,
+                                contentDescription = null,
+                                tint = VibrantEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = "مخطط المبيعات",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp
+                        )
+                    }
+                    Surface(
+                        color = DarkPetrolCanvas.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.8.dp, ext.darkBorder)
+                    ) {
+                        Text(
+                            text = "المبيعات ($)",
+                            color = Color(0xFFB7E4D3),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                val maxVal = (chartPoints.maxOfOrNull { it.second } ?: 1.0).coerceAtLeast(1.0)
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(145.dp)
+                ) {
+                    val w = size.width
+                    val h = size.height
+                    val topPad = 14f
+                    val bottomPad = 8f
+                    val plotH = (h - topPad - bottomPad).coerceAtLeast(20f)
+
+                    // Horizontal grid lines
+                    for (step in 0..3) {
+                        val y = topPad + (plotH * step / 3f)
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.09f),
+                            start = Offset(0f, y),
+                            end = Offset(w, y),
+                            strokeWidth = 1.5f
+                        )
+                    }
+
+                    val count = chartPoints.size.coerceAtLeast(1)
+                    val slotW = w / count
+                    val barW = (slotW * 0.52f).coerceIn(10f, 36f)
+                    val lineOffsets = mutableListOf<Offset>()
+
+                    chartPoints.forEachIndexed { idx, (_, value) ->
+                        val ratio = (value / maxVal).toFloat().coerceIn(0.06f, 1f)
+                        val barH = plotH * ratio * 0.85f
+                        val cx = slotW * idx + slotW / 2f
+                        val topY = h - bottomPad - barH
+
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0xFF4ADE80), Color(0xFF16A34A))
+                            ),
+                            topLeft = Offset(cx - barW / 2f, topY),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(10f, 10f)
+                        )
+
+                        // Hovering orange trend line point slightly above bar top
+                        val lineY = (topY - 12f).coerceAtLeast(topPad)
+                        lineOffsets.add(Offset(cx, lineY))
+                    }
+
+                    if (lineOffsets.size >= 2) {
+                        val path = Path().apply {
+                            moveTo(lineOffsets.first().x, lineOffsets.first().y)
+                            for (i in 1 until lineOffsets.size) {
+                                lineTo(lineOffsets[i].x, lineOffsets[i].y)
+                            }
+                        }
+                        drawPath(
+                            path = path,
+                            color = HeroOrangeCta,
+                            style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                    }
+
+                    lineOffsets.forEach { pt ->
+                        drawCircle(
+                            color = HeroOrangeCta.copy(alpha = 0.3f),
+                            radius = 9f,
+                            center = pt
+                        )
+                        drawCircle(
+                            color = HeroOrangeCta,
+                            radius = 5.5f,
+                            center = pt
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = 2.2f,
+                            center = pt
+                        )
+                    }
+                }
+
+                if (chartPoints.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val step = (chartPoints.size / 4).coerceAtLeast(1)
+                        chartPoints.filterIndexed { idx, _ -> idx % step == 0 || idx == chartPoints.lastIndex }
+                            .forEach { (label, _) ->
+                                Text(
+                                    text = label,
+                                    color = Color(0xFF9ED4BF),
+                                    fontSize = 10.sp,
+                                    maxLines = 1
+                                )
+                            }
+                    }
+                }
+            }
+        }
+
+        // Crisp Pure White Latest Invoices Card (matching Screenshot #3 lower card)
+        if (salesInvoices.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color.White,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sales_summary_recent_orders_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color(0xFFDCFCE7)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = DeepEmeraldAction,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = "أحدث الطلبات والفواتير",
+                                color = Color(0xFF0F241E),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.5.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenSalesTab,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            border = BorderStroke(1.dp, Color(0xFFD3E2DC))
+                        ) {
+                            Text(
+                                text = "عرض الكل ←",
+                                color = Color(0xFF0F241E),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    salesInvoices.take(4).forEachIndexed { idx, inv ->
+                        val isPaid = inv.remainingUsd <= 0.01
+                        val isPartial = inv.paymentMethod == PaymentMethodType.PARTIAL.name
+                        val statusBg = when {
+                            isPaid -> DeepEmeraldAction
+                            isPartial -> Color(0xFF7C3AED)
+                            else -> HeroOrangeCta
+                        }
+                        val statusLabel = when {
+                            isPaid -> "مكتملة"
+                            isPartial -> "تقسيط"
+                            else -> "قيد التحصيل"
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenSaleInvoice(inv.id) }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFF2F6F5)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.PointOfSale,
+                                        contentDescription = null,
+                                        tint = DeepEmeraldAction,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "#${inv.invoiceNumber} • ${inv.customerName}",
+                                        color = Color(0xFF0F241E),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = NumberFormatter.formatDateTime(inv.createdAt, digitStyle),
+                                        color = Color(0xFF4D645C),
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            ) {
+                                Text(
+                                    text = NumberFormatter.formatCurrency(inv.totalUsd, CurrencyCode.USD, digitStyle),
+                                    color = Color(0xFF0F241E),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp
+                                )
+                                if (!isPaid) {
+                                    Text(
+                                        text = "متبقي ${NumberFormatter.formatCurrency(inv.remainingUsd, CurrencyCode.USD, digitStyle)}",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = statusBg,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = statusLabel,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (idx < salesInvoices.take(4).lastIndex) {
+                            HorizontalDivider(color = Color(0xFFE6EFEA))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Executive Period Summary Strip
         Surface(
             shape = RoundedCornerShape(18.dp),
-            color = ExecutiveCharcoal,
-            border = BorderStroke(1.2.dp, ExecutiveGold.copy(alpha = 0.6f)),
-            shadowElevation = 6.dp,
+            color = ext.darkElevated,
+            border = BorderStroke(1.dp, ext.darkBorder),
+            shadowElevation = 4.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(ExecutiveCharcoal, ExecutiveCharcoalElevated, Color(0xFF1E222E))
-                        )
-                    )
-                    .padding(14.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
@@ -106,18 +523,18 @@ fun ExecutiveKpiDashboardSection(
                 ) {
                     Text(
                         text = report.periodTitle,
-                        color = ExecutiveGoldSoft,
+                        color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp
+                        fontSize = 14.5.sp
                     )
                     Surface(
-                        color = ExecutiveGold.copy(alpha = 0.18f),
+                        color = DeepEmeraldAction.copy(alpha = 0.22f),
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(0.8.dp, ExecutiveGold.copy(alpha = 0.7f))
+                        border = BorderStroke(0.8.dp, VibrantEmerald.copy(alpha = 0.6f))
                     ) {
                         Text(
                             text = "اضغط على أي مؤشر للتفاصيل",
-                            color = ExecutiveGoldSoft,
+                            color = Color(0xFF86EFAC),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -126,7 +543,7 @@ fun ExecutiveKpiDashboardSection(
                 }
                 Text(
                     text = "${report.dateRangeLabel}  •  سعر الصرف المعتمد: ${NumberFormatter.formatNumber(report.exchangeRateUsed, 0, digitStyle)} ل.س",
-                    color = Color(0xFFCBD5E1),
+                    color = Color(0xFFB7E4D3),
                     fontSize = 11.5.sp
                 )
             }
@@ -159,6 +576,79 @@ fun ExecutiveKpiDashboardSection(
 }
 
 @Composable
+private fun SalesTopHighlightCard(
+    title: String,
+    value: String,
+    unitOrSub: String,
+    deltaPercent: Double?,
+    icon: ImageVector,
+    iconBg: Color,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White,
+        shadowElevation = 4.dp,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(15.dp))
+            }
+            Text(
+                text = title,
+                color = Color(0xFF4D645C),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = value,
+                color = valueColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (deltaPercent != null) {
+                val up = deltaPercent >= 0
+                Text(
+                    text = "${if (up) "▲ +" else "▼ -"}${NumberFormatter.formatPercent(abs(deltaPercent), DigitStyle.ENGLISH)}",
+                    color = if (up) DeepEmeraldAction else Color(0xFFDC2626),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            } else {
+                Text(
+                    text = unitOrSub,
+                    color = Color(0xFF64748B),
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LuxuryKpiCard(
     kpi: KpiCardMetric,
     digitStyle: DigitStyle,
@@ -166,6 +656,7 @@ private fun LuxuryKpiCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val ext = LocalMamoColors.current
     val icon = kpiIconFor(kpi.keyName)
     val isNegative = kpi.valueUsd < -0.005
     val valueColor = when {
@@ -177,9 +668,9 @@ private fun LuxuryKpiCard(
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = ExecutiveCharcoalElevated,
-        border = BorderStroke(1.dp, ExecutiveGold.copy(alpha = 0.38f)),
-        shadowElevation = 5.dp,
+        color = ext.darkElevated,
+        border = BorderStroke(1.dp, ext.darkBorder),
+        shadowElevation = 4.dp,
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
@@ -189,7 +680,7 @@ private fun LuxuryKpiCard(
             modifier = Modifier
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF191E29), ExecutiveCharcoal)
+                        listOf(ext.darkElevated, ext.darkCanvasStart)
                     )
                 )
                 .padding(12.dp),
@@ -204,12 +695,12 @@ private fun LuxuryKpiCard(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .background(ExecutiveGold.copy(alpha = 0.16f)),
+                        .background(DeepEmeraldAction.copy(alpha = 0.24f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(icon, contentDescription = kpi.titleAr, tint = ExecutiveGold, modifier = Modifier.size(18.dp))
+                    Icon(icon, contentDescription = kpi.titleAr, tint = VibrantEmerald, modifier = Modifier.size(18.dp))
                 }
-                Icon(Icons.Filled.TouchApp, contentDescription = null, tint = ExecutiveGold.copy(alpha = 0.6f), modifier = Modifier.size(14.dp))
+                Icon(Icons.Filled.TouchApp, contentDescription = null, tint = Color(0xFF9ED4BF), modifier = Modifier.size(14.dp))
             }
 
             Text(
@@ -232,7 +723,7 @@ private fun LuxuryKpiCard(
 
             Text(
                 text = if (redacted) "مخفي بالصلاحيات" else NumberFormatter.formatCurrency(kpi.valueSyp, CurrencyCode.SYP, digitStyle),
-                color = Color(0xFF94A3B8),
+                color = Color(0xFF9ED4BF),
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -258,7 +749,7 @@ private fun LuxuryKpiCard(
             } else if (kpi.subtitle.isNotBlank()) {
                 Text(
                     text = kpi.subtitle,
-                    color = Color(0xFF94A3B8),
+                    color = Color(0xFF9ED4BF),
                     fontSize = 9.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

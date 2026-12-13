@@ -49,6 +49,7 @@ class LocalAlertNotifier private constructor(
         const val CHANNEL_DEBT_REMINDERS = "mamo_debt_reminders_channel"
         const val CHANNEL_SYSTEM_ALERTS = "mamo_alerts_channel"
         const val CHANNEL_SECURITY_ALERTS = "mamo_security_alerts_channel"
+        const val CHANNEL_AI_DOWNLOADS = "mamo_ai_downloads_channel"
 
         const val NOTIF_ID_EXCHANGE_RATE = 1001
         const val NOTIF_ID_PERIODIC_LOW_STOCK = 1002
@@ -114,10 +115,20 @@ class LocalAlertNotifier private constructor(
                     "تنبيهات فورية للعمليات الحساسة أو المحاولات غير الاعتيادية"
             }
 
+            val aiDownloadsChannel = NotificationChannel(
+                CHANNEL_AI_DOWNLOADS,
+                "تنزيل نماذج الذكاء الاصطناعي",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description =
+                    "متابعة تقدم تحميل نماذج الذكاء الاصطناعي المحلية في الخلفية"
+            }
+
             nm.createNotificationChannel(lowStockChannel)
             nm.createNotificationChannel(debtChannel)
             nm.createNotificationChannel(systemChannel)
             nm.createNotificationChannel(securityChannel)
+            nm.createNotificationChannel(aiDownloadsChannel)
         }
     }
 

@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import java.util.Locale
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,26 +24,41 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PriceChange
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.automirrored.filled.Rule
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
@@ -51,12 +69,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,7 +83,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,19 +94,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.core.images.OptimizedImageResult
+import com.example.core.images.ProductImageOptimizer
+import com.example.core.images.WhiteBgStrength
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StockMovementEntity
@@ -110,11 +140,17 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.OfflineOcrScannerDialog
 import com.example.ui.components.QrLabelPrintDialog
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.DeepEmeraldAction
+import com.example.ui.theme.DeepForestHeroEnd
+import com.example.ui.theme.DeepForestHeroStart
+import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.InventoryUiState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 @Composable
@@ -167,79 +203,246 @@ fun InventoryScreen(
         if (uri != null) onImportCsv(uri)
     }
 
-    Scaffold(
-        floatingActionButton = {
+    val ext = LocalMamoColors.current
+    var showCategoryGrid by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(ext.darkCanvasStart, ext.darkCanvasEnd)))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Dark Header Row ("إدارة المخزون") matching Screenshot #5
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = VibrantEmerald.copy(alpha = 0.16f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Inventory2, contentDescription = null, tint = VibrantEmerald, modifier = Modifier.size(19.dp))
+                    }
+                }
+                Column {
+                    Text(
+                        text = "إدارة المخزون",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "تابع كميات المنتجات ومخزونك بسهولة",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF9FB9B0)
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    shape = CircleShape,
+                    color = ext.darkElevated,
+                    border = BorderStroke(1.dp, ext.darkBorder),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    IconButton(
+                        onClick = { showScanner = true },
+                        modifier = Modifier.testTag("inventory_scan_barcode_btn")
+                    ) {
+                        Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود", tint = VibrantEmerald, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (showCategoryGrid) VibrantEmerald else ext.darkElevated,
+                    border = BorderStroke(1.dp, if (showCategoryGrid) VibrantEmerald else ext.darkBorder),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    IconButton(
+                        onClick = { showCategoryGrid = !showCategoryGrid },
+                        modifier = Modifier.testTag("inventory_toggle_categories_grid_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (showCategoryGrid) Icons.Filled.Inventory2 else Icons.Filled.GridView,
+                            contentDescription = if (showCategoryGrid) "عرض المنتجات" else "عرض شبكة الأقسام",
+                            tint = if (showCategoryGrid) Color(0xFF042013) else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Side-by-side Orange "+ إضافة صنف" pill + White pill Search Bar matching Screenshot #5
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             if (canEditPrices) {
-                FloatingActionButton(
+                Button(
                     onClick = {
                         editingProduct = null
                         showAddProduct = true
                     },
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.testTag("inventory_add_fab")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = "إضافة صنف")
-                }
-            }
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Search + Barcode
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = uiState.searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("بحث بالاسم أو الباركود...") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث") },
-                    singleLine = true,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = HeroOrangeCta,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("inventory_search_input")
-                )
-                IconButton(
-                    onClick = { showScanner = true },
-                    modifier = Modifier.testTag("inventory_scan_barcode_btn")
+                        .height(48.dp)
+                        .testTag("inventory_add_fab")
                 ) {
-                    Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود")
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("إضافة صنف", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
                 }
             }
 
-            // Quick Actions Row (Stock Movements + Admin Tools)
-            if (canEditPrices || onOpenStockMovements != null) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.testTag("inventory_actions_row")
-                ) {
-                    if (onOpenStockMovements != null) {
-                        item {
-                            OutlinedButton(
-                                onClick = onOpenStockMovements,
-                                modifier = Modifier.testTag("inventory_stock_movements_btn")
-                            ) {
-                                Icon(Icons.Filled.SwapVert, contentDescription = "حركة المخزون", modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("حركة المخزون")
-                            }
+            OutlinedTextField(
+                value = uiState.searchQuery,
+                onValueChange = {
+                    showCategoryGrid = false
+                    onSearchChange(it)
+                },
+                placeholder = { Text("بحث بالاسم أو الباركود...", color = Color(0xFF64748B), fontSize = 12.5.sp) },
+                leadingIcon = {
+                    Surface(
+                        shape = CircleShape,
+                        color = DeepEmeraldAction,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Search, contentDescription = "بحث", tint = Color.White, modifier = Modifier.size(17.dp))
                         }
                     }
-                    if (canEditPrices) {
-                        item {
-                            OutlinedButton(onClick = { showMultiAdd = true }, modifier = Modifier.testTag("inventory_multi_add_btn")) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("إضافة متعددة")
-                            }
+                },
+                trailingIcon = {
+                    if (uiState.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(Icons.Filled.Close, contentDescription = "مسح", tint = Color(0xFF475569))
                         }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(999.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    focusedBorderColor = VibrantEmerald,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedTextColor = Color(0xFF0B2228),
+                    unfocusedTextColor = Color(0xFF0B2228)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("inventory_search_input")
+            )
+        }
+
+        // Dark Status Filter Pill Strip (الكل / متوفر / قارب على النفاد / نفد) matching Screenshot #5
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xFF092831),
+            border = BorderStroke(1.dp, ext.darkBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item {
+                    InventoryStatusFilterPill(
+                        label = "الكل",
+                        selected = uiState.statusFilter == null,
+                        dotColor = VibrantEmerald,
+                        icon = Icons.Filled.GridView,
+                        onClick = { onSelectStatus(null) }
+                    )
+                }
+                item {
+                    InventoryStatusFilterPill(
+                        label = "متوفر",
+                        selected = uiState.statusFilter == StockStatus.AVAILABLE,
+                        dotColor = DeepEmeraldAction,
+                        icon = Icons.Filled.CheckCircle,
+                        onClick = { onSelectStatus(StockStatus.AVAILABLE) }
+                    )
+                }
+                item {
+                    InventoryStatusFilterPill(
+                        label = "قارب على النفاد",
+                        selected = uiState.statusFilter == StockStatus.LOW,
+                        dotColor = HeroOrangeCta,
+                        icon = Icons.Filled.ErrorOutline,
+                        onClick = { onSelectStatus(StockStatus.LOW) }
+                    )
+                }
+                item {
+                    InventoryStatusFilterPill(
+                        label = "نفد",
+                        selected = uiState.statusFilter == StockStatus.OUT_OF_STOCK,
+                        dotColor = Color(0xFFDC2626),
+                        icon = Icons.Filled.Close,
+                        onClick = { onSelectStatus(StockStatus.OUT_OF_STOCK) }
+                    )
+                }
+            }
+        }
+
+        // Quick Actions Row (Stock Movements + Admin Tools)
+        if (canEditPrices || onOpenStockMovements != null) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("inventory_actions_row")
+            ) {
+                if (onOpenStockMovements != null) {
+                    item {
+                        OutlinedButton(
+                            onClick = onOpenStockMovements,
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = ext.darkElevated,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("inventory_stock_movements_btn")
+                        ) {
+                            Icon(Icons.Filled.SwapVert, contentDescription = "حركة المخزون", tint = VibrantEmerald, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("حركة المخزون", fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (canEditPrices) {
+                    item {
+                        OutlinedButton(
+                            onClick = { showMultiAdd = true },
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = ext.darkElevated, contentColor = Color.White),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("inventory_multi_add_btn")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, tint = VibrantEmerald, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إضافة متعددة", fontSize = 12.sp)
+                        }
+                    }
                     item {
                         OutlinedButton(
                             onClick = {
@@ -249,52 +452,79 @@ fun InventoryScreen(
                                     csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*"))
                                 }
                             },
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = ext.darkElevated, contentColor = Color.White),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("inventory_import_csv_btn")
                         ) {
-                            Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.UploadFile, contentDescription = null, tint = VibrantEmerald, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("استيراد Excel/CSV")
+                            Text("استيراد Excel/CSV", fontSize = 12.sp)
                         }
                     }
                     item {
-                        OutlinedButton(onClick = { showRepriceDialog = true }, modifier = Modifier.testTag("inventory_reprice_btn")) {
-                            Icon(Icons.Filled.PriceChange, contentDescription = null, modifier = Modifier.size(16.dp))
+                        OutlinedButton(
+                            onClick = { showRepriceDialog = true },
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = ext.darkElevated, contentColor = Color.White),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("inventory_reprice_btn")
+                        ) {
+                            Icon(Icons.Filled.PriceChange, contentDescription = null, tint = HeroOrangeCta, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("إعادة تسعير")
+                            Text("إعادة تسعير", fontSize = 12.sp)
                         }
                     }
                     item {
-                        OutlinedButton(onClick = { showCategoryDialog = true }, modifier = Modifier.testTag("inventory_add_category_btn")) {
-                            Icon(Icons.Filled.Category, contentDescription = null, modifier = Modifier.size(16.dp))
+                        OutlinedButton(
+                            onClick = { showCategoryDialog = true },
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = ext.darkElevated, contentColor = Color.White),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("inventory_add_category_btn")
+                        ) {
+                            Icon(Icons.Filled.Category, contentDescription = null, tint = VibrantEmerald, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("تصنيف جديد")
+                            Text("تصنيف جديد", fontSize = 12.sp)
                         }
                     }
                     if (onMergeProducts != null) {
                         item {
                             OutlinedButton(
                                 onClick = { showMergeDialog = true },
+                                border = BorderStroke(1.dp, ext.darkBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = ext.darkElevated, contentColor = Color.White),
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier.testTag("inventory_merge_products_btn")
                             ) {
-                                Icon(Icons.Filled.MergeType, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.MergeType, contentDescription = null, tint = VibrantEmerald, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("دمج صنفين")
+                                Text("دمج صنفين", fontSize = 12.sp)
                             }
                         }
                     }
                     item {
                         OutlinedButton(
                             onClick = { showThresholdDialog = true },
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = ext.darkElevated, contentColor = Color.White),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("inventory_low_stock_settings_btn")
                         ) {
-                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Tune, contentDescription = null, tint = HeroOrangeCta, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 if (prefs.applyGlobalLowStockThreshold) {
                                     "حد النقص (${NumberFormatter.formatNumber(prefs.lowStockThreshold, 0, prefs.digitStyle)})"
                                 } else {
                                     "حد النقص"
-                                }
+                                },
+                                fontSize = 12.sp
                             )
                         }
                     }
@@ -307,82 +537,119 @@ fun InventoryScreen(
                                 if (candidates.isNotEmpty()) qrPrintItems = candidates
                             },
                             enabled = uiState.filteredProducts.any { it.internalCode.isNotBlank() },
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = ext.darkElevated, contentColor = Color.White),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("inventory_batch_qr_btn")
                         ) {
-                            Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.QrCode2, contentDescription = null, tint = VibrantEmerald, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("ملصقات QR")
+                            Text("ملصقات QR", fontSize = 12.sp)
                         }
                     }
-                    }
                 }
             }
+        }
 
-            val totalAllCount = if (uiState.totalProductsCount > 0 || uiState.products.isEmpty()) {
-                uiState.totalProductsCount
-            } else {
-                uiState.products.size
-            }
-            val categoryNameById = remember(uiState.categories) {
-                uiState.categories.associate { it.id to it.name }
-            }
+        val totalAllCount = if (uiState.totalProductsCount > 0 || uiState.products.isEmpty()) {
+            uiState.totalProductsCount
+        } else {
+            uiState.products.size
+        }
+        val categoryNameById = remember(uiState.categories) {
+            uiState.categories.associate { it.id to it.name }
+        }
 
-            // Category Chips
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Category Chips
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                val allSel = uiState.selectedCategoryId == null
+                FilterChip(
+                    selected = allSel,
+                    onClick = { onSelectCategory(null) },
+                    label = { Text("الكل ($totalAllCount)", fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = DeepEmeraldAction,
+                        selectedLabelColor = Color.White,
+                        containerColor = ext.darkElevated,
+                        labelColor = Color(0xFFCBD5E1)
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = allSel,
+                        borderColor = ext.darkBorder
+                    )
+                )
+            }
+            items(uiState.categories, key = { it.id }) { cat ->
+                val catCount = uiState.categoryCounts[cat.id]
+                val sel = uiState.selectedCategoryId == cat.id
+                FilterChip(
+                    selected = sel,
+                    onClick = { onSelectCategory(cat.id) },
+                    label = {
+                        Text(if (catCount != null) "${cat.name} ($catCount)" else cat.name, fontSize = 12.sp)
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = DeepEmeraldAction,
+                        selectedLabelColor = Color.White,
+                        containerColor = ext.darkElevated,
+                        labelColor = Color(0xFFCBD5E1)
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = sel,
+                        borderColor = ext.darkBorder
+                    )
+                )
+            }
+        }
+
+        // Visual 2-column Categories Grid (when toggled) OR Product List
+        if (showCategoryGrid) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("inventory_categories_grid")
+            ) {
                 item {
-                    FilterChip(
-                        selected = uiState.selectedCategoryId == null,
-                        onClick = { onSelectCategory(null) },
-                        label = { Text("الكل ($totalAllCount)") }
+                    CategoryVisualTileCard(
+                        title = "كل الأقسام",
+                        count = totalAllCount,
+                        isSelected = uiState.selectedCategoryId == null,
+                        accent = VibrantEmerald,
+                        onClick = {
+                            onSelectCategory(null)
+                            showCategoryGrid = false
+                        }
                     )
                 }
-                items(uiState.categories, key = { it.id }) { cat ->
-                    val catCount = uiState.categoryCounts[cat.id]
-                    FilterChip(
-                        selected = uiState.selectedCategoryId == cat.id,
-                        onClick = { onSelectCategory(cat.id) },
-                        label = {
-                            Text(if (catCount != null) "${cat.name} ($catCount)" else cat.name)
+                gridItems(uiState.categories, key = { it.id }) { cat ->
+                    val catCount = uiState.categoryCounts[cat.id] ?: 0
+                    CategoryVisualTileCard(
+                        title = cat.name,
+                        count = catCount,
+                        isSelected = uiState.selectedCategoryId == cat.id,
+                        accent = VibrantEmerald,
+                        onClick = {
+                            onSelectCategory(cat.id)
+                            showCategoryGrid = false
                         }
                     )
                 }
             }
-
-            // Stock Status Filter
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    FilterChip(
-                        selected = uiState.statusFilter == null,
-                        onClick = { onSelectStatus(null) },
-                        label = { Text("كل الحالات") }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = uiState.statusFilter == StockStatus.AVAILABLE,
-                        onClick = { onSelectStatus(StockStatus.AVAILABLE) },
-                        label = { Text("متوفر") }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = uiState.statusFilter == StockStatus.LOW,
-                        onClick = { onSelectStatus(StockStatus.LOW) },
-                        label = { Text("قارب على النفاد") }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = uiState.statusFilter == StockStatus.OUT_OF_STOCK,
-                        onClick = { onSelectStatus(StockStatus.OUT_OF_STOCK) },
-                        label = { Text("نفد") }
-                    )
-                }
-            }
-
-            // Product List
-            if (uiState.filteredProducts.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        } else if (uiState.filteredProducts.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                ) {
                     EmptyStateView(
                         icon = Icons.Filled.Inventory2,
                         title = "المخزون فارغ حالياً",
@@ -393,74 +660,76 @@ fun InventoryScreen(
                         } else null
                     )
                 }
-            } else {
-                val listState = rememberLazyListState()
-                val shouldLoadMore by remember(uiState.filteredProducts.size, uiState.hasMoreProducts) {
-                    derivedStateOf {
-                        if (!uiState.hasMoreProducts) false
-                        else {
-                            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                            lastVisible >= (uiState.filteredProducts.size - 6).coerceAtLeast(0)
-                        }
+            }
+        } else {
+            val listState = rememberLazyListState()
+            val shouldLoadMore by remember(uiState.filteredProducts.size, uiState.hasMoreProducts) {
+                derivedStateOf {
+                    if (!uiState.hasMoreProducts) false
+                    else {
+                        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        lastVisible >= (uiState.filteredProducts.size - 6).coerceAtLeast(0)
                     }
                 }
-                LaunchedEffect(listState, uiState.hasMoreProducts, uiState.filteredProducts.size) {
-                    snapshotFlow { shouldLoadMore }
-                        .distinctUntilChanged()
-                        .filter { it }
-                        .collect { onLoadMoreProducts() }
-                }
+            }
+            LaunchedEffect(listState, uiState.hasMoreProducts, uiState.filteredProducts.size) {
+                snapshotFlow { shouldLoadMore }
+                    .distinctUntilChanged()
+                    .filter { it }
+                    .collect { onLoadMoreProducts() }
+            }
 
-                LazyColumn(
-                    state = listState,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 84.dp)
-                ) {
-                    items(uiState.filteredProducts, key = { it.id }) { prod ->
-                        ProductInventoryCard(
-                            product = prod,
-                            categoryName = categoryNameById[prod.categoryId] ?: "عام",
-                            rate = uiState.currentExchangeRate,
-                            prefs = prefs,
-                            canSeeCost = canSeeCost,
-                            canEdit = canEditPrices,
-                            onEdit = { editingProduct = prod; showAddProduct = true },
-                            onDelete = { deletingProduct = prod },
-                            onStocktake = { stocktakeProduct = prod },
-                            onShowMovements = { movementsProduct = prod },
-                            onPrintQr = {
-                                if (prod.internalCode.isNotBlank()) {
-                                    qrPrintItems = listOf(
-                                        QrLabelPrintItem(
-                                            productId = prod.id,
-                                            productName = prod.name,
-                                            internalCode = prod.internalCode,
-                                            copies = 1
-                                        )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                items(uiState.filteredProducts, key = { it.id }) { prod ->
+                    ProductInventoryCard(
+                        product = prod,
+                        categoryName = categoryNameById[prod.categoryId] ?: "عام",
+                        rate = uiState.currentExchangeRate,
+                        prefs = prefs,
+                        canSeeCost = canSeeCost,
+                        canEdit = canEditPrices,
+                        onEdit = { editingProduct = prod; showAddProduct = true },
+                        onDelete = { deletingProduct = prod },
+                        onStocktake = { stocktakeProduct = prod },
+                        onShowMovements = { movementsProduct = prod },
+                        onPrintQr = {
+                            if (prod.internalCode.isNotBlank()) {
+                                qrPrintItems = listOf(
+                                    QrLabelPrintItem(
+                                        productId = prod.id,
+                                        productName = prod.name,
+                                        internalCode = prod.internalCode,
+                                        copies = 1
                                     )
-                                }
-                            }
-                        )
-                    }
-                    if (uiState.filteredTotalCount > 0) {
-                        item(key = "inventory_pagination_footer") {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "عرض ${uiState.filteredProducts.size} من أصل ${uiState.filteredTotalCount} صنف",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (uiState.hasMoreProducts) {
-                                    OutlinedButton(
-                                        onClick = onLoadMoreProducts,
-                                        modifier = Modifier.testTag("inventory_load_more_btn")
-                                    ) {
-                                        Text("عرض المزيد (+50)")
-                                    }
+                            }
+                        }
+                    )
+                }
+                if (uiState.filteredTotalCount > 0) {
+                    item(key = "inventory_pagination_footer") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "عرض ${uiState.filteredProducts.size} من أصل ${uiState.filteredTotalCount} صنف",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFA7F3D0)
+                            )
+                            if (uiState.hasMoreProducts) {
+                                OutlinedButton(
+                                    onClick = onLoadMoreProducts,
+                                    border = BorderStroke(1.dp, VibrantEmerald),
+                                    modifier = Modifier.testTag("inventory_load_more_btn")
+                                ) {
+                                    Text("عرض المزيد (+50)", color = Color.White, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -674,6 +943,46 @@ fun InventoryScreen(
 }
 
 @Composable
+private fun InventoryStatusFilterPill(
+    label: String,
+    selected: Boolean,
+    dotColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) DeepEmeraldAction else Color.Transparent,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = if (selected) Color.White.copy(alpha = 0.24f) else dotColor,
+                modifier = Modifier.size(18.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                }
+            }
+            Text(
+                text = label,
+                color = Color.White,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                fontSize = 11.5.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun ProductInventoryCard(
     product: ProductEntity,
     categoryName: String,
@@ -690,9 +999,9 @@ private fun ProductInventoryCard(
     val ext = LocalMamoColors.current
     val effectiveThreshold = if (prefs.applyGlobalLowStockThreshold) prefs.lowStockThreshold else product.minAlertQuantity
     val (statusLabel, bg, fg) = when {
-        product.quantity <= 0.0 -> Triple("نفد", ext.lossContainer, ext.loss)
-        product.quantity <= effectiveThreshold -> Triple("قارب على النفاد", ext.warningContainer, ext.warning)
-        else -> Triple("متوفر", ext.profitContainer, ext.profit)
+        product.quantity <= 0.0 -> Triple("نفد", Color(0xFFDC2626), Color.White)
+        product.quantity <= effectiveThreshold -> Triple("قارب على النفاد", HeroOrangeCta, Color.White)
+        else -> Triple("متوفر", DeepEmeraldAction, Color.White)
     }
 
     val retailCurr = CurrencyCode.fromCode(product.retailCurrency)
@@ -701,22 +1010,51 @@ private fun ProductInventoryCard(
     val pct = ProfitEngine.calculateProfitPercent(costUsd, retailUsd, prefs.profitFormulaMode)
 
     Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.55f))
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!product.imageUri.isNullOrBlank()) {
-                    AsyncImage(
-                        model = product.imageUri,
-                        contentDescription = product.name,
-                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
-                        contentScale = ContentScale.Crop
-                    )
+                // Crisp Pure WhiteBG Studio Product Image Thumbnail matching Screenshot #5
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, Color(0xFFE4ECE8)),
+                    modifier = Modifier.size(60.dp)
+                ) {
+                    if (!product.imageUri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = product.imageUri,
+                            contentDescription = product.name,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Fit
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Build,
+                                contentDescription = product.name,
+                                tint = ext.forestGreen.copy(alpha = 0.42f),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(product.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = product.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0B2228),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         buildString {
                             append(categoryName)
@@ -724,66 +1062,96 @@ private fun ProductInventoryCard(
                             product.barcode?.takeIf { it.isNotBlank() }?.let { append(" • باركود: $it") }
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color(0xFF64748B),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-                StatusPill(label = statusLabel, containerColor = bg, contentColor = fg)
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text(
-                        "مفرق: ${NumberFormatter.formatCurrency(product.retailPrice, retailCurr, prefs.digitStyle)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        NumberFormatter.formatDualCurrency(retailUsd, rate, prefs.digitStyle),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        "الكمية: ${NumberFormatter.formatNumber(product.quantity, 1, prefs.digitStyle)} ${product.retailUnit}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (canSeeCost) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "شراء: ${NumberFormatter.formatCurrency(product.purchasePrice, CurrencyCode.fromCode(product.purchaseCurrency), prefs.digitStyle)} (${NumberFormatter.formatPercent(pct, prefs.digitStyle)})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.profit
+                            text = NumberFormatter.formatCurrency(product.retailPrice, retailCurr, prefs.digitStyle),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = DeepEmeraldAction
+                        )
+                        if (canSeeCost) {
+                            Text(
+                                text = "ربح ${NumberFormatter.formatPercent(pct, prefs.digitStyle)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF475569)
+                            )
+                        }
+                    }
+                }
+
+                // Central Bold Quantity + Unit matching Screenshot #5
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Text(
+                        text = NumberFormatter.formatNumber(product.quantity, 0, prefs.digitStyle),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (product.quantity <= 0.0) Color(0xFFDC2626) else Color(0xFF0B2228)
+                    )
+                    Text(
+                        text = product.retailUnit,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF64748B)
+                    )
+                }
+
+                // Colored Status Pill + Chevron
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    StatusPill(label = statusLabel, containerColor = bg, contentColor = fg)
+                    if (canEdit) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "تعديل",
+                            tint = Color(0xFF64748B),
+                            modifier = Modifier.size(18.dp).clickable { onEdit() }
                         )
                     }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = onShowMovements, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                    Icon(Icons.Filled.History, contentDescription = "الحركة", modifier = Modifier.size(16.dp))
+            HorizontalDivider(color = Color(0xFFF1F5F9))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onShowMovements,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Filled.History, contentDescription = "الحركة", modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("الحركة", style = MaterialTheme.typography.labelMedium)
+                    Text("الحركة", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
                 if (product.internalCode.isNotBlank()) {
                     IconButton(
                         onClick = onPrintQr,
-                        modifier = Modifier.size(48.dp).testTag("product_qr_btn_${product.id}")
+                        modifier = Modifier.size(36.dp).testTag("product_qr_btn_${product.id}")
                     ) {
-                        Icon(Icons.Filled.QrCode2, contentDescription = "طباعة ملصق QR")
+                        Icon(Icons.Filled.QrCode2, contentDescription = "طباعة ملصق QR", tint = Color(0xFF0B2228), modifier = Modifier.size(19.dp))
                     }
                 }
                 if (canEdit) {
-                    OutlinedButton(onClick = onStocktake, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.Rule, contentDescription = "جرد", modifier = Modifier.size(16.dp))
+                    OutlinedButton(
+                        onClick = onStocktake,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Rule, contentDescription = "جرد", modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("جرد", style = MaterialTheme.typography.labelMedium)
+                        Text("جرد", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
-                    IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Filled.Edit, contentDescription = "تعديل")
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.Edit, contentDescription = "تعديل", tint = DeepEmeraldAction, modifier = Modifier.size(19.dp))
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss)
+                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss, modifier = Modifier.size(19.dp))
                     }
                 }
             }
@@ -791,9 +1159,74 @@ private fun ProductInventoryCard(
     }
 }
 
+@Composable
+private fun CategoryVisualTileCard(
+    title: String,
+    count: Int,
+    isSelected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = DeepForestHeroStart,
+        border = if (isSelected) BorderStroke(2.dp, accent) else BorderStroke(1.dp, Color(0xFF1A4B3E)),
+        shadowElevation = 3.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(114.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(DeepForestHeroStart, DeepForestHeroEnd)))
+                .padding(14.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accent.copy(alpha = 0.22f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Category,
+                        contentDescription = title,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.align(Alignment.BottomStart),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$count صنف",
+                    color = Color(0xFF86EFAC),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProductEditorDialog(
+internal fun ProductEditorDialog(
     initial: ProductEntity?,
     categories: List<CategoryEntity>,
     rate: Double,
@@ -801,6 +1234,9 @@ private fun ProductEditorDialog(
     onSave: (ProductEntity, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ext = LocalMamoColors.current
     val isNew = initial == null
     var name by remember { mutableStateOf(initial?.name ?: "") }
     val existingSku = remember(initial?.id) { initial?.sku ?: "" }
@@ -825,242 +1261,600 @@ private fun ProductEditorDialog(
     var qty by remember { mutableStateOf((initial?.quantity ?: 0.0).toString()) }
     var minAlert by remember { mutableStateOf((initial?.minAlertQuantity ?: prefs.lowStockThreshold).toString()) }
     var imageUri by remember { mutableStateOf(initial?.imageUri) }
+    var rawImageSourceUri by remember { mutableStateOf(initial?.imageUri) }
+    var enableWhiteBg by remember { mutableStateOf(true) }
+    var whiteBgStrength by remember { mutableStateOf(WhiteBgStrength.BALANCED) }
+    var isOptimizingImage by remember { mutableStateOf(false) }
+    var optimizedStats by remember { mutableStateOf<OptimizedImageResult?>(null) }
+    var imageError by remember { mutableStateOf<String?>(null) }
     var showScanner by remember { mutableStateOf(false) }
     var showOcrScanner by remember { mutableStateOf(false) }
+
+    fun runImageOptimization(
+        source: Uri,
+        applyWybg: Boolean = enableWhiteBg,
+        strength: WhiteBgStrength = whiteBgStrength
+    ) {
+        scope.launch {
+            isOptimizingImage = true
+            imageError = null
+            ProductImageOptimizer.optimizeFromUri(
+                context = context,
+                sourceUri = source,
+                applyWhiteBg = applyWybg,
+                strength = strength
+            ).onSuccess { res ->
+                imageUri = res.fileUri
+                optimizedStats = res
+            }.onFailure { err ->
+                imageError = err.localizedMessage ?: "تعذر معالجة الصورة"
+            }
+            isOptimizingImage = false
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) imageUri = uri.toString()
+        if (uri != null) {
+            rawImageSourceUri = uri.toString()
+            runImageOptimization(uri, enableWhiteBg, whiteBgStrength)
+        }
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "إضافة صنف جديد" else "تعديل الصنف") },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = ext.darkCanvasStart
+        ) {
             Column(
                 modifier = Modifier
-                    .height(440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(ext.darkCanvasStart, ext.darkCanvasEnd)))
             ) {
-                OutlinedButton(
-                    onClick = { showOcrScanner = true },
-                    modifier = Modifier.fillMaxWidth().testTag("product_ocr_scan_btn")
+                // Dark Petrol-Teal Top Header matching Screenshot #7
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("قراءة ملصق أو فاتورة الصنف بالكاميرا (OCR محلي)")
-                }
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("اسم الصنف *") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("product_name_input")
-                )
-                if (!isNew && !initial?.internalCode.isNullOrBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "إغلاق",
+                                tint = Color.White
+                            )
+                        }
+                        Text(
+                            text = if (isNew) "إضافة منتج" else "تعديل الصنف",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                    }
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(10.dp),
+                        color = VibrantEmerald.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, VibrantEmerald.copy(alpha = 0.4f))
                     ) {
                         Text(
-                            text = "الكود الداخلي الثابت (QR): ${initial?.internalCode}",
+                            text = prefs.storeName.ifBlank { "خردوات المامو" },
+                            color = Color(0xFFA7F3D0),
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = barcode,
-                    onValueChange = { barcode = it },
-                    label = { Text("الباركود (اختياري)") },
-                    trailingIcon = {
-                        IconButton(onClick = { showScanner = true }) {
-                            Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح")
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("product_barcode_input")
-                )
 
-                ExposedDropdownMenuBox(
-                    expanded = catExpanded,
-                    onExpandedChange = { catExpanded = it }
+                // Scrollable Full-Screen Form Body
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val catName = categories.firstOrNull { it.id == selectedCatId }?.name ?: "اختر التصنيف"
-                    OutlinedTextField(
-                        value = catName,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("التصنيف") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = catExpanded) },
-                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = catExpanded, onDismissRequest = { catExpanded = false }) {
-                        categories.forEach { cat ->
-                            DropdownMenuItem(
-                                text = { Text(cat.name) },
-                                onClick = { selectedCatId = cat.id; catExpanded = false }
+                    // Top 2-Box Photo Uploader matching Screenshot #7
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Preview Square Card
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.White,
+                            border = BorderStroke(1.5.dp, VibrantEmerald.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(132.dp)
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    when {
+                                        isOptimizingImage -> CircularProgressIndicator(
+                                            color = DeepEmeraldAction,
+                                            modifier = Modifier.size(32.dp),
+                                            strokeWidth = 3.dp
+                                        )
+                                        !imageUri.isNullOrBlank() -> AsyncImage(
+                                            model = imageUri,
+                                            contentDescription = "معاينة صورة الصنف",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize().padding(8.dp)
+                                        )
+                                        else -> Icon(
+                                            imageVector = Icons.Filled.Build,
+                                            contentDescription = null,
+                                            tint = Color(0xFF0A2922).copy(alpha = 0.35f),
+                                            modifier = Modifier.size(46.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = DeepEmeraldAction,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp)
+                                        .size(28.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                if (imageUri != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xFFDC2626),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(6.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                imageUri = null
+                                                rawImageSourceUri = null
+                                                optimizedStats = null
+                                            }
+                                    ) {
+                                        Text("إزالة", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        // Right Dashed/Elevated Image Pick Card
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = ext.darkElevated,
+                            border = BorderStroke(1.5.dp, VibrantEmerald.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(132.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable(enabled = !isOptimizingImage) {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                                .testTag("product_pick_image_btn")
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = null,
+                                    tint = VibrantEmerald,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = if (imageUri == null) "اضغط لإضافة صورة" else "تغيير الصورة",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "أو اختر من معرض الصور",
+                                    color = Color(0xFF9FB9B0),
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    // WhiteBG (wybg) + WebP Compression Strip
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = ext.darkElevated,
+                        border = BorderStroke(1.dp, ext.darkBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        Icons.Filled.AutoFixHigh,
+                                        contentDescription = null,
+                                        tint = VibrantEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            "خلفية بيضاء نقية (WhiteBG)",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            "إزالة الخلفية وضغط WebP تلقائياً",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF9FB9B0)
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = enableWhiteBg,
+                                    onCheckedChange = { checked ->
+                                        enableWhiteBg = checked
+                                        rawImageSourceUri?.let { srcStr ->
+                                            runImageOptimization(Uri.parse(srcStr), checked, whiteBgStrength)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("product_wybg_switch")
+                                )
+                            }
+
+                            if (enableWhiteBg) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    WhiteBgStrength.entries.forEach { st ->
+                                        val selected = whiteBgStrength == st
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                whiteBgStrength = st
+                                                rawImageSourceUri?.let { srcStr ->
+                                                    runImageOptimization(Uri.parse(srcStr), enableWhiteBg, st)
+                                                }
+                                            },
+                                            label = { Text(st.labelAr, style = MaterialTheme.typography.labelSmall) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = DeepEmeraldAction,
+                                                selectedLabelColor = Color.White,
+                                                containerColor = ext.darkCanvasStart,
+                                                labelColor = Color(0xFFCBD5E1)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            optimizedStats?.let { stats ->
+                                val origKb = (stats.originalBytes / 1024.0).coerceAtLeast(1.0)
+                                val compKb = (stats.compressedBytes / 1024.0).coerceAtLeast(1.0)
+                                StatusPill(
+                                    label = "WebP مضغوطة: ${String.format(Locale.US, "%.0f", origKb)} → ${String.format(Locale.US, "%.0f", compKb)} KB (-${stats.savedPercent}%)",
+                                    containerColor = DeepEmeraldAction,
+                                    contentColor = Color.White,
+                                    modifier = Modifier.testTag("product_webp_stats_pill")
+                                )
+                            }
+                            imageError?.let { err ->
+                                Text(err, color = Color(0xFFFCA5A5), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    // Pure White Card 1: Product Name (Screenshot #7)
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Filled.LocalOffer, contentDescription = null, tint = DeepEmeraldAction, modifier = Modifier.size(18.dp))
+                                Text("اسم المنتج *", fontWeight = FontWeight.ExtraBold, color = Color(0xFF0B2228), style = MaterialTheme.typography.titleSmall)
+                            }
+                            OutlinedTextField(
+                                value = name,
+                                onValueChange = { name = it },
+                                placeholder = { Text("مثال: دريل 12 فولت") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("product_name_input")
                             )
                         }
                     }
-                }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    UnitSelectorField(
-                        label = "وحدة المفرق",
-                        value = retailUnit,
-                        presetUnits = SupportedProductUnits.RETAIL_UNITS,
-                        secondaryPresetUnits = SupportedProductUnits.WHOLESALE_UNITS,
-                        testTagPrefix = "product_retail_unit",
-                        onValueChange = { retailUnit = it },
-                        modifier = Modifier.weight(1f)
-                    )
-                    UnitSelectorField(
-                        label = "وحدة الجملة",
-                        value = wholesaleUnit,
-                        presetUnits = SupportedProductUnits.WHOLESALE_UNITS,
-                        secondaryPresetUnits = SupportedProductUnits.RETAIL_UNITS,
-                        testTagPrefix = "product_wholesale_unit",
-                        onValueChange = { wholesaleUnit = it },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = unitsPerWholesale,
-                    onValueChange = { unitsPerWholesale = it },
-                    label = { Text("عدد ($retailUnit) في ($wholesaleUnit)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    // Pure White Card 2: Category Picker (Screenshot #7)
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Filled.GridView, contentDescription = null, tint = DeepEmeraldAction, modifier = Modifier.size(18.dp))
+                                Text("القسم", fontWeight = FontWeight.ExtraBold, color = Color(0xFF0B2228), style = MaterialTheme.typography.titleSmall)
+                            }
+                            ExposedDropdownMenuBox(
+                                expanded = catExpanded,
+                                onExpandedChange = { catExpanded = it }
+                            ) {
+                                val catName = categories.firstOrNull { it.id == selectedCatId }?.name ?: "اختر القسم"
+                                OutlinedTextField(
+                                    value = catName,
+                                    onValueChange = {},
+                                    readOnly = true,
+                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = catExpanded) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                                )
+                                ExposedDropdownMenu(expanded = catExpanded, onDismissRequest = { catExpanded = false }) {
+                                    categories.forEach { cat ->
+                                        DropdownMenuItem(
+                                            text = { Text(cat.name) },
+                                            onClick = { selectedCatId = cat.id; catExpanded = false }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-                Text("سعر الشراء وعملته:", style = MaterialTheme.typography.labelLarge)
-                CurrencySwitchRow(selected = purchaseCurrency, onSelect = { purchaseCurrency = it })
-                OutlinedTextField(
-                    value = purchasePrice,
-                    onValueChange = {
-                        purchasePrice = it
-                        val cost = it.toDoubleOrNull() ?: 0.0
-                        val pct = profitPctText.toDoubleOrNull() ?: 0.0
-                        val costInRetail = CurrencyConverter.convert(cost, purchaseCurrency, retailCurrency, rate)
-                        val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
-                        retailPrice = String.format(Locale.US, "%.2f", calcSell)
-                    },
-                    label = { Text("سعر الشراء") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth().testTag("product_purchase_price_input")
-                )
+                    // Pure White Card 3: Retail Price & Quantity Side-by-Side (Screenshot #7)
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CurrencySwitchRow(selected = retailCurrency, onSelect = { retailCurrency = it })
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = retailPrice,
+                                    onValueChange = {
+                                        retailPrice = it
+                                        val sell = it.toDoubleOrNull() ?: 0.0
+                                        val costUsd = CurrencyConverter.toUsd(purchasePrice.toDoubleOrNull() ?: 0.0, purchaseCurrency, rate)
+                                        val sellUsd = CurrencyConverter.toUsd(sell, retailCurrency, rate)
+                                        val pct = ProfitEngine.calculateProfitPercent(costUsd, sellUsd, prefs.profitFormulaMode)
+                                        profitPctText = String.format(Locale.US, "%.1f", pct)
+                                    },
+                                    label = { Text("السعر (${retailCurrency.symbolAr})") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).testTag("product_retail_price_input")
+                                )
+                                OutlinedTextField(
+                                    value = qty,
+                                    onValueChange = { qty = it },
+                                    label = { Text("الكمية ($retailUnit)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).testTag("product_qty_input")
+                                )
+                            }
+                        }
+                    }
 
-                Text("سعر المفرق وعملته (ترابط عكسي مع نسبة الربح %):", style = MaterialTheme.typography.labelLarge)
-                CurrencySwitchRow(selected = retailCurrency, onSelect = { retailCurrency = it })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = retailPrice,
-                        onValueChange = {
-                            retailPrice = it
-                            val sell = it.toDoubleOrNull() ?: 0.0
-                            val costUsd = CurrencyConverter.toUsd(purchasePrice.toDoubleOrNull() ?: 0.0, purchaseCurrency, rate)
-                            val sellUsd = CurrencyConverter.toUsd(sell, retailCurrency, rate)
-                            val pct = ProfitEngine.calculateProfitPercent(costUsd, sellUsd, prefs.profitFormulaMode)
-                            profitPctText = String.format(Locale.US, "%.1f", pct)
-                        },
-                        label = { Text("سعر المفرق") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1.2f).testTag("product_retail_price_input")
-                    )
-                    OutlinedTextField(
-                        value = profitPctText,
-                        onValueChange = {
-                            profitPctText = it
-                            val pct = it.toDoubleOrNull() ?: 0.0
-                            val costInRetail = CurrencyConverter.convert(
-                                purchasePrice.toDoubleOrNull() ?: 0.0,
-                                purchaseCurrency,
-                                retailCurrency,
-                                rate
+                    // Pure White Card 4: Full Pricing, Profit %, Units & Barcode Details
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = { showOcrScanner = true },
+                                modifier = Modifier.fillMaxWidth().testTag("product_ocr_scan_btn")
+                            ) {
+                                Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("قراءة ملصق أو فاتورة الصنف بالكاميرا (OCR محلي)")
+                            }
+
+                            if (!isNew && !initial?.internalCode.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFFECFDF5),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "الكود الداخلي الثابت (QR): ${initial?.internalCode}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = DeepEmeraldAction,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = barcode,
+                                onValueChange = { barcode = it },
+                                label = { Text("الباركود (اختياري)") },
+                                trailingIcon = {
+                                    IconButton(onClick = { showScanner = true }) {
+                                        Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح")
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("product_barcode_input")
                             )
-                            val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
-                            retailPrice = String.format(Locale.US, "%.2f", calcSell)
-                        },
-                        label = { Text("نسبة الربح %") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f).testTag("product_profit_pct_input")
-                    )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                UnitSelectorField(
+                                    label = "وحدة المفرق",
+                                    value = retailUnit,
+                                    presetUnits = SupportedProductUnits.RETAIL_UNITS,
+                                    secondaryPresetUnits = SupportedProductUnits.WHOLESALE_UNITS,
+                                    testTagPrefix = "product_retail_unit",
+                                    onValueChange = { retailUnit = it },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                UnitSelectorField(
+                                    label = "وحدة الجملة",
+                                    value = wholesaleUnit,
+                                    presetUnits = SupportedProductUnits.WHOLESALE_UNITS,
+                                    secondaryPresetUnits = SupportedProductUnits.RETAIL_UNITS,
+                                    testTagPrefix = "product_wholesale_unit",
+                                    onValueChange = { wholesaleUnit = it },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            OutlinedTextField(
+                                value = unitsPerWholesale,
+                                onValueChange = { unitsPerWholesale = it },
+                                label = { Text("عدد ($retailUnit) في ($wholesaleUnit)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Text("سعر الشراء وعملته:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            CurrencySwitchRow(selected = purchaseCurrency, onSelect = { purchaseCurrency = it })
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = purchasePrice,
+                                    onValueChange = {
+                                        purchasePrice = it
+                                        val cost = it.toDoubleOrNull() ?: 0.0
+                                        val pct = profitPctText.toDoubleOrNull() ?: 0.0
+                                        val costInRetail = CurrencyConverter.convert(cost, purchaseCurrency, retailCurrency, rate)
+                                        val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
+                                        retailPrice = String.format(Locale.US, "%.2f", calcSell)
+                                    },
+                                    label = { Text("سعر الشراء") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(1.2f).testTag("product_purchase_price_input")
+                                )
+                                OutlinedTextField(
+                                    value = profitPctText,
+                                    onValueChange = {
+                                        profitPctText = it
+                                        val pct = it.toDoubleOrNull() ?: 0.0
+                                        val costInRetail = CurrencyConverter.convert(
+                                            purchasePrice.toDoubleOrNull() ?: 0.0,
+                                            purchaseCurrency,
+                                            retailCurrency,
+                                            rate
+                                        )
+                                        val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
+                                        retailPrice = String.format(Locale.US, "%.2f", calcSell)
+                                    },
+                                    label = { Text("نسبة الربح %") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(1f).testTag("product_profit_pct_input")
+                                )
+                            }
+
+                            Text("سعر الجملة وعملته:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            CurrencySwitchRow(selected = wholesaleCurrency, onSelect = { wholesaleCurrency = it })
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = wholesalePrice,
+                                    onValueChange = { wholesalePrice = it },
+                                    label = { Text("سعر الجملة") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(1.2f)
+                                )
+                                OutlinedTextField(
+                                    value = minAlert,
+                                    onValueChange = { minAlert = it },
+                                    label = { Text("حد التنبيه") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
                 }
 
-                Text("سعر الجملة وعملته:", style = MaterialTheme.typography.labelLarge)
-                CurrencySwitchRow(selected = wholesaleCurrency, onSelect = { wholesaleCurrency = it })
-                OutlinedTextField(
-                    value = wholesalePrice,
-                    onValueChange = { wholesalePrice = it },
-                    label = { Text("سعر الجملة") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = qty,
-                        onValueChange = { qty = it },
-                        label = { Text("الكمية الحالية") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f).testTag("product_qty_input")
-                    )
-                    OutlinedTextField(
-                        value = minAlert,
-                        onValueChange = { minAlert = it },
-                        label = { Text("حد التنبيه") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                // Bottom Orange Save CTA + Store Branding Strip matching Screenshot #7
+                Surface(
+                    color = ext.darkCanvasStart,
+                    border = BorderStroke(1.dp, ext.darkBorder)
                 ) {
-                    Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (imageUri == null) "إضافة صورة اختيارية (Photo Picker)" else "تم اختيار صورة ✓")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            enabled = !isOptimizingImage,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HeroOrangeCta,
+                                contentColor = Color.White
+                            ),
+                            onClick = {
+                                val entity = ProductEntity(
+                                    id = initial?.id ?: UUID.randomUUID().toString(),
+                                    name = name.trim(),
+                                    sku = existingSku.trim().ifBlank { "PRD-${System.currentTimeMillis()}" },
+                                    barcode = barcode.trim().takeIf { it.isNotBlank() },
+                                    categoryId = selectedCatId,
+                                    imageUri = imageUri,
+                                    retailUnit = retailUnit.ifBlank { "قطعة" },
+                                    wholesaleUnit = wholesaleUnit.ifBlank { "كرتونة" },
+                                    unitsPerWholesale = unitsPerWholesale.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0,
+                                    purchasePrice = purchasePrice.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                                    purchaseCurrency = purchaseCurrency.code,
+                                    wholesalePrice = wholesalePrice.toDoubleOrNull()?.coerceAtLeast(0.0)
+                                        ?: (retailPrice.toDoubleOrNull() ?: 0.0),
+                                    wholesaleCurrency = wholesaleCurrency.code,
+                                    retailPrice = retailPrice.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                                    retailCurrency = retailCurrency.code,
+                                    quantity = qty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                                    minAlertQuantity = minAlert.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 5.0,
+                                    createdBy = initial?.createdBy ?: "ADMIN"
+                                )
+                                onSave(entity, isNew)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("product_save_btn")
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("حفظ المنتج", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                        }
+
+                        Text(
+                            text = "${prefs.storeName.ifBlank { "خردوات المامو" }} • كل ما تحتاجه لأعمالك",
+                            color = Color(0xFF9FB9B0),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val entity = ProductEntity(
-                        id = initial?.id ?: UUID.randomUUID().toString(),
-                        name = name.trim(),
-                        sku = existingSku.trim().ifBlank { "PRD-${System.currentTimeMillis()}" },
-                        barcode = barcode.trim().takeIf { it.isNotBlank() },
-                        categoryId = selectedCatId,
-                        imageUri = imageUri,
-                        retailUnit = retailUnit.ifBlank { "قطعة" },
-                        wholesaleUnit = wholesaleUnit.ifBlank { "كرتونة" },
-                        unitsPerWholesale = unitsPerWholesale.toDoubleOrNull()?.coerceAtLeast(1.0) ?: 1.0,
-                        purchasePrice = purchasePrice.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                        purchaseCurrency = purchaseCurrency.code,
-                        wholesalePrice = wholesalePrice.toDoubleOrNull()?.coerceAtLeast(0.0)
-                            ?: (retailPrice.toDoubleOrNull() ?: 0.0),
-                        wholesaleCurrency = wholesaleCurrency.code,
-                        retailPrice = retailPrice.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                        retailCurrency = retailCurrency.code,
-                        quantity = qty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
-                        minAlertQuantity = minAlert.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 5.0,
-                        createdBy = initial?.createdBy ?: "ADMIN"
-                    )
-                    onSave(entity, isNew)
-                },
-                modifier = Modifier.testTag("product_save_btn")
-            ) { Text("حفظ") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
-    )
+        }
+    }
 
     if (showScanner) {
         BarcodeScannerDialog(
@@ -1107,7 +1901,8 @@ private fun ProductEditorDialog(
                     }
                 }
                 if (imageUri == null && sourceUri != null) {
-                    imageUri = sourceUri.toString()
+                    rawImageSourceUri = sourceUri.toString()
+                    runImageOptimization(sourceUri, enableWhiteBg, whiteBgStrength)
                 }
                 showOcrScanner = false
             },

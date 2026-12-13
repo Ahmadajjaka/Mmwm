@@ -3,8 +3,10 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,11 +21,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -54,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,14 +74,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.local.entity.ProductEntity
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
@@ -91,7 +103,10 @@ import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.DebtDueDateQuickRow
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.OfflineOcrScannerDialog
+import com.example.ui.theme.DeepEmeraldAction
+import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.PosCompletionAction
 import com.example.ui.viewmodel.PosUiState
 
@@ -118,7 +133,9 @@ fun PosScreen(
     onNotesChange: (String) -> Unit,
     onCompleteSale: (PosCompletionAction, android.content.Context) -> Unit,
     onLoadMoreProducts: () -> Unit = {},
-    onDebtDueDateChange: (Long?) -> Unit = {}
+    onDebtDueDateChange: (Long?) -> Unit = {},
+    onClearCart: () -> Unit = {},
+    onOpenCategories: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -276,17 +293,21 @@ fun PosScreen(
                                 .alpha(if (outOfStock) 0.45f else 1f)
                                 .clickable(enabled = !outOfStock) { onAddProduct(prod) }
                                 .testTag("pos_fs_product_${prod.id}"),
-                            shape = MaterialTheme.shapes.medium,
-                            border = if (inCartQty > 0.0) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                if (inCartQty > 0.0) 2.dp else 1.dp,
+                                if (inCartQty > 0.0) ext.profit else ext.cardBorder
+                            ),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Row(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                PosProductWhiteBgThumb(imageUri = prod.imageUri, name = prod.name, sizeDp = 56)
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(prod.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(prod.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val barcodePart = prod.barcode?.takeIf { it.isNotBlank() }?.let { " • باركود: $it" }.orEmpty()
                                     Text(
                                         text = if (outOfStock) "نفد من المخزون" else "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 1, prefs.digitStyle)} ${prod.retailUnit}$barcodePart",
@@ -305,7 +326,7 @@ fun PosScreen(
                                         Text(
                                             "في السلة: ${NumberFormatter.formatNumber(inCartQty, 1, prefs.digitStyle)}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.secondary,
+                                            color = ext.profit,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
@@ -353,39 +374,131 @@ fun PosScreen(
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Pinned Top Search + Barcode Row (Wide & Clean Arabic Text)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(ext.darkCanvasStart, ext.darkCanvasEnd)))
+    ) {
+        // Dark Petrol-Teal Cart Header matching Screenshot #2
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "سلة التسوق",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
+                if (uiState.cart.isNotEmpty()) {
+                    Text(
+                        text = "${uiState.cart.size} أصناف جاهزة للدفع",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF9FB9B0)
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ext.darkElevated,
+                    border = BorderStroke(1.dp, ext.darkBorder),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenCategories() }
+                ) {
+                    Text(
+                        text = "الأقسام",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                if (uiState.cart.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = DeepEmeraldAction,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                if (uiState.cart.isNotEmpty()) {
+                                    onClearCart()
+                                    uiState.cart.forEach { onUpdateQty(it.productId, 0.0) }
+                                }
+                            }
+                            .testTag("pos_clear_cart_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "تفريغ السلة", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text("تفريغ", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pinned White Pill Search + Barcode Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = { Text("بحث بالاسم أو الباركود...") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث") },
+                placeholder = { Text("بحث بالاسم أو الباركود...", color = Color(0xFF64748B), fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث", tint = DeepEmeraldAction) },
                 trailingIcon = {
                     if (uiState.searchQuery.isNotEmpty()) {
                         IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث", tint = Color(0xFF475569))
                         }
                     }
                 },
+                shape = RoundedCornerShape(999.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    focusedBorderColor = VibrantEmerald,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedTextColor = Color(0xFF0B2228),
+                    unfocusedTextColor = Color(0xFF0B2228)
+                ),
                 singleLine = true,
                 modifier = Modifier.weight(1f).testTag("pos_product_search_input")
             )
-            FilledTonalIconButton(
-                onClick = { showScanner = true },
-                modifier = Modifier.size(52.dp).testTag("pos_barcode_btn")
+            Surface(
+                shape = CircleShape,
+                color = VibrantEmerald,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable { showScanner = true }
+                    .testTag("pos_barcode_btn")
             ) {
-                Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود")
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود", tint = Color(0xFF052014))
+                }
             }
         }
 
-        // Main Scrollable POS Content: Category Filter, Products, Customer & Payment Section
+        Spacer(Modifier.height(6.dp))
+
+        // Main Scrollable White Cart Sheet & POS Content over Dark Petrol Canvas
         val listState = rememberLazyListState()
         val shouldLoadMore by remember(displayedProducts.size, uiState.hasMorePosProducts) {
             derivedStateOf {
@@ -403,287 +516,436 @@ fun PosScreen(
                 .collect { onLoadMoreProducts() }
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).testTag("pos_main_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Surface(
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = ext.softSheetBg,
+            modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
-            item(key = "pos_filters_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedTextField(
-                        value = categoryQuery,
-                        onValueChange = { q ->
-                            categoryQuery = q
-                            if (q.isNotBlank()) {
-                                val firstMatch = uiState.categories.firstOrNull {
-                                    it.name.contains(q.trim(), ignoreCase = true)
-                                }
-                                onSelectCategory(firstMatch?.id)
-                            } else {
-                                onSelectCategory(null)
-                            }
-                        },
-                        placeholder = { Text("اسم التصنيف (اختياري)...") },
-                        leadingIcon = { Icon(Icons.Filled.Category, contentDescription = "التصنيف") },
-                        trailingIcon = {
-                            if (categoryQuery.isNotEmpty()) {
-                                IconButton(onClick = {
-                                    categoryQuery = ""
-                                    onSelectCategory(null)
-                                }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "مسح")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("pos_category_input")
-                    )
-
-                    // Wholesale/Retail & Currency toggles
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = uiState.salePriceMode == SalePriceMode.RETAIL,
-                                onClick = { onSaleModeChange(SalePriceMode.RETAIL) },
-                                label = { Text("مفرق") },
-                                modifier = Modifier.testTag("pos_retail_chip")
-                            )
-                            FilterChip(
-                                selected = uiState.salePriceMode == SalePriceMode.WHOLESALE,
-                                onClick = { onSaleModeChange(SalePriceMode.WHOLESALE) },
-                                label = { Text("جملة") },
-                                modifier = Modifier.testTag("pos_wholesale_chip")
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = uiState.displayCurrency == CurrencyCode.USD,
-                                onClick = { onDisplayCurrencyChange(CurrencyCode.USD) },
-                                label = { Text("$") }
-                            )
-                            FilterChip(
-                                selected = uiState.displayCurrency == CurrencyCode.SYP,
-                                onClick = { onDisplayCurrencyChange(CurrencyCode.SYP) },
-                                label = { Text("ل.س") }
-                            )
-                        }
-                    }
-
-                    // Categories Strip (Tapping a category opens full-screen category view)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (categoryQuery.isBlank()) {
-                            item {
-                                FilterChip(
-                                    selected = uiState.selectedCategoryId == null,
-                                    onClick = { onSelectCategory(null) },
-                                    label = { Text("كل التصنيفات") },
-                                    modifier = Modifier.testTag("pos_category_all")
-                                )
-                            }
-                        }
-                        items(matchingCategories, key = { it.id }) { cat ->
-                            val count = uiState.categoryCounts[cat.id]
-                            FilterChip(
-                                selected = uiState.selectedCategoryId == cat.id,
-                                onClick = {
-                                    onSelectCategory(cat.id)
-                                    fullScreenCategoryId = cat.id
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text(if (count != null) "${cat.name} ($count)" else cat.name) },
-                                modifier = Modifier.testTag("pos_category_${cat.id}")
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (displayedProducts.isEmpty()) {
-                item {
-                    EmptyStateView(
-                        icon = Icons.Filled.ShoppingCart,
-                        title = "لا توجد أدوات ضمن هذا التصنيف",
-                        subtitle = "اكتب اسم تصنيف آخر أو اختر تصنيفاً من الأعلى لعرض أدواته."
-                    )
-                }
-            } else {
-                items(displayedProducts, key = { it.id }) { prod ->
-                    val outOfStock = prod.quantity <= 0.0
-                    val inCartQty = uiState.cart.firstOrNull { it.productId == prod.id }?.quantity ?: 0.0
-                    val isWholesale = uiState.salePriceMode == SalePriceMode.WHOLESALE
-                    val price = if (isWholesale) prod.wholesalePrice else prod.retailPrice
-                    val priceCurr = CurrencyCode.fromCode(if (isWholesale) prod.wholesaleCurrency else prod.retailCurrency)
-                    val dispPrice = CurrencyConverter.convert(price, priceCurr, uiState.displayCurrency, uiState.currentExchangeRate)
-
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .alpha(if (outOfStock) 0.45f else 1f)
-                            .clickable(enabled = !outOfStock) { onAddProduct(prod) }
-                            .testTag("pos_product_${prod.id}"),
-                        shape = MaterialTheme.shapes.medium,
-                        border = if (inCartQty > 0.0) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().testTag("pos_main_list"),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Cart Items White Container (matches Screenshot #2)
+                if (uiState.cart.isNotEmpty()) {
+                    item(key = "pos_cart_items_sheet") {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(prod.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = if (outOfStock) "نفد من المخزون" else "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 1, prefs.digitStyle)} ${prod.retailUnit}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (outOfStock) ext.loss else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                uiState.cart.forEachIndexed { idx, item ->
+                                    val lineTotal = item.unitPrice * item.quantity - item.discountAmount
+                                    val itemThumb = uiState.products.firstOrNull { it.id == item.productId }?.imageUri
+                                        ?: uiState.filteredProducts.firstOrNull { it.id == item.productId }?.imageUri
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        PosProductWhiteBgThumb(imageUri = itemThumb, name = item.productName, sizeDp = 62)
+
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = item.productName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF0B2228),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${item.unitName} • الإجمالي: ${NumberFormatter.formatCurrency(lineTotal, item.priceCurrency, prefs.digitStyle)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF64748B),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${NumberFormatter.formatCurrency(item.unitPrice, item.priceCurrency, prefs.digitStyle)} / ${item.unitName}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = DeepEmeraldAction
+                                            )
+                                        }
+
+                                        Column(
+                                            horizontalAlignment = Alignment.End,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            // Signature green +/- pill stepper
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = Color(0xFFF1F5F9),
+                                                border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = DeepEmeraldAction,
+                                                        modifier = Modifier
+                                                            .size(28.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable { onUpdateQty(item.productId, item.quantity + 1.0) }
+                                                            .testTag("pos_cart_plus_${item.productId}")
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(15.dp))
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = NumberFormatter.formatNumber(item.quantity, 0, prefs.digitStyle),
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color(0xFF0B2228),
+                                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = DeepEmeraldAction,
+                                                        modifier = Modifier
+                                                            .size(28.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable { onUpdateQty(item.productId, item.quantity - 1.0) }
+                                                            .testTag("pos_cart_minus_${item.productId}")
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(Icons.Filled.Remove, contentDescription = "إنقاص", tint = Color.White, modifier = Modifier.size(15.dp))
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                if (canEditPrice) {
+                                                    IconButton(
+                                                        onClick = { editingCartItem = item },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(Icons.Filled.Edit, contentDescription = "تعديل السعر", tint = Color(0xFF475569), modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { onUpdateQty(item.productId, 0.0) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (idx < uiState.cart.lastIndex) {
+                                        HorizontalDivider(color = Color(0xFFF1F5F9))
+                                    }
+                                }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    NumberFormatter.formatCurrency(dispPrice, uiState.displayCurrency, prefs.digitStyle),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                if (inCartQty > 0.0) {
-                                    Text(
-                                        "في السلة: ${NumberFormatter.formatNumber(inCartQty, 1, prefs.digitStyle)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary,
-                                        fontWeight = FontWeight.Bold
+                        }
+                    }
+                }
+
+                // Filters & Quick Product Add Section
+                item(key = "pos_filters_header") {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = categoryQuery,
+                                onValueChange = { q ->
+                                    categoryQuery = q
+                                    if (q.isNotBlank()) {
+                                        val firstMatch = uiState.categories.firstOrNull {
+                                            it.name.contains(q.trim(), ignoreCase = true)
+                                        }
+                                        onSelectCategory(firstMatch?.id)
+                                    } else {
+                                        onSelectCategory(null)
+                                    }
+                                },
+                                placeholder = { Text("اسم التصنيف (اختياري)...") },
+                                leadingIcon = { Icon(Icons.Filled.Category, contentDescription = "التصنيف", tint = DeepEmeraldAction) },
+                                trailingIcon = {
+                                    if (categoryQuery.isNotEmpty()) {
+                                        IconButton(onClick = {
+                                            categoryQuery = ""
+                                            onSelectCategory(null)
+                                        }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "مسح")
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("pos_category_input")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = uiState.salePriceMode == SalePriceMode.RETAIL,
+                                        onClick = { onSaleModeChange(SalePriceMode.RETAIL) },
+                                        label = { Text("مفرق") },
+                                        modifier = Modifier.testTag("pos_retail_chip")
+                                    )
+                                    FilterChip(
+                                        selected = uiState.salePriceMode == SalePriceMode.WHOLESALE,
+                                        onClick = { onSaleModeChange(SalePriceMode.WHOLESALE) },
+                                        label = { Text("جملة") },
+                                        modifier = Modifier.testTag("pos_wholesale_chip")
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = uiState.displayCurrency == CurrencyCode.USD,
+                                        onClick = { onDisplayCurrencyChange(CurrencyCode.USD) },
+                                        label = { Text("$") }
+                                    )
+                                    FilterChip(
+                                        selected = uiState.displayCurrency == CurrencyCode.SYP,
+                                        onClick = { onDisplayCurrencyChange(CurrencyCode.SYP) },
+                                        label = { Text("ل.س") }
+                                    )
+                                }
+                            }
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (categoryQuery.isBlank()) {
+                                    item {
+                                        FilterChip(
+                                            selected = uiState.selectedCategoryId == null,
+                                            onClick = { onSelectCategory(null) },
+                                            label = { Text("كل التصنيفات") },
+                                            modifier = Modifier.testTag("pos_category_all")
+                                        )
+                                    }
+                                }
+                                items(matchingCategories, key = { it.id }) { cat ->
+                                    val count = uiState.categoryCounts[cat.id]
+                                    FilterChip(
+                                        selected = uiState.selectedCategoryId == cat.id,
+                                        onClick = {
+                                            onSelectCategory(cat.id)
+                                            fullScreenCategoryId = cat.id
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text(if (count != null) "${cat.name} ($count)" else cat.name) },
+                                        modifier = Modifier.testTag("pos_category_${cat.id}")
                                     )
                                 }
                             }
                         }
                     }
                 }
-                if (uiState.hasMorePosProducts) {
-                    item(key = "pos_load_more_footer") {
-                        OutlinedButton(
-                            onClick = onLoadMoreProducts,
-                            modifier = Modifier.fillMaxWidth().testTag("pos_load_more_btn")
+
+                if (displayedProducts.isEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White)
                         ) {
-                            Text("عرض المزيد (${displayedProducts.size} من ${uiState.filteredProductsTotalCount})")
+                            EmptyStateView(
+                                icon = Icons.Filled.ShoppingCart,
+                                title = "لا توجد أدوات ضمن هذا التصنيف",
+                                subtitle = "اكتب اسم تصنيف آخر أو اختر تصنيفاً من الأعلى لعرض أدواته."
+                            )
+                        }
+                    }
+                } else {
+                    items(displayedProducts, key = { it.id }) { prod ->
+                        val outOfStock = prod.quantity <= 0.0
+                        val inCartQty = uiState.cart.firstOrNull { it.productId == prod.id }?.quantity ?: 0.0
+                        val isWholesale = uiState.salePriceMode == SalePriceMode.WHOLESALE
+                        val price = if (isWholesale) prod.wholesalePrice else prod.retailPrice
+                        val priceCurr = CurrencyCode.fromCode(if (isWholesale) prod.wholesaleCurrency else prod.retailCurrency)
+                        val dispPrice = CurrencyConverter.convert(price, priceCurr, uiState.displayCurrency, uiState.currentExchangeRate)
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (outOfStock) 0.45f else 1f)
+                                .clickable(enabled = !outOfStock) { onAddProduct(prod) }
+                                .testTag("pos_product_${prod.id}"),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                if (inCartQty > 0.0) 2.dp else 1.dp,
+                                if (inCartQty > 0.0) VibrantEmerald else Color(0xFFE2E8F0)
+                            ),
+                            colors = CardDefaults.cardColors(containerColor = Color.White)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                PosProductWhiteBgThumb(imageUri = prod.imageUri, name = prod.name, sizeDp = 54)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(prod.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF0B2228), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (outOfStock) "نفد من المخزون" else "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 1, prefs.digitStyle)} ${prod.retailUnit}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (outOfStock) ext.loss else Color(0xFF64748B)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        NumberFormatter.formatCurrency(dispPrice, uiState.displayCurrency, prefs.digitStyle),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = DeepEmeraldAction
+                                    )
+                                    if (inCartQty > 0.0) {
+                                        Text(
+                                            "في السلة: ${NumberFormatter.formatNumber(inCartQty, 1, prefs.digitStyle)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = DeepEmeraldAction,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (uiState.hasMorePosProducts) {
+                        item(key = "pos_load_more_footer") {
+                            OutlinedButton(
+                                onClick = onLoadMoreProducts,
+                                modifier = Modifier.fillMaxWidth().testTag("pos_load_more_btn")
+                            ) {
+                                Text("عرض المزيد (${displayedProducts.size} من ${uiState.filteredProductsTotalCount})")
+                            }
                         }
                     }
                 }
-            }
 
-            // Customer & Payment Section directly below selected items
-            item {
-                Spacer(Modifier.height(4.dp))
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("الزبون وطريقة الدفع", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                // Customer & Payment Section
+                item {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("الزبون وطريقة الدفع", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0B2228))
 
-                        OutlinedTextField(
-                            value = customCustomerName,
-                            onValueChange = { typed ->
-                                customCustomerName = typed
-                                onSelectCustomer(null, typed.ifBlank { "زبون نقدي" })
-                            },
-                            label = { Text("اسم الزبون (اختياري)") },
-                            placeholder = { Text("اتركه فارغاً لـ زبون نقدي") },
-                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("pos_customer_name_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = { showCustomerPicker = true },
-                                modifier = Modifier.weight(1f).testTag("pos_customer_picker_btn")
-                            ) {
-                                Text("اختيار من القائمة: ${uiState.selectedCustomerName}")
-                            }
-                            IconButton(
-                                onClick = { showQuickAddCustomer = true },
-                                modifier = Modifier.testTag("pos_quick_add_customer_btn")
-                            ) {
-                                Icon(Icons.Filled.PersonAdd, contentDescription = "زبون جديد")
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = uiState.paymentMethod == PaymentMethodType.CASH,
-                                onClick = { onPaymentMethodChange(PaymentMethodType.CASH) },
-                                label = { Text("نقد") },
-                                modifier = Modifier.testTag("pos_pay_cash")
-                            )
-                            FilterChip(
-                                selected = uiState.paymentMethod == PaymentMethodType.CREDIT,
-                                onClick = { onPaymentMethodChange(PaymentMethodType.CREDIT) },
-                                label = { Text("دين") },
-                                modifier = Modifier.testTag("pos_pay_credit")
-                            )
-                            FilterChip(
-                                selected = uiState.paymentMethod == PaymentMethodType.PARTIAL,
-                                onClick = { onPaymentMethodChange(PaymentMethodType.PARTIAL) },
-                                label = { Text("دفعة جزئية") },
-                                modifier = Modifier.testTag("pos_pay_partial")
-                            )
-                        }
-
-                        if (uiState.paymentMethod != PaymentMethodType.CASH) {
-                            DebtDueDateQuickRow(
-                                selectedDueDateAt = uiState.debtDueDateAt,
-                                onSelectDueDateAt = onDebtDueDateChange,
-                                testTagPrefix = "pos_debt_due"
-                            )
-                        }
-
-                        if (uiState.paymentMethod == PaymentMethodType.PARTIAL) {
                             OutlinedTextField(
-                                value = uiState.paidAmountText,
-                                onValueChange = onPaidAmountChange,
-                                label = { Text("المبلغ المدفوع (${uiState.displayCurrency.symbolAr})") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                value = customCustomerName,
+                                onValueChange = { typed ->
+                                    customCustomerName = typed
+                                    onSelectCustomer(null, typed.ifBlank { "زبون نقدي" })
+                                },
+                                label = { Text("اسم الزبون (اختياري)") },
+                                placeholder = { Text("اتركه فارغاً لـ زبون نقدي") },
+                                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("pos_partial_paid_input")
+                                modifier = Modifier.fillMaxWidth().testTag("pos_customer_name_input")
                             )
-                        }
 
-                        if (canEditPrice) {
-                            OutlinedTextField(
-                                value = uiState.invoiceDiscountText,
-                                onValueChange = onDiscountChange,
-                                label = { Text("خصم الفاتورة (${uiState.displayCurrency.symbolAr})") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("pos_discount_input")
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = uiState.notes,
-                            onValueChange = onNotesChange,
-                            label = { Text("ملاحظات الفاتورة (اختياري)") },
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { showNotesOcr = true },
-                                    modifier = Modifier.testTag("pos_notes_ocr_btn")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showCustomerPicker = true },
+                                    modifier = Modifier.weight(1f).testTag("pos_customer_picker_btn")
                                 ) {
-                                    Icon(Icons.Filled.DocumentScanner, contentDescription = "قراءة ملاحظة بالكاميرا (OCR محلي)")
+                                    Text("اختيار من القائمة: ${uiState.selectedCustomerName}")
                                 }
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                                IconButton(
+                                    onClick = { showQuickAddCustomer = true },
+                                    modifier = Modifier.testTag("pos_quick_add_customer_btn")
+                                ) {
+                                    Icon(Icons.Filled.PersonAdd, contentDescription = "زبون جديد")
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = uiState.paymentMethod == PaymentMethodType.CASH,
+                                    onClick = { onPaymentMethodChange(PaymentMethodType.CASH) },
+                                    label = { Text("نقد") },
+                                    modifier = Modifier.testTag("pos_pay_cash")
+                                )
+                                FilterChip(
+                                    selected = uiState.paymentMethod == PaymentMethodType.CREDIT,
+                                    onClick = { onPaymentMethodChange(PaymentMethodType.CREDIT) },
+                                    label = { Text("دين") },
+                                    modifier = Modifier.testTag("pos_pay_credit")
+                                )
+                                FilterChip(
+                                    selected = uiState.paymentMethod == PaymentMethodType.PARTIAL,
+                                    onClick = { onPaymentMethodChange(PaymentMethodType.PARTIAL) },
+                                    label = { Text("تقسيط / جزئية") },
+                                    modifier = Modifier.testTag("pos_pay_partial")
+                                )
+                            }
+
+                            if (uiState.paymentMethod != PaymentMethodType.CASH) {
+                                DebtDueDateQuickRow(
+                                    selectedDueDateAt = uiState.debtDueDateAt,
+                                    onSelectDueDateAt = onDebtDueDateChange,
+                                    testTagPrefix = "pos_debt_due"
+                                )
+                            }
+
+                            if (uiState.paymentMethod == PaymentMethodType.PARTIAL) {
+                                OutlinedTextField(
+                                    value = uiState.paidAmountText,
+                                    onValueChange = onPaidAmountChange,
+                                    label = { Text("المبلغ المدفوع (${uiState.displayCurrency.symbolAr})") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("pos_partial_paid_input")
+                                )
+                            }
+
+                            if (canEditPrice) {
+                                OutlinedTextField(
+                                    value = uiState.invoiceDiscountText,
+                                    onValueChange = onDiscountChange,
+                                    label = { Text("خصم الفاتورة (${uiState.displayCurrency.symbolAr})") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("pos_discount_input")
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = uiState.notes,
+                                onValueChange = onNotesChange,
+                                label = { Text("ملاحظات الفاتورة (اختياري)") },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showNotesOcr = true },
+                                        modifier = Modifier.testTag("pos_notes_ocr_btn")
+                                    ) {
+                                        Icon(Icons.Filled.DocumentScanner, contentDescription = "قراءة ملاحظة بالكاميرا (OCR محلي)")
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
@@ -692,7 +954,7 @@ fun PosScreen(
         // Below-cost alert
         AnimatedVisibility(visible = uiState.belowCostWarningItems.isNotEmpty()) {
             Surface(color = ext.lossContainer, modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Warning, contentDescription = null, tint = ext.loss, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -704,64 +966,147 @@ fun PosScreen(
             }
         }
 
-        // Sticky Bottom Cart & Completion Bar
+        // Sticky Dark Petrol Bottom Checkout Bar matching Screenshot #2
         Surface(
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
-            color = MaterialTheme.colorScheme.surface
+            color = ext.darkCanvasStart,
+            shadowElevation = 10.dp,
+            border = BorderStroke(1.dp, ext.darkBorder)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (uiState.cart.isEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showCartSheet = true }
-                        .testTag("pos_cart_summary_bar"),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.ShoppingCart, contentDescription = "السلة", tint = MaterialTheme.colorScheme.secondary)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "السلة (${uiState.cart.size} أصناف) — اضغط للتفاصيل",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { showCartSheet = true }
+                            .testTag("pos_cart_summary_bar"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = DeepEmeraldAction,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.ShoppingBag, contentDescription = "السلة", tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "إجمالي المشتريات (0)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = NumberFormatter.formatCurrency(uiState.totalInDisplayCurrency, uiState.displayCurrency, prefs.digitStyle),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = VibrantEmerald
+                            )
+                        }
                     }
-                    Text(
-                        NumberFormatter.formatCurrency(uiState.totalInDisplayCurrency, uiState.displayCurrency, prefs.digitStyle),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = { onCompleteSale(PosCompletionAction.SAVE_ONLY, context) },
-                        enabled = !isSubmitting && uiState.cart.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("pos_complete_btn")
+                        enabled = false,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = HeroOrangeCta,
+                            contentColor = Color.White,
+                            disabledContainerColor = HeroOrangeCta.copy(alpha = 0.45f),
+                            disabledContentColor = Color.White.copy(alpha = 0.85f)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                        modifier = Modifier.height(40.dp).testTag("pos_complete_btn")
                     ) {
-                        Text("إتمام", fontWeight = FontWeight.Bold)
+                        Icon(Icons.Filled.ShoppingCart, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("إتمام الشراء", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
                     }
-                    Button(
-                        onClick = { onCompleteSale(PosCompletionAction.SAVE_AND_PRINT, context) },
-                        enabled = !isSubmitting && uiState.cart.isNotEmpty(),
-                        modifier = Modifier.weight(1.2f).height(48.dp).testTag("pos_complete_print_btn")
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showCartSheet = true }
+                            .testTag("pos_cart_summary_bar"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("إتمام وطباعة", style = MaterialTheme.typography.labelMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = DeepEmeraldAction,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.ShoppingBag, contentDescription = "السلة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Text(
+                                text = "إجمالي المشتريات (${uiState.cart.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = NumberFormatter.formatCurrency(uiState.totalInDisplayCurrency, uiState.displayCurrency, prefs.digitStyle),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = VibrantEmerald
+                        )
                     }
-                    OutlinedButton(
-                        onClick = { onCompleteSale(PosCompletionAction.SAVE_AND_PDF, context) },
-                        enabled = !isSubmitting && uiState.cart.isNotEmpty(),
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("pos_save_pdf_btn")
-                    ) {
-                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("PDF", style = MaterialTheme.typography.labelMedium)
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { onCompleteSale(PosCompletionAction.SAVE_ONLY, context) },
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = HeroOrangeCta,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1.4f).height(44.dp).testTag("pos_complete_btn")
+                        ) {
+                            Icon(Icons.Filled.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("إتمام الشراء", fontWeight = FontWeight.ExtraBold)
+                        }
+                        OutlinedButton(
+                            onClick = { onCompleteSale(PosCompletionAction.SAVE_AND_PRINT, context) },
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1f).height(44.dp).testTag("pos_complete_print_btn")
+                        ) {
+                            Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("طباعة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { onCompleteSale(PosCompletionAction.SAVE_AND_PDF, context) },
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = VibrantEmerald),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.height(44.dp).testTag("pos_save_pdf_btn")
+                        ) {
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -797,7 +1142,7 @@ fun PosScreen(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("محتويات السلة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("سلة المشتريات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 if (uiState.cart.isEmpty()) {
                     Text("السلة فارغة.")
                 } else {
@@ -807,38 +1152,95 @@ fun PosScreen(
                     ) {
                         items(uiState.cart, key = { it.productId }) { item ->
                             val lineTotal = item.unitPrice * item.quantity - item.discountAmount
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            val itemThumb = uiState.products.firstOrNull { it.id == item.productId }?.imageUri
+                                ?: uiState.filteredProducts.firstOrNull { it.id == item.productId }?.imageUri
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, ext.cardBorder),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.productName, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        "${NumberFormatter.formatCurrency(item.unitPrice, item.priceCurrency, prefs.digitStyle)} × ${NumberFormatter.formatNumber(item.quantity, 1, prefs.digitStyle)} = ${NumberFormatter.formatCurrency(lineTotal, item.priceCurrency, prefs.digitStyle)}",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { onUpdateQty(item.productId, item.quantity - 1.0) }) {
-                                        Icon(Icons.Filled.Remove, contentDescription = "إنقاص")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PosProductWhiteBgThumb(imageUri = itemThumb, name = item.productName, sizeDp = 48)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.productName, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${NumberFormatter.formatCurrency(item.unitPrice, item.priceCurrency, prefs.digitStyle)} × ${NumberFormatter.formatNumber(item.quantity, 1, prefs.digitStyle)} = ${NumberFormatter.formatCurrency(lineTotal, item.priceCurrency, prefs.digitStyle)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                    Text(NumberFormatter.formatNumber(item.quantity, 1, prefs.digitStyle), fontWeight = FontWeight.Bold)
-                                    IconButton(onClick = { onUpdateQty(item.productId, item.quantity + 1.0) }) {
-                                        Icon(Icons.Filled.Add, contentDescription = "زيادة")
-                                    }
-                                    if (canEditPrice) {
-                                        IconButton(onClick = { editingCartItem = item }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "تعديل السعر")
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            IconButton(onClick = { onUpdateQty(item.productId, item.quantity - 1.0) }) {
+                                                Icon(Icons.Filled.Remove, contentDescription = "إنقاص", modifier = Modifier.size(16.dp))
+                                            }
                                         }
-                                    }
-                                    IconButton(onClick = { onUpdateQty(item.productId, 0.0) }) {
-                                        Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss)
+                                        Text(
+                                            NumberFormatter.formatNumber(item.quantity, 1, prefs.digitStyle),
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = ext.profit,
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            IconButton(onClick = { onUpdateQty(item.productId, item.quantity + 1.0) }) {
+                                                Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        if (canEditPrice) {
+                                            IconButton(onClick = { editingCartItem = item }) {
+                                                Icon(Icons.Filled.Edit, contentDescription = "تعديل السعر", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        IconButton(onClick = { onUpdateQty(item.productId, 0.0) }) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
-                            HorizontalDivider()
                         }
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("المجموع الكلي", fontWeight = FontWeight.Bold)
+                        Text(
+                            NumberFormatter.formatCurrency(uiState.totalInDisplayCurrency, uiState.displayCurrency, prefs.digitStyle),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            showCartSheet = false
+                            onCompleteSale(PosCompletionAction.SAVE_ONLY, context)
+                        },
+                        enabled = !isSubmitting && uiState.cart.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("إتمام الشراء الآن", fontWeight = FontWeight.Bold)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -952,5 +1354,37 @@ fun PosScreen(
             },
             dismissButton = { TextButton(onClick = { showQuickAddCustomer = false }) { Text("إلغاء") } }
         )
+    }
+}
+
+@Composable
+private fun PosProductWhiteBgThumb(
+    imageUri: String?,
+    name: String,
+    sizeDp: Int = 54
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFE3EAE6)),
+        modifier = Modifier.size(sizeDp.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            if (!imageUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = imageUri,
+                    contentDescription = name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(4.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Build,
+                    contentDescription = null,
+                    tint = Color(0xFF0A2922).copy(alpha = 0.45f),
+                    modifier = Modifier.size((sizeDp * 0.44f).dp)
+                )
+            }
+        }
     }
 }

@@ -452,6 +452,9 @@ fun FormattedSalesInvoiceSheet(
                         InvoiceMetaPillRow(Icons.Filled.AccessTime, "وقت الإصدار:", timeStr)
 
                         val isCash = invoice.paymentMethod == "CASH"
+                        val isInstallment = invoice.paymentMethod.equals("PARTIAL", ignoreCase = true) ||
+                            invoice.paymentMethod.equals("INSTALLMENT", ignoreCase = true) ||
+                            invoice.paymentStatus.equals("PARTIAL", ignoreCase = true)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -459,7 +462,8 @@ fun FormattedSalesInvoiceSheet(
                             InvoiceMetaIcon(Icons.Filled.AttachMoney)
                             Text("نوع الفاتورة:", color = InvoiceNavy, fontWeight = FontWeight.Bold, fontSize = 10.5.sp)
                             InvoiceCheckBoxLabel("نقدية", isCash)
-                            InvoiceCheckBoxLabel("آجلة", !isCash)
+                            InvoiceCheckBoxLabel("تقسيط", !isCash && isInstallment)
+                            InvoiceCheckBoxLabel("آجلة", !isCash && !isInstallment)
                         }
 
                         val isSyp = dispCurr == CurrencyCode.SYP

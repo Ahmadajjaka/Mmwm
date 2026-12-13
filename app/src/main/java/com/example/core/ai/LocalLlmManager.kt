@@ -6,9 +6,19 @@ import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.provider.OpenableColumns
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.example.data.local.entity.AdvisorMessageEntity
 import com.example.data.preferences.PreferencesRepository
 import com.example.domain.engine.DatabaseGroundingContext
+import com.example.workers.ModelDownloadWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -30,15 +40,26 @@ import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.nehuatl.llamacpp.LlamaAndroid
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
+
+sealed interface ModelDownloadOutcome {
+    data object Success : ModelDownloadOutcome
+    data class RetryableFailure(val message: String, val bytesDownloadedSoFar: Long) : ModelDownloadOutcome
+    data class FatalFailure(val message: String) : ModelDownloadOutcome
+    data object Cancelled : ModelDownloadOutcome
+}
+
+private class UserCancelledDownloadException : CancellationException("Download cancelled by user")
 
 @Singleton
 class LocalLlmManager @Inject constructor(
@@ -62,8 +83,13 @@ class LocalLlmManager @Inject constructor(
             .build()
     }
 
+    @Volatile
+    internal var httpClientOverride: OkHttpClient? = null
+
     private val downloadJobs = ConcurrentHashMap<String, Job>()
     private val downloadCalls = ConcurrentHashMap<String, Call>()
+    private val cancelledModels = ConcurrentHashMap.newKeySet<String>()
+    private val activeWorkerModels = ConcurrentHashMap.newKeySet<String>()
     private val downloadOverrides = MutableStateFlow<Map<String, ModelInstallState>>(emptyMap())
     private val customEntries = MutableStateFlow<List<CustomLlmEntry>>(emptyList())
 
@@ -115,6 +141,64 @@ class LocalLlmManager @Inject constructor(
                 refreshCatalogState(selectedIdOverride = cachedSelectedModelId)
             }
         }
+        observeBackgroundDownloads()
+    }
+
+    private fun observeBackgroundDownloads() {
+        scope.launch {
+            runCatching {
+                WorkManager.getInstance(context)
+                    .getWorkInfosByTagFlow(TAG_LLM_DOWNLOAD)
+                    .collect { infos ->
+                        infos.forEach { info ->
+                            val modelId = extractModelIdFromTags(info.tags) ?: return@forEach
+                            val spec = findModelSpec(modelId) ?: return@forEach
+                            val partFile = File(modelsDir, "${spec.fileName}.part")
+                            when (info.state) {
+                                WorkInfo.State.ENQUEUED,
+                                WorkInfo.State.BLOCKED,
+                                WorkInfo.State.RUNNING -> {
+                                    if (!activeWorkerModels.contains(modelId)) {
+                                        val progBytes = info.progress.getLong(ModelDownloadWorker.KEY_BYTES_READ, -1L)
+                                        val bytesRead = if (progBytes >= 0L) progBytes else if (partFile.exists()) partFile.length() else 0L
+                                        val progTotal = info.progress.getLong(ModelDownloadWorker.KEY_TOTAL_BYTES, -1L)
+                                        val totalBytes = if (progTotal > 0L) progTotal else spec.expectedSizeBytes
+                                        val speed = if (info.state == WorkInfo.State.RUNNING) {
+                                            info.progress.getLong(ModelDownloadWorker.KEY_SPEED_BPS, 0L)
+                                        } else {
+                                            0L
+                                        }
+                                        setInstallOverride(
+                                            modelId,
+                                            ModelInstallState.Downloading(bytesRead, totalBytes, speed)
+                                        )
+                                    }
+                                }
+                                WorkInfo.State.CANCELLED -> {
+                                    if (partFile.exists()) partFile.delete()
+                                    clearInstallOverride(modelId)
+                                    refreshCatalogState()
+                                }
+                                WorkInfo.State.SUCCEEDED -> {
+                                    clearInstallOverride(modelId)
+                                    refreshCatalogState()
+                                }
+                                WorkInfo.State.FAILED -> {
+                                    val targetFile = File(modelsDir, spec.fileName)
+                                    if (!targetFile.exists()) {
+                                        val errMsg = info.outputData.getString(ModelDownloadWorker.KEY_ERROR)
+                                            ?: "تعذر إكمال التحميل"
+                                        setInstallOverride(modelId, ModelInstallState.Error(errMsg))
+                                    } else {
+                                        clearInstallOverride(modelId)
+                                        refreshCatalogState()
+                                    }
+                                }
+                            }
+                        }
+                    }
+            }
+        }
     }
 
     fun clearStatusMessage() {
@@ -122,6 +206,11 @@ class LocalLlmManager @Inject constructor(
     }
 
     fun getModelsDirectory(): File = modelsDir
+
+    fun findModelSpec(modelId: String): LocalLlmModelSpec? {
+        return _modelsState.value.firstOrNull { it.spec.id == modelId }?.spec
+            ?: LocalLlmCatalog.builtInModels.firstOrNull { it.id == modelId }
+    }
 
     fun refreshCatalogState(selectedIdOverride: String? = null) {
         val selectedId = selectedIdOverride ?: cachedSelectedModelId
@@ -184,116 +273,335 @@ class LocalLlmManager @Inject constructor(
     }
 
     fun downloadModel(modelId: String) {
-        val spec = _modelsState.value.firstOrNull { it.spec.id == modelId }?.spec ?: return
-        val url = spec.downloadUrl ?: return
+        val spec = findModelSpec(modelId) ?: return
+        if (spec.downloadUrl == null) return
+        val targetFile = File(modelsDir, spec.fileName)
+        if (targetFile.exists() && isValidGgufFile(targetFile)) {
+            clearInstallOverride(modelId)
+            refreshCatalogState()
+            return
+        }
+
+        val partFile = File(modelsDir, "${spec.fileName}.part")
+        val existingBytes = if (partFile.exists()) partFile.length() else 0L
+        val availableBytes = readAvailableStorageBytes()
+        val remainingNeeded = (spec.expectedSizeBytes - existingBytes).coerceAtLeast(0L) + 120L * 1024L * 1024L
+        if (availableBytes in 1 until remainingNeeded) {
+            val msg = "المساحة الحرة غير كافية (المطلوب ~${LocalLlmCatalog.formatBytes(remainingNeeded)})"
+            setInstallOverride(modelId, ModelInstallState.Error(msg))
+            _statusMessage.value = msg
+            return
+        }
+
+        cancelledModels.remove(modelId)
+        setInstallOverride(
+            modelId,
+            ModelInstallState.Downloading(existingBytes, spec.expectedSizeBytes, 0L)
+        )
+
+        val enqueuedViaWorkManager = runCatching {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val req = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                .setConstraints(constraints)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .setInputData(workDataOf(ModelDownloadWorker.KEY_MODEL_ID to modelId))
+                .addTag(TAG_LLM_DOWNLOAD)
+                .addTag(downloadTagForModel(modelId))
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                uniqueWorkName(modelId),
+                ExistingWorkPolicy.REPLACE,
+                req
+            )
+            true
+        }.getOrDefault(false)
+
+        if (enqueuedViaWorkManager) {
+            _statusMessage.value = "بدأ التحميل في الخلفية لـ ${spec.name} (يستمر عند إغلاق التطبيق)"
+            return
+        }
+
         if (downloadJobs[modelId]?.isActive == true) return
-
         val job = scope.launch {
-            val targetFile = File(modelsDir, spec.fileName)
-            val partFile = File(modelsDir, "${spec.fileName}.part")
             try {
-                val availableBytes = readAvailableStorageBytes()
-                val requiredBytes = spec.expectedSizeBytes + 120L * 1024L * 1024L
-                if (availableBytes in 1 until requiredBytes) {
-                    val msg = "المساحة الحرة غير كافية (المطلوب ~${LocalLlmCatalog.formatBytes(requiredBytes)})"
-                    setInstallOverride(modelId, ModelInstallState.Error(msg))
-                    _statusMessage.value = msg
-                    return@launch
-                }
-
-                setInstallOverride(modelId, ModelInstallState.Downloading(0L, spec.expectedSizeBytes, 0L))
-                refreshCatalogState()
-
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "MamoAccounting-Android/1.0")
-                    .build()
-
-                val call = httpClient.newCall(request)
-                downloadCalls[modelId] = call
-
-                call.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("فشل التحميل (HTTP ${response.code})")
-                    }
-                    val body = response.body ?: throw IllegalStateException("استجابة التحميل فارغة")
-                    val total = body.contentLength().takeIf { it > 0L } ?: spec.expectedSizeBytes
-
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            val buffer = ByteArray(32 * 1024)
-                            var bytesReadTotal = 0L
-                            var lastUiTick = System.currentTimeMillis()
-                            var bytesAtLastTick = 0L
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                bytesReadTotal += read
-
-                                val now = System.currentTimeMillis()
-                                val elapsedMs = now - lastUiTick
-                                if (elapsedMs >= 180L || bytesReadTotal >= total) {
-                                    val speed = if (elapsedMs > 0) {
-                                        ((bytesReadTotal - bytesAtLastTick) * 1000L) / elapsedMs
-                                    } else {
-                                        0L
-                                    }
-                                    setInstallOverride(
-                                        modelId,
-                                        ModelInstallState.Downloading(bytesReadTotal, total, speed.coerceAtLeast(0L))
-                                    )
-                                    lastUiTick = now
-                                    bytesAtLastTick = bytesReadTotal
-                                }
-                            }
-                            output.flush()
-                        }
-                    }
-                }
-
-                if (!isValidGgufFile(partFile)) {
-                    partFile.delete()
-                    throw IllegalStateException("الملف المحمّل لا يطابق صيغة GGUF الصالحة.")
-                }
-
-                if (targetFile.exists()) targetFile.delete()
-                if (!partFile.renameTo(targetFile)) {
-                    partFile.copyTo(targetFile, overwrite = true)
-                    partFile.delete()
-                }
-
-                clearInstallOverride(modelId)
-                if (cachedSelectedModelId.isBlank()) {
-                    cachedSelectedModelId = modelId
-                    preferencesRepository.setActiveLocalLlmModelId(modelId)
-                }
-                refreshCatalogState()
-                _statusMessage.value = "تم تحميل نموذج ${spec.name} بنجاح ✓"
-            } catch (ce: CancellationException) {
-                partFile.delete()
-                clearInstallOverride(modelId)
-                refreshCatalogState()
-                throw ce
-            } catch (e: Exception) {
-                partFile.delete()
-                val msg = e.localizedMessage ?: "تعذر تحميل النموذج"
-                setInstallOverride(modelId, ModelInstallState.Error(msg))
-                _statusMessage.value = msg
+                downloadModelResumable(modelId)
             } finally {
-                downloadCalls.remove(modelId)
                 downloadJobs.remove(modelId)
-                refreshCatalogState()
             }
         }
         downloadJobs[modelId] = job
     }
 
+    internal suspend fun downloadModelResumable(
+        modelId: String,
+        downloadUrlOverride: String? = null,
+        clientOverride: OkHttpClient? = null,
+        onProgress: (suspend (ModelInstallState.Downloading) -> Unit)? = null
+    ): ModelDownloadOutcome = withContext(Dispatchers.IO) {
+        val spec = findModelSpec(modelId)
+            ?: return@withContext ModelDownloadOutcome.FatalFailure("النموذج غير موجود في الكتالوج")
+        val url = downloadUrlOverride ?: spec.downloadUrl
+            ?: return@withContext ModelDownloadOutcome.FatalFailure("لا يوجد رابط تنزيل لهذا النموذج")
+
+        val targetFile = File(modelsDir, spec.fileName)
+        val partFile = File(modelsDir, "${spec.fileName}.part")
+
+        if (targetFile.exists() && isValidGgufFile(targetFile)) {
+            clearInstallOverride(modelId)
+            refreshCatalogState()
+            return@withContext ModelDownloadOutcome.Success
+        }
+
+        activeWorkerModels.add(modelId)
+        try {
+            if (cancelledModels.contains(modelId)) {
+                partFile.delete()
+                clearInstallOverride(modelId)
+                refreshCatalogState()
+                return@withContext ModelDownloadOutcome.Cancelled
+            }
+
+            if (partFile.exists() && partFile.length() >= 4L && !isValidGgufPrefix(partFile)) {
+                partFile.delete()
+            }
+
+            val existingBytes = if (partFile.exists()) partFile.length() else 0L
+            val availableBytes = readAvailableStorageBytes()
+            val requiredBytes = (spec.expectedSizeBytes - existingBytes).coerceAtLeast(0L) + 120L * 1024L * 1024L
+            if (availableBytes in 1 until requiredBytes) {
+                val msg = "المساحة الحرة غير كافية (المطلوب ~${LocalLlmCatalog.formatBytes(requiredBytes)})"
+                setInstallOverride(modelId, ModelInstallState.Error(msg))
+                _statusMessage.value = msg
+                return@withContext ModelDownloadOutcome.FatalFailure(msg)
+            }
+
+            val initialState = ModelInstallState.Downloading(existingBytes, spec.expectedSizeBytes, 0L)
+            setInstallOverride(modelId, initialState)
+            onProgress?.invoke(initialState)
+
+            val client = clientOverride ?: httpClientOverride ?: httpClient
+            val outcome = executeResumableTransfer(
+                modelId = modelId,
+                spec = spec,
+                url = url,
+                client = client,
+                targetFile = targetFile,
+                partFile = partFile,
+                existingBytes = existingBytes,
+                allowRestartOn416 = true,
+                onProgress = onProgress
+            )
+            outcome
+        } catch (_: UserCancelledDownloadException) {
+            partFile.delete()
+            clearInstallOverride(modelId)
+            refreshCatalogState()
+            ModelDownloadOutcome.Cancelled
+        } catch (ce: CancellationException) {
+            if (cancelledModels.contains(modelId)) {
+                partFile.delete()
+                clearInstallOverride(modelId)
+            } else {
+                // Worker stopped temporarily (e.g. network drop or OS constraint): keep .part for resume
+                val savedBytes = if (partFile.exists()) partFile.length() else 0L
+                setInstallOverride(
+                    modelId,
+                    ModelInstallState.Downloading(savedBytes, spec.expectedSizeBytes, 0L)
+                )
+            }
+            refreshCatalogState()
+            throw ce
+        } catch (ioe: IOException) {
+            // Preserve .part on network error for WorkManager automatic resume
+            val savedBytes = if (partFile.exists()) partFile.length() else 0L
+            val msg = ioe.localizedMessage ?: "انقطع الاتصال — سيتم الاستئناف تلقائياً"
+            setInstallOverride(
+                modelId,
+                ModelInstallState.Downloading(savedBytes, spec.expectedSizeBytes, 0L)
+            )
+            ModelDownloadOutcome.RetryableFailure(msg, savedBytes)
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "تعذر تحميل النموذج"
+            setInstallOverride(modelId, ModelInstallState.Error(msg))
+            _statusMessage.value = msg
+            ModelDownloadOutcome.FatalFailure(msg)
+        } finally {
+            downloadCalls.remove(modelId)
+            activeWorkerModels.remove(modelId)
+            refreshCatalogState()
+        }
+    }
+
+    private suspend fun executeResumableTransfer(
+        modelId: String,
+        spec: LocalLlmModelSpec,
+        url: String,
+        client: OkHttpClient,
+        targetFile: File,
+        partFile: File,
+        existingBytes: Long,
+        allowRestartOn416: Boolean,
+        onProgress: (suspend (ModelInstallState.Downloading) -> Unit)?
+    ): ModelDownloadOutcome {
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", "MamoAccounting-Android/1.0")
+            .header("Accept-Encoding", "identity")
+
+        if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
+        }
+
+        val call = client.newCall(reqBuilder.build())
+        downloadCalls[modelId] = call
+
+        call.execute().use { response ->
+            if (response.code == 416) {
+                if (isValidGgufFile(partFile) && partFile.length() >= 1024L) {
+                    promotePartToTarget(partFile, targetFile)
+                    onModelDownloadCompleted(modelId, spec)
+                    return ModelDownloadOutcome.Success
+                }
+                partFile.delete()
+                if (allowRestartOn416) {
+                    return executeResumableTransfer(
+                        modelId = modelId,
+                        spec = spec,
+                        url = url,
+                        client = client,
+                        targetFile = targetFile,
+                        partFile = partFile,
+                        existingBytes = 0L,
+                        allowRestartOn416 = false,
+                        onProgress = onProgress
+                    )
+                }
+                val errMsg = "فشل استئناف التحميل (HTTP 416)"
+                setInstallOverride(modelId, ModelInstallState.Error(errMsg))
+                return ModelDownloadOutcome.FatalFailure(errMsg)
+            }
+
+            if (!response.isSuccessful) {
+                if (response.code in 500..599 || response.code == 429 || response.code == 408) {
+                    val saved = if (partFile.exists()) partFile.length() else 0L
+                    return ModelDownloadOutcome.RetryableFailure("خطأ مؤقت في الخادم (HTTP ${response.code})", saved)
+                }
+                val errMsg = "فشل التحميل (HTTP ${response.code})"
+                setInstallOverride(modelId, ModelInstallState.Error(errMsg))
+                _statusMessage.value = errMsg
+                return ModelDownloadOutcome.FatalFailure(errMsg)
+            }
+
+            val body = response.body ?: return ModelDownloadOutcome.RetryableFailure(
+                "استجابة التحميل فارغة",
+                if (partFile.exists()) partFile.length() else 0L
+            )
+
+            val appendMode = response.code == 206 && existingBytes > 0L
+            val contentLength = body.contentLength()
+            val total = if (appendMode) {
+                parseContentRangeTotal(
+                    contentRangeHeader = response.header("Content-Range"),
+                    resumeOffset = existingBytes,
+                    bodyLength = contentLength,
+                    fallbackTotal = spec.expectedSizeBytes
+                )
+            } else {
+                contentLength.takeIf { it > 0L } ?: spec.expectedSizeBytes
+            }
+
+            body.byteStream().use { input ->
+                FileOutputStream(partFile, appendMode).use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var bytesReadTotal = if (appendMode) existingBytes else 0L
+                    var lastUiTick = System.currentTimeMillis()
+                    var bytesAtLastTick = bytesReadTotal
+
+                    val startProgress = ModelInstallState.Downloading(bytesReadTotal, total, 0L)
+                    setInstallOverride(modelId, startProgress)
+                    onProgress?.invoke(startProgress)
+
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        if (cancelledModels.contains(modelId)) {
+                            throw UserCancelledDownloadException()
+                        }
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        bytesReadTotal += read
+
+                        val now = System.currentTimeMillis()
+                        val elapsedMs = now - lastUiTick
+                        if (elapsedMs >= 200L || (total > 0L && bytesReadTotal >= total)) {
+                            val speed = if (elapsedMs > 0L) {
+                                ((bytesReadTotal - bytesAtLastTick) * 1000L) / elapsedMs
+                            } else {
+                                0L
+                            }
+                            val prog = ModelInstallState.Downloading(
+                                bytesRead = bytesReadTotal,
+                                totalBytes = total.coerceAtLeast(bytesReadTotal),
+                                speedBytesPerSec = speed.coerceAtLeast(0L)
+                            )
+                            setInstallOverride(modelId, prog)
+                            onProgress?.invoke(prog)
+                            lastUiTick = now
+                            bytesAtLastTick = bytesReadTotal
+                        }
+                    }
+                    output.flush()
+                }
+            }
+        }
+
+        if (cancelledModels.contains(modelId)) {
+            throw UserCancelledDownloadException()
+        }
+
+        if (!isValidGgufFile(partFile)) {
+            partFile.delete()
+            val errMsg = "الملف المحمّل لا يطابق صيغة GGUF الصالحة."
+            setInstallOverride(modelId, ModelInstallState.Error(errMsg))
+            _statusMessage.value = errMsg
+            return ModelDownloadOutcome.FatalFailure(errMsg)
+        }
+
+        promotePartToTarget(partFile, targetFile)
+        onModelDownloadCompleted(modelId, spec)
+        return ModelDownloadOutcome.Success
+    }
+
+    private suspend fun onModelDownloadCompleted(modelId: String, spec: LocalLlmModelSpec) {
+        clearInstallOverride(modelId)
+        if (cachedSelectedModelId.isBlank()) {
+            cachedSelectedModelId = modelId
+            preferencesRepository.setActiveLocalLlmModelId(modelId)
+        }
+        refreshCatalogState()
+        _statusMessage.value = "تم تحميل نموذج ${spec.name} بنجاح ✓"
+    }
+
+    private fun promotePartToTarget(partFile: File, targetFile: File) {
+        if (targetFile.exists()) targetFile.delete()
+        if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            partFile.delete()
+        }
+    }
+
     fun cancelDownload(modelId: String) {
+        cancelledModels.add(modelId)
         downloadCalls.remove(modelId)?.cancel()
         downloadJobs.remove(modelId)?.cancel()
-        val spec = _modelsState.value.firstOrNull { it.spec.id == modelId }?.spec
+        runCatching {
+            WorkManager.getInstance(context).cancelUniqueWork(uniqueWorkName(modelId))
+        }
+        val spec = findModelSpec(modelId)
         if (spec != null) {
             File(modelsDir, "${spec.fileName}.part").delete()
         }
@@ -682,6 +990,11 @@ class LocalLlmManager @Inject constructor(
 
     internal fun isValidGgufFile(file: File): Boolean {
         if (!file.exists() || file.length() < 16L) return false
+        return isValidGgufPrefix(file)
+    }
+
+    private fun isValidGgufPrefix(file: File): Boolean {
+        if (!file.exists() || file.length() < 4L) return false
         return runCatching {
             file.inputStream().use { stream ->
                 val header = ByteArray(4)
@@ -765,5 +1078,40 @@ class LocalLlmManager @Inject constructor(
             .replace("<|endoftext|>", "")
             .replace("<|eot_id|>", "")
             .trim()
+    }
+
+    companion object {
+        const val TAG_LLM_DOWNLOAD = "mamo_llm_download"
+        private const val MODEL_TAG_PREFIX = "mamo_llm_download_"
+
+        fun downloadTagForModel(modelId: String): String = "$MODEL_TAG_PREFIX$modelId"
+
+        fun uniqueWorkName(modelId: String): String = "llm_model_download_$modelId"
+
+        fun extractModelIdFromTags(tags: Set<String>): String? {
+            return tags.firstOrNull { it.startsWith(MODEL_TAG_PREFIX) }
+                ?.removePrefix(MODEL_TAG_PREFIX)
+                ?.takeIf { it.isNotBlank() }
+        }
+
+        internal fun parseContentRangeTotal(
+            contentRangeHeader: String?,
+            resumeOffset: Long,
+            bodyLength: Long,
+            fallbackTotal: Long
+        ): Long {
+            val slashPart = contentRangeHeader
+                ?.substringAfter('/', "")
+                ?.trim()
+                ?.takeIf { it != "*" }
+                ?.toLongOrNull()
+            if (slashPart != null && slashPart > 0L) {
+                return slashPart
+            }
+            if (bodyLength > 0L) {
+                return resumeOffset + bodyLength
+            }
+            return fallbackTotal.coerceAtLeast(resumeOffset)
+        }
     }
 }

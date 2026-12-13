@@ -464,6 +464,13 @@ class PosViewModel @Inject constructor(
         }
     }
 
+    fun addProductToCart(product: ProductEntity, qtyCount: Int) {
+        val count = qtyCount.coerceAtLeast(1)
+        repeat(count) {
+            addProductToCart(product)
+        }
+    }
+
     fun addByBarcode(barcode: String) {
         val clean = QrCodeGenerator.extractLookupCode(barcode)
         if (clean.isBlank()) return

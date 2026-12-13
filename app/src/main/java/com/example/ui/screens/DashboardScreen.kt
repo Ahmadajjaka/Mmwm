@@ -1,7 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,17 +18,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircle
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Inventory
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.filled.Receipt
-import androidx.compose.material.icons.filled.ShoppingBag
-import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,6 +41,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,35 +54,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.ProductEntity
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
+import com.example.domain.engine.CurrencyConverter
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.UserRole
 import com.example.ui.components.DailyRatesAndPricesDialog
 import com.example.ui.components.ExchangeRateBanner
+import com.example.ui.components.MamoCategoryVisuals
+import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.HomeSummaryUiState
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun DashboardScreen(
@@ -88,7 +97,11 @@ fun DashboardScreen(
     onNavigateToPos: () -> Unit,
     onNavigateToInventory: () -> Unit = {},
     onNavigateToInvoices: () -> Unit = {},
-    onToggleDisplayCurrency: () -> Unit = {}
+    onToggleDisplayCurrency: () -> Unit = {},
+    onOpenCategoryInInventory: (String?) -> Unit = { onNavigateToInventory() },
+    onOpenProductSearchInInventory: (String) -> Unit = { onNavigateToInventory() },
+    onOpenCategoriesTab: () -> Unit = { onOpenCategoryInInventory(null) },
+    onAddProductToCart: (ProductEntity) -> Unit = { onNavigateToPos() }
 ) {
     val ext = LocalMamoColors.current
     val canSeeReports = session.role == UserRole.ADMIN || session.permissions.canViewReports
@@ -96,6 +109,7 @@ fun DashboardScreen(
 
     var showRateDialog by remember { mutableStateOf(false) }
     var showDailyRatesDialog by remember { mutableStateOf(false) }
+    var quickSearchText by remember { mutableStateOf("") }
 
     LaunchedEffect(showDailyRatesDialog) {
         if (showDailyRatesDialog) {
@@ -103,9 +117,6 @@ fun DashboardScreen(
         }
     }
 
-    val todayFormatted = remember {
-        SimpleDateFormat("EEEE، d MMMM yyyy", Locale.forLanguageTag("ar")).format(Date())
-    }
     val heroSalesDisplay = remember(uiState.todaySalesUsd, uiState.todaySalesSyp, prefs.displayCurrency) {
         if (prefs.displayCurrency == CurrencyCode.USD) uiState.todaySalesUsd else uiState.todaySalesSyp
     }
@@ -113,216 +124,535 @@ fun DashboardScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(ext.softSheetBg)
             .testTag("dashboard_lazy_column"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // 1) ملخص اليوم + التاريخ + تبديل العملة
+        // 1) Deep Dark Petrol-Teal Upper Showcase Zone (Search + Hero Banner + 4 Category Tiles)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.GridView,
-                            contentDescription = null,
-                            tint = ext.profit,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "ملخص اليوم",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    Text(
-                        text = "$todayFormatted  ‹",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable(onClick = onToggleDisplayCurrency)
-                        .testTag("dashboard_currency_toggle")
-                ) {
-                    Text(
-                        text = if (prefs.displayCurrency == CurrencyCode.USD) "العملة (${prefs.usdCurrencySymbol})" else prefs.localCurrencySymbol,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
-
-        // 2) البطاقة الرئيسية لصافي المبيعات
-        item {
-            Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1B344D)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("dashboard_hero_sales_card")
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(ext.darkCanvasStart, ext.darkCanvasEnd)
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
+                // White Pill Search Bar (matching Screenshot #4)
+                OutlinedTextField(
+                    value = quickSearchText,
+                    onValueChange = { quickSearchText = it },
+                    placeholder = {
+                        Text(
+                            "ابحث عن منتج أو صنف...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF6B7F78)
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "بحث",
+                            tint = Color(0xFF0F241E)
+                        )
+                    },
+                    trailingIcon = {
+                        if (quickSearchText.isNotBlank()) {
+                            TextButton(onClick = {
+                                onOpenProductSearchInInventory(quickSearchText.trim())
+                            }) {
+                                Text("بحث", fontWeight = FontWeight.Bold, color = HeroOrangeCta)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.White,
+                        unfocusedContainerColor = Color.White,
+                        focusedBorderColor = VibrantEmerald,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = Color(0xFF0F241E),
+                        unfocusedTextColor = Color(0xFF0F241E)
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { onOpenProductSearchInInventory(quickSearchText.trim()) }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .testTag("dashboard_search_input")
+                )
+
+                // Hero Banner Card ("أدوات حقيقية لبناء أفضل" + DeWalt photo + Orange "تسوق الآن >" + Live Sales Summary Pill)
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF04171D)),
+                    border = BorderStroke(1.dp, ext.darkBorder.copy(alpha = 0.7f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(176.dp)
+                        .testTag("dashboard_hero_sales_card")
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = ext.limeGreen.copy(alpha = 0.22f),
-                                modifier = Modifier.size(26.dp)
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Left/End half realistic DeWalt tools photo fading cleanly into dark canvas
+                        Image(
+                            painter = painterResource(id = R.drawable.hero_home_tools),
+                            contentDescription = "أدوات خردوات المامو",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(0.62f)
+                                .align(Alignment.CenterEnd)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.0f to Color(0xFF04171D),
+                                        0.42f to Color(0xEB051D24),
+                                        0.72f to Color(0x55051D24),
+                                        1.0f to Color.Transparent
+                                    )
+                                )
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                            horizontalAlignment = Alignment.Start
+                        ) {
+                            // Top compact live sales + currency chip
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Storefront,
-                                        contentDescription = null,
-                                        tint = ext.limeGreen,
-                                        modifier = Modifier.size(16.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xAA082831),
+                                    border = BorderStroke(1.dp, VibrantEmerald.copy(alpha = 0.4f))
+                                ) {
+                                    Text(
+                                        text = "مبيعات اليوم: ${NumberFormatter.formatCurrency(heroSalesDisplay, prefs.displayCurrency, prefs.digitStyle)}",
+                                        color = Color(0xFFDCFCE7),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xCC0B333E),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .clickable(onClick = onToggleDisplayCurrency)
+                                        .testTag("dashboard_currency_toggle")
+                                ) {
+                                    Text(
+                                        text = if (prefs.displayCurrency == CurrencyCode.USD) prefs.usdCurrencySymbol else prefs.localCurrencySymbol,
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(8.dp))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "أدوات حقيقية",
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "لبناء أفضل",
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = VibrantEmerald
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    onClick = onNavigateToPos,
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = HeroOrangeCta,
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier.testTag("dashboard_quick_sale_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "تسوق الآن",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.5.sp
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+
+                                // Carousel-style indicator dots matching Screenshot #4
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 18.dp, height = 6.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(VibrantEmerald)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.75f))
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.45f))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4 Colored Visual Category Photo Tiles (matching Screenshot #4)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "الأقسام",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onOpenCategoriesTab)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "صافي المبيعات",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Color.White.copy(alpha = 0.90f),
-                                fontWeight = FontWeight.SemiBold
+                                text = "عرض الكل",
+                                color = VibrantEmerald,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = VibrantEmerald,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
+                    }
 
-                        Text(
-                            text = NumberFormatter.formatCurrency(heroSalesDisplay, prefs.displayCurrency, prefs.digitStyle),
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        Text(
-                            text = "▲ ${NumberFormatter.formatNumber(uiState.todayInvoicesCount.toDouble(), 0, prefs.digitStyle)} فواتير اليوم",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ext.limeGreen,
-                            fontWeight = FontWeight.Bold
+                    val featuredCategories = if (uiState.categories.isNotEmpty()) {
+                        uiState.categories.take(4)
+                    } else {
+                        listOf(
+                            CategoryEntity(id = "default_elec", name = "أدوات كهربائية", createdBy = "SYS"),
+                            CategoryEntity(id = "default_hand", name = "أدوات يدوية", createdBy = "SYS"),
+                            CategoryEntity(id = "default_paint", name = "دهانات ومواد بناء", createdBy = "SYS"),
+                            CategoryEntity(id = "default_fast", name = "مستلزمات التثبيت", createdBy = "SYS")
                         )
                     }
 
-                    Spacer(Modifier.width(12.dp))
-                    HeroRisingBarsIllustration(
-                        barColor = ext.limeGreen,
-                        modifier = Modifier.size(width = 112.dp, height = 78.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_quick_actions_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        featuredCategories.forEachIndexed { idx, cat ->
+                            HomeColoredCategorySquareTile(
+                                category = cat,
+                                index = idx,
+                                onClick = {
+                                    if (cat.id.startsWith("default_")) {
+                                        onOpenCategoriesTab()
+                                    } else {
+                                        onOpenCategoryInInventory(cat.id)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_cat_${cat.id}")
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 3) صف الإجراءات السريعة الملون (بيع جديد / شراء / إضافة صنف / جرد رصيد)
+        // 2) Soft Off-White Rounded Lower Sheet ("الأكثر مبيعاً" + Product Showcase Cards + Helmet Banner + Rate)
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("dashboard_quick_actions_row"),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = ext.softSheetBg,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                QuickActionTile(
-                    label = "بيع جديد ‹",
-                    icon = Icons.Filled.Receipt,
-                    containerColor = ext.limeGreen,
-                    onClick = onNavigateToPos,
-                    modifier = Modifier.weight(1f).testTag("dashboard_quick_sale_btn")
-                )
-                QuickActionTile(
-                    label = "شراء ‹",
-                    icon = Icons.Filled.ShoppingBag,
-                    containerColor = ext.amberTile,
-                    onClick = onNavigateToInvoices,
-                    modifier = Modifier.weight(1f).testTag("dashboard_purchase_btn")
-                )
-                QuickActionTile(
-                    label = "إضافة صنف ‹",
-                    icon = Icons.Filled.AddCircle,
-                    containerColor = Color(0xFF1B344D),
-                    onClick = onNavigateToInventory,
-                    modifier = Modifier.weight(1f).testTag("dashboard_add_product_btn")
-                )
-                QuickActionTile(
-                    label = "جرد رصيد ‹",
-                    icon = Icons.Filled.Inventory,
-                    containerColor = ext.forestGreen,
-                    onClick = onNavigateToInventory,
-                    modifier = Modifier.weight(1f).testTag("dashboard_stocktake_btn")
-                )
-            }
-        }
-
-        // 4) شريط سعر الصرف اليومي
-        item {
-            ExchangeRateBanner(
-                currentRate = uiState.currentExchangeRate,
-                isTodayMissing = uiState.isTodayRateMissing,
-                digitStyle = prefs.digitStyle,
-                onEditRateClick = {
-                    if (session.role == UserRole.ADMIN || session.permissions.canEditPrices) {
-                        showRateDialog = true
-                    }
-                },
-                onOpenDailyRatesClick = { showDailyRatesDialog = true }
-            )
-        }
-
-        // بطاقة البيع المباشر المخصصة للعامل المقيد الصلاحيات
-        if (!canSeeReports && !canSeeProfits) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    // Best Selling / Recent Products Header
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "مرحباً ${session.user.name}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "صلاحياتك الحالية مخصصة للمبيع المباشر السريع. اضغط أدناه لتسجيل فاتورة جديدة.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = onNavigateToPos,
-                            colors = ButtonDefaults.buttonColors(containerColor = ext.limeGreen, contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("worker_quick_pos_btn")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Filled.PointOfSale, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("إضافة مبيع مباشر")
+                            Icon(
+                                imageVector = Icons.Filled.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = HeroOrangeCta,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "الأكثر مبيعاً",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Black,
+                                color = Color(0xFF0F241E)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onNavigateToInventory)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "عرض الكل",
+                                color = Color(0xFF364943),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = Color(0xFF364943),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (uiState.recentProducts.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(uiState.recentProducts, key = { _, p -> p.id }) { idx, prod ->
+                                DashboardBestSellerCard(
+                                    product = prod,
+                                    isBestSellerBadge = idx == 0 || prod.quantity > 0.0,
+                                    rate = uiState.currentExchangeRate,
+                                    prefs = prefs,
+                                    onCardClick = { onOpenProductSearchInInventory(prod.name) },
+                                    onAddToCartClick = { onAddProductToCart(prod) },
+                                    onQuickOrderClick = {
+                                        onAddProductToCart(prod)
+                                        onNavigateToPos()
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "ابدأ بإضافة منتجات متجرك لتظهر هنا",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0F241E)
+                                )
+                                Button(
+                                    onClick = onNavigateToInventory,
+                                    colors = ButtonDefaults.buttonColors(containerColor = HeroOrangeCta)
+                                ) {
+                                    Text("إضافة أول منتج", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom Dark Safety Helmet Promotional Card ("كل ما تحتاجه في مكان واحد" matching Screenshot #4)
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF062027)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp)
+                            .padding(horizontal = 16.dp)
+                            .clickable(onClick = onOpenCategoriesTab)
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                painter = painterResource(id = R.drawable.hero_home_helmet),
+                                contentDescription = "كل ما تحتاجه في مكان واحد",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(0.54f)
+                                    .align(Alignment.CenterEnd)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0.0f to Color(0xFF062027),
+                                            0.48f to Color(0xE8062027),
+                                            0.80f to Color(0x40062027),
+                                            1.0f to Color.Transparent
+                                        )
+                                    )
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(horizontal = 18.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "كل ما تحتاجه",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 18.sp
+                                )
+                                Text(
+                                    text = "في مكان واحد",
+                                    color = VibrantEmerald,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 16.sp
+                                )
+                            }
+                        }
+                    }
+
+                    // Quick Action Strip (Purchase / Invoices / Inventory / Stocktake)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HomeMiniPillAction(
+                            label = "الفواتير",
+                            container = Color.White,
+                            accent = Color(0xFF062027),
+                            onClick = onNavigateToInvoices,
+                            modifier = Modifier.weight(1f).testTag("dashboard_purchase_btn")
+                        )
+                        HomeMiniPillAction(
+                            label = "المخزون",
+                            container = Color.White,
+                            accent = Color(0xFF16A34A),
+                            onClick = onNavigateToInventory,
+                            modifier = Modifier.weight(1f).testTag("dashboard_add_product_btn")
+                        )
+                        HomeMiniPillAction(
+                            label = "الأقسام",
+                            container = Color.White,
+                            accent = HeroOrangeCta,
+                            onClick = onOpenCategoriesTab,
+                            modifier = Modifier.weight(1f).testTag("dashboard_stocktake_btn")
+                        )
+                    }
+
+                    // Exchange Rate Banner
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        ExchangeRateBanner(
+                            currentRate = uiState.currentExchangeRate,
+                            isTodayMissing = uiState.isTodayRateMissing,
+                            digitStyle = prefs.digitStyle,
+                            onEditRateClick = {
+                                if (session.role == UserRole.ADMIN || session.permissions.canEditPrices) {
+                                    showRateDialog = true
+                                }
+                            },
+                            onOpenDailyRatesClick = { showDailyRatesDialog = true }
+                        )
+                    }
+
+                    // Worker Quick POS card (if restricted worker)
+                    if (!canSeeReports && !canSeeProfits) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "مرحباً ${session.user.name}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0F241E)
+                                )
+                                Button(
+                                    onClick = onNavigateToPos,
+                                    colors = ButtonDefaults.buttonColors(containerColor = HeroOrangeCta, contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("worker_quick_pos_btn")
+                                ) {
+                                    Icon(Icons.Filled.PointOfSale, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("فتح سلة المبيعات السريعة", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
                 }
@@ -351,6 +681,248 @@ fun DashboardScreen(
             onSaveRateForDate = { dk, rate, note -> onUpdateRateForDate(dk, rate, note) },
             onDismiss = { showDailyRatesDialog = false }
         )
+    }
+}
+
+@Composable
+private fun HomeColoredCategorySquareTile(
+    category: CategoryEntity,
+    index: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visual = remember(category.name, index) { MamoCategoryVisuals.resolve(category.name, index) }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = visual.tileGradientStart,
+        shadowElevation = 3.dp,
+        modifier = modifier
+            .height(114.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.56f)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0A242B))
+            ) {
+                Image(
+                    painter = painterResource(id = visual.imageRes),
+                    contentDescription = category.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.44f)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(visual.tileGradientStart, visual.tileGradientEnd)
+                        )
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = category.name,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = visual.icon,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardBestSellerCard(
+    product: ProductEntity,
+    isBestSellerBadge: Boolean,
+    rate: Double,
+    prefs: AppPreferences,
+    onCardClick: () -> Unit,
+    onAddToCartClick: () -> Unit,
+    onQuickOrderClick: () -> Unit
+) {
+    val retailCurr = CurrencyCode.fromCode(product.retailCurrency)
+    val dispPrice = CurrencyConverter.convert(product.retailPrice, retailCurr, prefs.displayCurrency, rate)
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, Color(0xFFE3EBE7)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier
+            .width(154.dp)
+            .clickable(onClick = onCardClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(94.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+            ) {
+                if (!product.imageUri.isNullOrBlank()) {
+                    AsyncImage(
+                        model = product.imageUri,
+                        contentDescription = product.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(6.dp)
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Build,
+                            contentDescription = product.name,
+                            tint = Color(0xFF0A2922).copy(alpha = 0.42f),
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+
+                if (isBestSellerBadge) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (product.quantity > 0.0) Color(0xFF16A34A) else Color(0xFFDC2626),
+                        modifier = Modifier.align(Alignment.TopStart)
+                    ) {
+                        Text(
+                            text = if (product.quantity > 0.0) "الأكثر مبيعاً" else "نفد",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = product.name,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF0F241E),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = NumberFormatter.formatCurrency(dispPrice, prefs.displayCurrency, prefs.digitStyle),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Black,
+                color = Color(0xFF16A34A),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = HeroOrangeCta,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = product.quantity > 0.0, onClick = onQuickOrderClick)
+                        .alpha(if (product.quantity > 0.0) 1f else 0.45f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.ShoppingCart,
+                            contentDescription = "إضافة وشراء",
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFDCFCE7),
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = product.quantity > 0.0, onClick = onAddToCartClick)
+                        .alpha(if (product.quantity > 0.0) 1f else 0.45f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.AddShoppingCart,
+                            contentDescription = "إضافة للسلة",
+                            tint = Color(0xFF16A34A),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeMiniPillAction(
+    label: String,
+    container: Color,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = container,
+        border = BorderStroke(1.dp, Color(0xFFDDE7E2)),
+        shadowElevation = 1.dp,
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                color = accent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp
+            )
+        }
     }
 }
 
@@ -398,104 +970,4 @@ fun ExchangeRateEditDialog(
             TextButton(onClick = onDismiss) { Text("إلغاء") }
         }
     )
-}
-
-@Composable
-private fun QuickActionTile(
-    label: String,
-    icon: ImageVector,
-    containerColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = containerColor,
-        shadowElevation = 2.dp,
-        modifier = modifier
-            .height(90.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.22f),
-                modifier = Modifier.size(36.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = label,
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-}
-
-@Composable
-private fun HeroRisingBarsIllustration(
-    barColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val barHeights = listOf(0.28f, 0.48f, 0.68f, 0.90f)
-        val count = barHeights.size
-        val gap = size.width * 0.06f
-        val barW = (size.width - gap * (count - 1)) / count
-        val bottomY = size.height * 0.95f
-
-        barHeights.forEachIndexed { i, hRatio ->
-            val h = size.height * 0.72f * hRatio
-            val left = i * (barW + gap)
-            drawRoundRect(
-                color = barColor,
-                topLeft = Offset(left, bottomY - h),
-                size = Size(barW, h),
-                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-            )
-        }
-
-        val arrowPath = Path().apply {
-            moveTo(size.width * 0.10f, size.height * 0.56f)
-            lineTo(size.width * 0.88f, size.height * 0.12f)
-        }
-        drawPath(
-            path = arrowPath,
-            color = barColor,
-            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        val tipX = size.width * 0.90f
-        val tipY = size.height * 0.11f
-        val head = Path().apply {
-            moveTo(tipX, tipY)
-            lineTo(tipX - 11.dp.toPx(), tipY + 1.dp.toPx())
-            moveTo(tipX, tipY)
-            lineTo(tipX - 3.dp.toPx(), tipY + 11.dp.toPx())
-        }
-        drawPath(
-            path = head,
-            color = barColor,
-            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-    }
 }

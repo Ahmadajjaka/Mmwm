@@ -63,11 +63,57 @@ enum class JsonRestoreMode(val labelAr: String, val descriptionAr: String) {
     FULL_REPLACE("استبدال كامل (بعد نسخة أمان)", "أخذ نسخة احتياطية تلقائية بصيغة .db ثم استبدال كامل القاعدة ببيانات الملف")
 }
 
+enum class JsonExportScope(val code: String, val labelAr: String) {
+    FULL("FULL", "نسخة قاعدة بيانات كاملة"),
+    INVOICES_COMPREHENSIVE("INVOICES_COMPREHENSIVE", "تصدير شامل للفواتير فقط"),
+    CATEGORIES_AND_PRODUCTS("CATEGORIES_AND_PRODUCTS", "تصدير التصنيفات والأصناف فقط");
+
+    companion object {
+        fun fromCode(code: String?): JsonExportScope =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: FULL
+    }
+}
+
+enum class InvoicesOnlyImportMode(val labelAr: String, val descriptionAr: String) {
+    SKIP_DUPLICATES(
+        "دمج آمن (تخطي الفواتير الموجودة مسبقاً)",
+        "يستورد الفواتير الجديدة فقط مع بنودها ودفعاتها وديونها ومرتجعاتها دون المساس بالأصناف أو الفواتير الحالية"
+    ),
+    UPSERT_OVERWRITE(
+        "تحديث المطابق وإضافة الجديد",
+        "يحدّث الفواتير المطابقة بنفس المعرّف ويضيف الفواتير الجديدة دون حذف باقي بيانات المتجر"
+    )
+}
+
+@Serializable
+data class ComprehensiveInvoicesExportSummary(
+    val totalSalesInvoices: Int = 0,
+    val totalPurchaseInvoices: Int = 0,
+    val totalReturns: Int = 0,
+    val totalSalesItems: Int = 0,
+    val totalPurchaseItems: Int = 0,
+    val cashInvoicesCount: Int = 0,
+    val installmentInvoicesCount: Int = 0,
+    val debtInvoicesCount: Int = 0,
+    val cancelledInvoicesCount: Int = 0,
+    val totalSalesUsd: Double = 0.0,
+    val totalPurchasesUsd: Double = 0.0,
+    val totalPaidUsd: Double = 0.0,
+    val totalRemainingDebtUsd: Double = 0.0,
+    val totalProfitUsd: Double = 0.0,
+    val linkedPaymentsCount: Int = 0,
+    val linkedDebtsCount: Int = 0,
+    val referencedCustomersCount: Int = 0,
+    val referencedSuppliersCount: Int = 0
+)
+
 @Serializable
 data class JsonPortableDatabaseBundle(
-    val formatVersion: Int = 2,
+    val formatVersion: Int = 3,
     val appName: String = "MAMO Accounting",
+    val exportScope: String = JsonExportScope.FULL.code,
     val exportedAt: Long = System.currentTimeMillis(),
+    val invoiceExportSummary: ComprehensiveInvoicesExportSummary? = null,
     val users: List<UserRowDto> = emptyList(),
     val settings: List<SettingRowDto> = emptyList(),
     val exchangeRates: List<ExchangeRateRowDto> = emptyList(),
@@ -98,6 +144,8 @@ data class JsonPortableDatabaseBundle(
     val auditLogs: List<AuditLogRowDto> = emptyList(),
     val backupLogs: List<BackupLogRowDto> = emptyList()
 ) {
+    fun resolvedScope(): JsonExportScope = JsonExportScope.fromCode(exportScope)
+
     fun totalRecordCount(): Long = (
         users.size + settings.size + exchangeRates.size + categories.size +
             suppliers.size + customers.size + products.size + productPrices.size +
@@ -115,6 +163,23 @@ data class JsonImportResultSummary(
     val safetyBackupFileName: String?,
     val safetyBackupPath: String?
 )
+
+data class InvoicesOnlyImportSummary(
+    val mode: InvoicesOnlyImportMode,
+    val importedSalesCount: Int,
+    val importedPurchasesCount: Int,
+    val importedItemsCount: Int,
+    val importedReturnsCount: Int,
+    val importedPaymentsCount: Int,
+    val importedDebtsCount: Int,
+    val skippedDuplicatesCount: Int,
+    val reassignedNumbersCount: Int,
+    val createdStubProductsCount: Int,
+    val safetyBackupFileName: String?,
+    val safetyBackupPath: String?
+) {
+    val totalImportedInvoices: Int get() = importedSalesCount + importedPurchasesCount
+}
 
 @Singleton
 class JsonDatabasePortabilityManager @Inject constructor(
@@ -171,34 +236,158 @@ class JsonDatabasePortabilityManager @Inject constructor(
         json.encodeToString(bundle)
     }
 
-    suspend fun writeFullJsonToCacheFile(compressed: Boolean = true): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun buildInvoicesOnlyBundle(): JsonPortableDatabaseBundle = withContext(Dispatchers.IO) {
+        val sales = invoiceDao.getAllSalesInvoicesOnce()
+        val saleItems = invoiceDao.getAllSalesInvoiceItemsOnce()
+        val purchases = invoiceDao.getAllPurchaseInvoicesOnce()
+        val purchaseItems = invoiceDao.getAllPurchaseInvoiceItemsOnce()
+        val allReturns = invoiceDao.getAllReturnsOnce()
+        val invoiceIds = (sales.map { it.id } + purchases.map { it.id }).toHashSet()
+        val linkedReturns = allReturns.filter { it.originalInvoiceId in invoiceIds }
+        val linkedPayments = financeDao.getAllPaymentsOnce().filter { it.invoiceId != null && it.invoiceId in invoiceIds }
+        val linkedDebts = financeDao.getAllDebtsOnce().filter { it.invoiceId != null && it.invoiceId in invoiceIds }
+
+        val referencedCustomerIds = (
+            sales.mapNotNull { it.customerId } +
+                linkedDebts.filter { it.partyType == "CUSTOMER" }.map { it.partyId } +
+                linkedPayments.filter { it.partyType == "CUSTOMER" }.map { it.partyId }
+            ).toHashSet()
+        val referencedSupplierIds = (
+            purchases.mapNotNull { it.supplierId } +
+                linkedDebts.filter { it.partyType == "SUPPLIER" }.map { it.partyId } +
+                linkedPayments.filter { it.partyType == "SUPPLIER" }.map { it.partyId }
+            ).toHashSet()
+
+        val referencedCustomers = partyDao.getAllCustomersOnce().filter { it.id in referencedCustomerIds }
+        val referencedSuppliers = partyDao.getAllSuppliersRawOnce().filter { it.id in referencedSupplierIds }
+        val rates = exchangeRateDao.getAllRatesOnce()
+
+        val activeSales = sales.filter { !it.isDeleted && !it.isCancelled }
+        val activePurchases = purchases.filter { !it.isDeleted && !it.isCancelled }
+        val cashCount = activeSales.count { it.paymentStatus == "PAID" || it.paymentMethod == "CASH" } +
+            activePurchases.count { it.paymentStatus == "PAID" || it.paymentMethod == "CASH" }
+        val installmentCount = activeSales.count { it.paymentStatus == "PARTIAL" || it.paymentMethod == "PARTIAL" || it.paymentMethod == "INSTALLMENT" } +
+            activePurchases.count { it.paymentStatus == "PARTIAL" || it.paymentMethod == "PARTIAL" || it.paymentMethod == "INSTALLMENT" }
+        val debtCount = activeSales.count { it.paymentStatus == "UNPAID" || (it.paymentMethod == "CREDIT" && it.paymentStatus != "PAID") } +
+            activePurchases.count { it.paymentStatus == "UNPAID" || (it.paymentMethod == "CREDIT" && it.paymentStatus != "PAID") }
+        val cancelledCount = sales.count { it.isCancelled } + purchases.count { it.isCancelled }
+
+        val summary = ComprehensiveInvoicesExportSummary(
+            totalSalesInvoices = sales.size,
+            totalPurchaseInvoices = purchases.size,
+            totalReturns = linkedReturns.size,
+            totalSalesItems = saleItems.size,
+            totalPurchaseItems = purchaseItems.size,
+            cashInvoicesCount = cashCount,
+            installmentInvoicesCount = installmentCount,
+            debtInvoicesCount = debtCount,
+            cancelledInvoicesCount = cancelledCount,
+            totalSalesUsd = activeSales.sumOf { it.totalUsd },
+            totalPurchasesUsd = activePurchases.sumOf { it.totalUsd },
+            totalPaidUsd = activeSales.sumOf { it.paidUsd } + activePurchases.sumOf { it.paidUsd },
+            totalRemainingDebtUsd = activeSales.sumOf { it.remainingUsd } + activePurchases.sumOf { it.remainingUsd },
+            totalProfitUsd = activeSales.sumOf { it.totalProfitUsd },
+            linkedPaymentsCount = linkedPayments.size,
+            linkedDebtsCount = linkedDebts.size,
+            referencedCustomersCount = referencedCustomers.size,
+            referencedSuppliersCount = referencedSuppliers.size
+        )
+
+        JsonPortableDatabaseBundle(
+            exportScope = JsonExportScope.INVOICES_COMPREHENSIVE.code,
+            invoiceExportSummary = summary,
+            exchangeRates = rates.map { it.toDto() },
+            suppliers = referencedSuppliers.map { it.toDto() },
+            customers = referencedCustomers.map { it.toDto() },
+            salesInvoices = sales.map { it.toDto() },
+            salesInvoiceItems = saleItems.map { it.toDto() },
+            purchaseInvoices = purchases.map { it.toDto() },
+            purchaseInvoiceItems = purchaseItems.map { it.toDto() },
+            returns = linkedReturns.map { it.toDto() },
+            payments = linkedPayments.map { it.toDto() },
+            debts = linkedDebts.map { it.toDto() }
+        )
+    }
+
+    suspend fun exportInvoicesOnlyJsonString(): String = withContext(Dispatchers.IO) {
+        json.encodeToString(buildInvoicesOnlyBundle())
+    }
+
+    suspend fun buildCatalogOnlyBundle(): JsonPortableDatabaseBundle = withContext(Dispatchers.IO) {
+        JsonPortableDatabaseBundle(
+            exportScope = JsonExportScope.CATEGORIES_AND_PRODUCTS.code,
+            categories = inventoryDao.getAllCategoriesRawOnce().map { it.toDto() },
+            products = inventoryDao.getAllProductsRawOnce().map { it.toDto() }
+        )
+    }
+
+    suspend fun exportCatalogOnlyJsonString(): String = withContext(Dispatchers.IO) {
+        json.encodeToString(buildCatalogOnlyBundle())
+    }
+
+    suspend fun writeFullJsonToCacheFile(compressed: Boolean = true): Result<File> =
+        writePayloadToCacheFile(
+            filePrefix = "MAMO_FULL_DATA",
+            compressed = compressed
+        ) { exportFullDatabaseJsonString() }
+
+    suspend fun writeInvoicesOnlyJsonToCacheFile(compressed: Boolean = false): Result<File> =
+        writePayloadToCacheFile(
+            filePrefix = "MAMO_INVOICES_COMPREHENSIVE",
+            compressed = compressed
+        ) { exportInvoicesOnlyJsonString() }
+
+    suspend fun writeCatalogOnlyJsonToCacheFile(compressed: Boolean = false): Result<File> =
+        writePayloadToCacheFile(
+            filePrefix = "MAMO_CATEGORIES_PRODUCTS",
+            compressed = compressed
+        ) { exportCatalogOnlyJsonString() }
+
+    suspend fun writeFullJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> =
+        writePayloadToSafUri(uri, compressed) { exportFullDatabaseJsonString() }
+
+    suspend fun writeInvoicesOnlyJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> =
+        writePayloadToSafUri(uri, compressed) { exportInvoicesOnlyJsonString() }
+
+    suspend fun writeCatalogOnlyJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> =
+        writePayloadToSafUri(uri, compressed) { exportCatalogOnlyJsonString() }
+
+    private suspend fun writePayloadToCacheFile(
+        filePrefix: String,
+        compressed: Boolean,
+        payloadProvider: suspend () -> String
+    ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = exportFullDatabaseJsonString()
+            val payload = payloadProvider()
             val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date())
             val outDir = File(context.cacheDir, "json_exports").apply { mkdirs() }
             if (compressed) {
-                val file = File(outDir, "MAMO_FULL_DATA_$stamp.json.gz")
+                val file = File(outDir, "${filePrefix}_$stamp.json.gz")
                 GZIPOutputStream(file.outputStream().buffered()).use { gz ->
                     gz.write(payload.toByteArray(Charsets.UTF_8))
                 }
                 file
             } else {
-                val file = File(outDir, "MAMO_FULL_DATA_$stamp.json")
+                val file = File(outDir, "${filePrefix}_$stamp.json")
                 file.writeText(payload, Charsets.UTF_8)
                 file
             }
         }
     }
 
-    suspend fun writeFullJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> = withContext(Dispatchers.IO) {
+    private suspend fun writePayloadToSafUri(
+        uri: Uri,
+        compressed: Boolean,
+        payloadProvider: suspend () -> String
+    ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = exportFullDatabaseJsonString()
+            val payload = payloadProvider()
             val rawBytes = payload.toByteArray(Charsets.UTF_8)
             val isGzTarget = compressed || uri.toString().lowercase(Locale.US).endsWith(".gz")
             var writtenBytes = rawBytes.size.toLong()
             context.contentResolver.openOutputStream(uri)?.use { out ->
                 if (isGzTarget) {
-                    val baos = java.io.ByteArrayOutputStream()
+                    val baos = ByteArrayOutputStream()
                     GZIPOutputStream(baos).use { it.write(rawBytes) }
                     val gzBytes = baos.toByteArray()
                     out.write(gzBytes)
@@ -262,6 +451,27 @@ class JsonDatabasePortabilityManager @Inject constructor(
         bundle: JsonPortableDatabaseBundle,
         mode: JsonRestoreMode
     ): Result<JsonImportResultSummary> = withContext(Dispatchers.IO) {
+        val scope = bundle.resolvedScope()
+        if (scope != JsonExportScope.FULL && mode == JsonRestoreMode.FULL_REPLACE) {
+            return@withContext Result.failure(
+                IllegalArgumentException("ملفات التصدير الجزئي (${scope.labelAr}) تُستورد بوضع الدمج الذكي فقط حفاظاً على بيانات المتجر.")
+            )
+        }
+        if (scope == JsonExportScope.INVOICES_COMPREHENSIVE) {
+            return@withContext importInvoicesOnlyJson(bundle, InvoicesOnlyImportMode.UPSERT_OVERWRITE).map { summary ->
+                JsonImportResultSummary(
+                    mode = mode,
+                    totalRecordsImported = (
+                        summary.importedSalesCount + summary.importedPurchasesCount +
+                            summary.importedItemsCount + summary.importedReturnsCount +
+                            summary.importedPaymentsCount + summary.importedDebtsCount
+                        ).toLong(),
+                    safetyBackupFileName = summary.safetyBackupFileName,
+                    safetyBackupPath = summary.safetyBackupPath
+                )
+            }
+        }
+
         runCatching {
             // Mandatory automatic .db safety backup before ANY JSON restore
             val safetyFile = backupManager.createSafetySnapshot("MAMO_SAFETY_PRE_JSON_IMPORT").getOrThrow()
@@ -334,6 +544,330 @@ class JsonDatabasePortabilityManager @Inject constructor(
             JsonImportResultSummary(
                 mode = mode,
                 totalRecordsImported = bundle.totalRecordCount(),
+                safetyBackupFileName = safetyFile.name,
+                safetyBackupPath = safetyFile.absolutePath
+            )
+        }
+    }
+
+    suspend fun importInvoicesOnlyJson(
+        bundle: JsonPortableDatabaseBundle,
+        mode: InvoicesOnlyImportMode = InvoicesOnlyImportMode.SKIP_DUPLICATES
+    ): Result<InvoicesOnlyImportSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(bundle.resolvedScope() != JsonExportScope.CATEGORIES_AND_PRODUCTS) {
+                "هذا الملف مخصص للتصنيفات والأصناف فقط ولا يحتوي على فواتير للاستيراد"
+            }
+            require(
+                bundle.salesInvoices.isNotEmpty() ||
+                    bundle.purchaseInvoices.isNotEmpty() ||
+                    bundle.returns.isNotEmpty()
+            ) {
+                "ملف الفواتير لا يحتوي على أي فواتير صالحة للاستيراد"
+            }
+
+            val safetyFile = backupManager.createSafetySnapshot("MAMO_SAFETY_PRE_INVOICES_IMPORT").getOrThrow()
+
+            var importedSalesCount = 0
+            var importedPurchasesCount = 0
+            var importedItemsCount = 0
+            var importedReturnsCount = 0
+            var importedPaymentsCount = 0
+            var importedDebtsCount = 0
+            var skippedDuplicatesCount = 0
+            var reassignedNumbersCount = 0
+            var createdStubProductsCount = 0
+
+            db.withTransaction {
+                val existingSales = invoiceDao.getAllSalesInvoicesOnce()
+                val existingSalesById = existingSales.associateBy { it.id }
+                val usedSalesNumbers = existingSales.map { it.invoiceNumber }.toHashSet()
+                var maxSalesNumber = (existingSales.maxOfOrNull { it.invoiceNumber } ?: 1000L).coerceAtLeast(1000L)
+
+                val existingPurchases = invoiceDao.getAllPurchaseInvoicesOnce()
+                val existingPurchasesById = existingPurchases.associateBy { it.id }
+                val usedPurchaseNumbers = existingPurchases.map { it.invoiceNumber }.toHashSet()
+                var maxPurchaseNumber = (existingPurchases.maxOfOrNull { it.invoiceNumber } ?: 2000L).coerceAtLeast(2000L)
+
+                val salesToUpsert = mutableListOf<SalesInvoiceEntity>()
+                val importedSaleIds = HashSet<String>()
+                bundle.salesInvoices.forEach { dto ->
+                    val existing = existingSalesById[dto.id]
+                    if (existing != null && mode == InvoicesOnlyImportMode.SKIP_DUPLICATES) {
+                        skippedDuplicatesCount++
+                        return@forEach
+                    }
+                    val resolvedNumber = if (existing != null && existing.invoiceNumber == dto.invoiceNumber) {
+                        dto.invoiceNumber
+                    } else if (usedSalesNumbers.add(dto.invoiceNumber)) {
+                        dto.invoiceNumber
+                    } else {
+                        do {
+                            maxSalesNumber++
+                        } while (!usedSalesNumbers.add(maxSalesNumber))
+                        reassignedNumbersCount++
+                        maxSalesNumber
+                    }
+                    val resolvedNotes = if (resolvedNumber != dto.invoiceNumber) {
+                        val suffix = "(مرجع مستورد #${dto.invoiceNumber})"
+                        listOfNotNull(dto.notes?.takeIf { it.isNotBlank() }, suffix).joinToString(" • ")
+                    } else {
+                        dto.notes
+                    }
+                    salesToUpsert += dto.toEntity().copy(
+                        invoiceNumber = resolvedNumber,
+                        notes = resolvedNotes
+                    )
+                    importedSaleIds += dto.id
+                }
+
+                val purchasesToUpsert = mutableListOf<PurchaseInvoiceEntity>()
+                val importedPurchaseIds = HashSet<String>()
+                bundle.purchaseInvoices.forEach { dto ->
+                    val existing = existingPurchasesById[dto.id]
+                    if (existing != null && mode == InvoicesOnlyImportMode.SKIP_DUPLICATES) {
+                        skippedDuplicatesCount++
+                        return@forEach
+                    }
+                    val resolvedNumber = if (existing != null && existing.invoiceNumber == dto.invoiceNumber) {
+                        dto.invoiceNumber
+                    } else if (usedPurchaseNumbers.add(dto.invoiceNumber)) {
+                        dto.invoiceNumber
+                    } else {
+                        do {
+                            maxPurchaseNumber++
+                        } while (!usedPurchaseNumbers.add(maxPurchaseNumber))
+                        reassignedNumbersCount++
+                        maxPurchaseNumber
+                    }
+                    val resolvedNotes = if (resolvedNumber != dto.invoiceNumber) {
+                        val suffix = "(مرجع مستورد #${dto.invoiceNumber})"
+                        listOfNotNull(dto.notes?.takeIf { it.isNotBlank() }, suffix).joinToString(" • ")
+                    } else {
+                        dto.notes
+                    }
+                    purchasesToUpsert += dto.toEntity().copy(
+                        invoiceNumber = resolvedNumber,
+                        notes = resolvedNotes
+                    )
+                    importedPurchaseIds += dto.id
+                }
+
+                val allImportedInvoiceIds = importedSaleIds + importedPurchaseIds
+                val saleItemsToUpsert = bundle.salesInvoiceItems
+                    .filter { it.invoiceId in importedSaleIds }
+                    .map { it.toEntity() }
+                val purchaseItemsToUpsert = bundle.purchaseInvoiceItems
+                    .filter { it.invoiceId in importedPurchaseIds }
+                    .map { it.toEntity() }
+                val returnsToUpsert = bundle.returns
+                    .filter { it.originalInvoiceId in allImportedInvoiceIds }
+                    .map { it.toEntity() }
+                val paymentsToUpsert = bundle.payments
+                    .filter { it.invoiceId != null && it.invoiceId in allImportedInvoiceIds }
+                    .map { it.toEntity() }
+                val debtsToUpsert = bundle.debts
+                    .filter { it.invoiceId != null && it.invoiceId in allImportedInvoiceIds }
+                    .map { it.toEntity() }
+
+                // Referenced exchange rates (only add new rate IDs so existing rates remain untouched)
+                if (bundle.exchangeRates.isNotEmpty()) {
+                    val existingRateIds = exchangeRateDao.getAllRatesOnce().map { it.id }.toHashSet()
+                    val newRates = bundle.exchangeRates.filter { it.id !in existingRateIds }.map { it.toEntity() }
+                    if (newRates.isNotEmpty()) exchangeRateDao.insertRates(newRates)
+                }
+
+                // Referenced customers & suppliers (insert missing parties; adjust open debt delta safely for existing parties)
+                val existingDebtIds = financeDao.getAllDebtsOnce().map { it.id }.toHashSet()
+                val newOpenCustomerDebtByParty = HashMap<String, Double>()
+                val newOpenSupplierDebtByParty = HashMap<String, Double>()
+                debtsToUpsert.forEach { d ->
+                    if (!d.isDeleted && d.id !in existingDebtIds && d.status != "SETTLED" && d.remainingAmountUsd > 0.005) {
+                        if (d.partyType == "CUSTOMER") {
+                            newOpenCustomerDebtByParty[d.partyId] = (newOpenCustomerDebtByParty[d.partyId] ?: 0.0) + d.remainingAmountUsd
+                        } else if (d.partyType == "SUPPLIER") {
+                            newOpenSupplierDebtByParty[d.partyId] = (newOpenSupplierDebtByParty[d.partyId] ?: 0.0) + d.remainingAmountUsd
+                        }
+                    }
+                }
+
+                val existingCustomersById = partyDao.getAllCustomersOnce().associateBy { it.id }
+                val referencedCustIds = (
+                    salesToUpsert.mapNotNull { it.customerId } +
+                        debtsToUpsert.filter { it.partyType == "CUSTOMER" }.map { it.partyId } +
+                        paymentsToUpsert.filter { it.partyType == "CUSTOMER" }.map { it.partyId }
+                    ).toHashSet()
+                val customersToUpsert = mutableListOf<CustomerEntity>()
+                bundle.customers.filter { it.id in referencedCustIds }.forEach { dto ->
+                    val existing = existingCustomersById[dto.id]
+                    if (existing == null) {
+                        customersToUpsert += dto.toEntity()
+                    } else {
+                        val delta = newOpenCustomerDebtByParty[dto.id] ?: 0.0
+                        if (delta > 0.005) {
+                            customersToUpsert += existing.copy(
+                                currentBalanceUsd = existing.currentBalanceUsd + delta,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                }
+                if (customersToUpsert.isNotEmpty()) partyDao.insertCustomers(customersToUpsert)
+
+                val existingSuppliersById = partyDao.getAllSuppliersRawOnce().associateBy { it.id }
+                val referencedSupIds = (
+                    purchasesToUpsert.mapNotNull { it.supplierId } +
+                        debtsToUpsert.filter { it.partyType == "SUPPLIER" }.map { it.partyId } +
+                        paymentsToUpsert.filter { it.partyType == "SUPPLIER" }.map { it.partyId }
+                    ).toHashSet()
+                val suppliersToUpsert = mutableListOf<SupplierEntity>()
+                bundle.suppliers.filter { it.id in referencedSupIds }.forEach { dto ->
+                    val existing = existingSuppliersById[dto.id]
+                    if (existing == null) {
+                        suppliersToUpsert += dto.toEntity()
+                    } else {
+                        val delta = newOpenSupplierDebtByParty[dto.id] ?: 0.0
+                        if (delta > 0.005) {
+                            suppliersToUpsert += existing.copy(
+                                currentBalanceUsd = existing.currentBalanceUsd + delta,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                }
+                if (suppliersToUpsert.isNotEmpty()) partyDao.insertSuppliers(suppliersToUpsert)
+
+                // Ensure FK satisfaction for imported invoice line items without polluting active Inventory
+                val existingProductIds = inventoryDao.getAllProductsRawOnce().map { it.id }.toHashSet()
+                val missingStubProducts = mutableListOf<ProductEntity>()
+                val missingSaleItems = saleItemsToUpsert.filter { it.productId !in existingProductIds }
+                val missingPurchaseItems = purchaseItemsToUpsert.filter { it.productId !in existingProductIds }
+                if (missingSaleItems.isNotEmpty() || missingPurchaseItems.isNotEmpty()) {
+                    val archiveCategoryId = "archived_imported_invoices_cat"
+                    val existingCategoryIds = inventoryDao.getAllCategoriesRawOnce().map { it.id }.toHashSet()
+                    if (archiveCategoryId !in existingCategoryIds) {
+                        inventoryDao.insertCategory(
+                            CategoryEntity(
+                                id = archiveCategoryId,
+                                name = "أصناف فواتير مستوردة",
+                                iconKey = "hardware",
+                                colorHex = "#64748B",
+                                sortOrder = 999,
+                                createdBy = "INVOICE_IMPORT",
+                                isDeleted = true
+                            )
+                        )
+                    }
+                    val existingInternalCodes = inventoryDao.getAllInternalCodesOnce().toHashSet()
+                    var stubSeq = existingInternalCodes.size + 1
+                    fun nextStubCode(): String {
+                        var candidate: String
+                        do {
+                            candidate = "MM-IMP-${stubSeq.toString().padStart(5, '0')}"
+                            stubSeq++
+                        } while (!existingInternalCodes.add(candidate))
+                        return candidate
+                    }
+                    val seenMissingIds = HashSet<String>()
+                    missingSaleItems.forEach { item ->
+                        if (seenMissingIds.add(item.productId)) {
+                            missingStubProducts += ProductEntity(
+                                id = item.productId,
+                                name = item.productName,
+                                sku = "IMP-${item.productId.take(6).uppercase(Locale.US)}",
+                                internalCode = nextStubCode(),
+                                categoryId = archiveCategoryId,
+                                retailUnit = item.unitName,
+                                wholesaleUnit = item.unitName,
+                                unitsPerWholesale = 1.0,
+                                purchasePrice = item.unitCostUsd,
+                                purchaseCurrency = "USD",
+                                wholesalePrice = item.unitPriceUsd,
+                                wholesaleCurrency = "USD",
+                                retailPrice = item.unitPriceUsd,
+                                retailCurrency = "USD",
+                                quantity = 0.0,
+                                minAlertQuantity = 0.0,
+                                notes = "سجل مرجعي لصنف من فاتورة مستوردة",
+                                createdBy = "INVOICE_IMPORT",
+                                isDeleted = true
+                            )
+                        }
+                    }
+                    missingPurchaseItems.forEach { item ->
+                        if (seenMissingIds.add(item.productId)) {
+                            missingStubProducts += ProductEntity(
+                                id = item.productId,
+                                name = item.productName,
+                                sku = "IMP-${item.productId.take(6).uppercase(Locale.US)}",
+                                internalCode = nextStubCode(),
+                                categoryId = archiveCategoryId,
+                                retailUnit = item.unitName,
+                                wholesaleUnit = item.unitName,
+                                unitsPerWholesale = 1.0,
+                                purchasePrice = item.unitCostUsd,
+                                purchaseCurrency = "USD",
+                                wholesalePrice = item.unitCostUsd,
+                                wholesaleCurrency = "USD",
+                                retailPrice = item.unitCostUsd,
+                                retailCurrency = "USD",
+                                quantity = 0.0,
+                                minAlertQuantity = 0.0,
+                                notes = "سجل مرجعي لصنف من فاتورة شراء مستوردة",
+                                createdBy = "INVOICE_IMPORT",
+                                isDeleted = true
+                            )
+                        }
+                    }
+                    if (missingStubProducts.isNotEmpty()) {
+                        inventoryDao.insertProducts(missingStubProducts)
+                        createdStubProductsCount = missingStubProducts.size
+                    }
+                }
+
+                if (salesToUpsert.isNotEmpty()) {
+                    invoiceDao.upsertSalesInvoices(salesToUpsert)
+                    importedSalesCount = salesToUpsert.size
+                }
+                if (saleItemsToUpsert.isNotEmpty()) {
+                    invoiceDao.upsertSalesInvoiceItems(saleItemsToUpsert)
+                    importedItemsCount += saleItemsToUpsert.size
+                }
+                if (purchasesToUpsert.isNotEmpty()) {
+                    invoiceDao.upsertPurchaseInvoices(purchasesToUpsert)
+                    importedPurchasesCount = purchasesToUpsert.size
+                }
+                if (purchaseItemsToUpsert.isNotEmpty()) {
+                    invoiceDao.upsertPurchaseInvoiceItems(purchaseItemsToUpsert)
+                    importedItemsCount += purchaseItemsToUpsert.size
+                }
+                if (returnsToUpsert.isNotEmpty()) {
+                    invoiceDao.upsertReturns(returnsToUpsert)
+                    importedReturnsCount = returnsToUpsert.size
+                }
+                if (paymentsToUpsert.isNotEmpty()) {
+                    financeDao.insertPayments(paymentsToUpsert)
+                    importedPaymentsCount = paymentsToUpsert.size
+                }
+                if (debtsToUpsert.isNotEmpty()) {
+                    financeDao.insertDebts(debtsToUpsert)
+                    importedDebtsCount = debtsToUpsert.size
+                }
+            }
+
+            backupManager.resetBackupSignaturesAfterRestore()
+
+            InvoicesOnlyImportSummary(
+                mode = mode,
+                importedSalesCount = importedSalesCount,
+                importedPurchasesCount = importedPurchasesCount,
+                importedItemsCount = importedItemsCount,
+                importedReturnsCount = importedReturnsCount,
+                importedPaymentsCount = importedPaymentsCount,
+                importedDebtsCount = importedDebtsCount,
+                skippedDuplicatesCount = skippedDuplicatesCount,
+                reassignedNumbersCount = reassignedNumbersCount,
+                createdStubProductsCount = createdStubProductsCount,
                 safetyBackupFileName = safetyFile.name,
                 safetyBackupPath = safetyFile.absolutePath
             )

@@ -1,8 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ic_launcher_global_art"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Emerald green house silhouette centered inside the 66dp safe zone -->
+    <path
+        android:pathData="M196,368 L140,368 L140,236 L112,248 L256,126 L400,248 L372,236 L372,368 L316,368"
+        android:strokeColor="#22C55E"
+        android:strokeWidth="26"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Bold white hammer inside house -->
+    <group
+        android:translateX="264"
+        android:translateY="256"
+        android:rotation="20"
+        android:scaleX="0.88"
+        android:scaleY="0.88">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M-12,-14 L12,-14 C12,-14 12,110 12,110 C12,114 8,118 0,118 C-8,118 -12,114 -12,110 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M-52,-34 C-26,-52 14,-52 44,-34 L62,-22 L54,-6 L34,-14 L20,-4 L20,20 L-16,20 L-16,-6 L-48,-6 C-58,-6 -64,-24 -52,-34 Z" />
+    </group>
+</vector>

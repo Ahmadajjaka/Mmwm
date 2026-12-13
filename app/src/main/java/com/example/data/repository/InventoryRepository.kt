@@ -1715,4 +1715,18 @@ class InventoryRepository @Inject constructor(
             }
         }
     }
+
+    suspend fun getAllActiveProductsOnce(): List<ProductEntity> = withContext(Dispatchers.IO) {
+        inventoryDao.getProductsOnce()
+    }
+
+    suspend fun updateProductImageUriOnly(productId: String, newImageUri: String?) = withContext(Dispatchers.IO) {
+        val current = inventoryDao.getProductById(productId) ?: return@withContext
+        inventoryDao.updateProduct(
+            current.copy(
+                imageUri = newImageUri,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
 }

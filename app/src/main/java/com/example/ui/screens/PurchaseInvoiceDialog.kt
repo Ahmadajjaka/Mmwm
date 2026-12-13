@@ -591,7 +591,7 @@ fun NewPurchaseInvoiceDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = method == PaymentMethodType.CASH, onClick = { method = PaymentMethodType.CASH }, label = { Text("نقد") })
                     FilterChip(selected = method == PaymentMethodType.CREDIT, onClick = { method = PaymentMethodType.CREDIT }, label = { Text("آجل") })
-                    FilterChip(selected = method == PaymentMethodType.PARTIAL, onClick = { method = PaymentMethodType.PARTIAL }, label = { Text("جزئي") })
+                    FilterChip(selected = method == PaymentMethodType.PARTIAL, onClick = { method = PaymentMethodType.PARTIAL }, label = { Text("تقسيط / جزئي") })
                 }
                 if (method != PaymentMethodType.CASH) {
                     DebtDueDateQuickRow(

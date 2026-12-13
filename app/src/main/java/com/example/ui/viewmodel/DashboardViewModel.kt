@@ -7,6 +7,9 @@ import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.export.CsvExcelHandler
+import com.example.core.images.BatchImageOptimizationSummary
+import com.example.core.images.ProductImageOptimizer
+import com.example.core.images.WhiteBgStrength
 import com.example.core.printing.PdfInvoiceGenerator
 import com.example.data.backup.BackupManager
 import com.example.data.backup.CloudBackupItem
@@ -91,6 +94,9 @@ data class HomeSummaryUiState(
     val todaySalesUsd: Double = 0.0,
     val todaySalesSyp: Double = 0.0,
     val todayInvoicesCount: Int = 0,
+    val recentProducts: List<ProductEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val categoryCounts: Map<String, Int> = emptyMap(),
     val isLoading: Boolean = false
 )
 
@@ -270,6 +276,10 @@ class DashboardViewModel @Inject constructor(
     val storageUsage: StateFlow<StorageUsageSnapshot?> = _storageUsage.asStateFlow()
     private val _lastCompactionResult = MutableStateFlow<CompactionResultSummary?>(null)
     val lastCompactionResult: StateFlow<CompactionResultSummary?> = _lastCompactionResult.asStateFlow()
+    private val _productImagesStats = MutableStateFlow(0 to 0L)
+    val productImagesStats: StateFlow<Pair<Int, Long>> = _productImagesStats.asStateFlow()
+    private val _lastImageBatchSummary = MutableStateFlow<BatchImageOptimizationSummary?>(null)
+    val lastImageBatchSummary: StateFlow<BatchImageOptimizationSummary?> = _lastImageBatchSummary.asStateFlow()
     private val _dailyPriceSnapshots = MutableStateFlow<Map<String, List<DailyPriceSnapshotItem>>>(emptyMap())
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -307,13 +317,41 @@ class DashboardViewModel @Inject constructor(
         return session
     }
 
+    private val homeCatalogMetaFlow = combine(
+        inventoryRepository.observeProductsPaged(
+            query = "",
+            categoryId = null,
+            onlyInStock = false,
+            limit = 8
+        ),
+        inventoryRepository.categories,
+        inventoryRepository.categoryProductCounts
+    ) { recent, cats, counts ->
+        Triple(recent, cats, counts.associate { it.categoryId to it.itemCount })
+    }
+
     val homeState: StateFlow<HomeSummaryUiState> = combine(
-        transactionRepository.salesInvoices,
-        transactionRepository.returns,
-        inventoryRepository.latestRate,
-        inventoryRepository.rateHistory,
-        _dailyPriceSnapshots
-    ) { invoices, returns, latestRateEntity, rateHistory, snapshots ->
+        combine(
+            transactionRepository.salesInvoices,
+            transactionRepository.returns,
+            inventoryRepository.latestRate,
+            inventoryRepository.rateHistory,
+            _dailyPriceSnapshots
+        ) { invoices, returns, latestRateEntity, rateHistory, snapshots ->
+            arrayOf<Any?>(invoices, returns, latestRateEntity, rateHistory, snapshots)
+        },
+        homeCatalogMetaFlow
+    ) { arr, catalogMeta ->
+        @Suppress("UNCHECKED_CAST")
+        val invoices = arr[0] as List<SalesInvoiceEntity>
+        @Suppress("UNCHECKED_CAST")
+        val returns = arr[1] as List<ReturnEntity>
+        val latestRateEntity = arr[2] as ExchangeRateEntity?
+        @Suppress("UNCHECKED_CAST")
+        val rateHistory = arr[3] as List<ExchangeRateEntity>
+        @Suppress("UNCHECKED_CAST")
+        val snapshots = arr[4] as Map<String, List<DailyPriceSnapshotItem>>
+
         val todayKey = NumberFormatter.todayDateKey()
         val latestRate = rateHistory.firstOrNull { it.dateKey == todayKey }?.usdToSypRate
             ?: latestRateEntity?.usdToSypRate
@@ -356,6 +394,9 @@ class DashboardViewModel @Inject constructor(
             todaySalesUsd = todaySalesUsd,
             todaySalesSyp = todaySalesSyp,
             todayInvoicesCount = todayInvoices.size,
+            recentProducts = catalogMeta.first,
+            categories = catalogMeta.second,
+            categoryCounts = catalogMeta.third,
             isLoading = false
         )
     }
@@ -523,12 +564,85 @@ class DashboardViewModel @Inject constructor(
             _localFiles.value = backupManager.listLocalBackupFiles()
             _localEntries.value = backupManager.listAllLocalBackups()
             _storageUsage.value = backupManager.measureStorageUsage()
+            _productImagesStats.value = ProductImageOptimizer.measureProductImagesStorage(context)
         }
     }
 
     fun refreshStorageUsage() {
         viewModelScope.launch {
             _storageUsage.value = backupManager.measureStorageUsage()
+            _productImagesStats.value = ProductImageOptimizer.measureProductImagesStorage(context)
+        }
+    }
+
+    fun optimizeAllProductImages(applyWhiteBg: Boolean = true) {
+        if (requireAdminSession("ضغط صور الأصناف") == null) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            runCatching {
+                val allProducts = inventoryRepository.getAllActiveProductsOnce()
+                val withImages = allProducts.filter { !it.imageUri.isNullOrBlank() }
+                var optimizedCount = 0
+                var skippedCount = 0
+                var beforeBytes = 0L
+                var afterBytes = 0L
+                val activeUris = mutableSetOf<String>()
+
+                for (prod in withImages) {
+                    val uriStr = prod.imageUri.orEmpty()
+                    val alreadyWybgWebp = uriStr.endsWith(".webp", ignoreCase = true) &&
+                        uriStr.contains("_wybg_")
+                    val alreadyOptWebp = uriStr.endsWith(".webp", ignoreCase = true) &&
+                        uriStr.contains("/${ProductImageOptimizer.PRODUCT_IMAGES_DIR}/")
+                    if ((applyWhiteBg && alreadyWybgWebp) || (!applyWhiteBg && alreadyOptWebp)) {
+                        skippedCount++
+                        activeUris.add(uriStr)
+                        continue
+                    }
+
+                    val res = ProductImageOptimizer.optimizeFromUri(
+                        context = context,
+                        sourceUri = Uri.parse(uriStr),
+                        applyWhiteBg = applyWhiteBg,
+                        strength = WhiteBgStrength.BALANCED
+                    )
+                    res.onSuccess { opt ->
+                        inventoryRepository.updateProductImageUriOnly(prod.id, opt.fileUri)
+                        optimizedCount++
+                        beforeBytes += opt.originalBytes
+                        afterBytes += opt.compressedBytes
+                        activeUris.add(opt.fileUri)
+                    }.onFailure {
+                        skippedCount++
+                        activeUris.add(uriStr)
+                    }
+                }
+
+                // Collect all remaining active image URIs for orphan cleanup
+                allProducts.mapNotNull { it.imageUri }.forEach { activeUris.add(it) }
+                val (orphansDeleted, orphanBytes) = ProductImageOptimizer.cleanupOrphanedProductImages(context, activeUris)
+
+                BatchImageOptimizationSummary(
+                    scannedProducts = withImages.size,
+                    optimizedCount = optimizedCount,
+                    skippedCount = skippedCount,
+                    totalBeforeBytes = beforeBytes + orphanBytes,
+                    totalAfterBytes = afterBytes
+                )
+            }.onSuccess { summary ->
+                _lastImageBatchSummary.value = summary
+                _productImagesStats.value = ProductImageOptimizer.measureProductImagesStorage(context)
+                _storageUsage.value = backupManager.measureStorageUsage()
+                val savedKb = summary.savedBytes / 1024L
+                _statusMessage.value = if (summary.optimizedCount > 0) {
+                    "تم ضغط ${summary.optimizedCount} صورة بصيغة WebP${if (applyWhiteBg) " مع WhiteBG" else ""} (توفير $savedKb KB) ✓"
+                } else {
+                    "جميع صور الأصناف مضغوطة ومحسّنة بالفعل ✓"
+                }
+            }.onFailure { err ->
+                _statusMessage.value = "تعذر ضغط صور المنتجات: ${err.localizedMessage}"
+            }
+            _isBusy.value = false
         }
     }
 

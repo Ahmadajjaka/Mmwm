@@ -815,10 +815,20 @@ private fun ModelTierCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val speedMb = st.speedBytesPerSec / (1024.0 * 1024.0)
+                        val statusCaption = if (st.speedBytesPerSec > 0L) {
+                            val speedMb = st.speedBytesPerSec / (1024.0 * 1024.0)
+                            "${LocalLlmCatalog.formatBytes(st.bytesRead)} / ${LocalLlmCatalog.formatBytes(st.totalBytes)} (${String.format(Locale.US, "%.1f", speedMb)} MB/s)"
+                        } else if (st.bytesRead > 0L) {
+                            "${LocalLlmCatalog.formatBytes(st.bytesRead)} / ${LocalLlmCatalog.formatBytes(st.totalBytes)} • استئناف تلقائي بالخلفية"
+                        } else {
+                            "جاري التنزيل في الخلفية (${LocalLlmCatalog.formatBytes(st.totalBytes)})..."
+                        }
                         Text(
-                            text = "${LocalLlmCatalog.formatBytes(st.bytesRead)} / ${LocalLlmCatalog.formatBytes(st.totalBytes)} (${String.format(Locale.US, "%.1f", speedMb)} MB/s)",
-                            style = MaterialTheme.typography.labelSmall
+                            text = statusCaption,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         TextButton(
                             onClick = onCancel,

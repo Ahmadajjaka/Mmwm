@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import androidx.core.net.toUri
+import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -15,9 +15,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,7 +57,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +82,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -96,32 +101,43 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import com.example.R
 import com.example.data.local.entity.UserEntity
 import com.example.domain.model.DigitStyle
 import com.example.domain.model.UserRole
 import com.example.ui.components.BiometricAuthHelper
+import com.example.ui.components.SeasonalGreetingPill
+import com.example.ui.theme.CairoFontFamily
+import com.example.ui.theme.LocalSeasonalThemeSpec
 import com.google.firebase.auth.FirebaseUser
 import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 1) الألوان والمنحنيات لواجهة الترحيب والدخول النهارية (خردوات المامو)
+// 1) الألوان والمنحنيات لهوية متجر خردوات المامو (ذهبي معدني + خلفية ورشة داكنة دافئة)
 // ─────────────────────────────────────────────────────────────────────────────
 
 object MamoGlassColors {
-    val Orange = Color(0xFFF57C00)
-    val OrangeDark = Color(0xFFD95F00)
-    val Navy = Color(0xFF0F2D4A)
-    val CanvasDaylight = Color(0xFFF7F8FA)
-    val Ink = Color(0xFF1A2B3C)
-    val Border = Color(0xFFCFD8E0)
-    val Hint = Color(0xFF64748B)
+    val Orange = Color(0xFFD99B4E)
+    val OrangeDark = Color(0xFFC28236)
+    val GoldSoft = Color(0xFFF5E6C8)
+    val GoldGlow = Color(0xFFF7CA74)
+    val Navy = Color(0xFF1A140F)
+    val CanvasDaylight = Color(0xFF14110E)
+    val FieldSurface = Color(0xFF1D1712)
+    val Ink = Color(0xFFF5E6C8)
+    val Border = Color(0xFF8C693C)
+    val Hint = Color(0xFFB8A894)
 }
 
 private object MamoEase {
     val OutCubic: Easing = CubicBezierEasing(0.215f, 0.61f, 0.355f, 1f)
     val OutBack: Easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1f)
+    val InOutSine: Easing = CubicBezierEasing(0.37f, 0f, 0.63f, 1f)
 }
 
 private fun seg(p: Float, a: Float, b: Float, easing: Easing = LinearEasing): Float =
@@ -129,7 +145,19 @@ private fun seg(p: Float, a: Float, b: Float, easing: Easing = LinearEasing): Fl
 
 private fun Color.a(alpha: Float) = copy(alpha = alpha.coerceIn(0f, 1f))
 
-/** شعار الترس المتحرك المصغّر لشريط تحميل السبلاش */
+private data class MetallicParticle(
+    val startAngleRad: Float,
+    val startRadiusFraction: Float,
+    val swirlTurns: Float,
+    val targetOffsetRatioX: Float,
+    val targetOffsetRatioY: Float,
+    val sizeDp: Float,
+    val isSteelTone: Boolean,
+    val delayFraction: Float,
+    val durationFraction: Float
+)
+
+/** شعار الترس المتحرك المصغّر */
 @Composable
 fun GearMark(
     assemble: Float,
@@ -198,97 +226,447 @@ fun GearMark(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2) شاشة السبلاش الحركية بخلفية الورشة الواقعية المخصصة
+// 2) المشهد الافتتاحي السينمائي 9:16 (6.8 ثوانٍ) مع ذرات معدنية وصوت متزامن
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 fun MamoGlassSplashScreen(
     onFinished: () -> Unit
 ) {
+    val context = LocalContext.current
     val progress = remember { Animatable(0f) }
+    var skipped by remember { mutableStateOf(false) }
+
+    val audioPlayer = remember {
+        runCatching {
+            MediaPlayer.create(context, R.raw.intro_sfx)?.apply {
+                setVolume(0.85f, 0.85f)
+                start()
+            }
+        }.getOrNull()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                if (audioPlayer?.isPlaying == true) {
+                    audioPlayer.stop()
+                }
+                audioPlayer?.release()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(durationMillis = 2600, easing = LinearEasing))
-        onFinished()
+        progress.animateTo(1f, tween(durationMillis = 6800, easing = LinearEasing))
+        if (!skipped) {
+            onFinished()
+        }
+    }
+
+    val particles = remember {
+        val rng = Random(20261212)
+        List(150) { idx ->
+            MetallicParticle(
+                startAngleRad = rng.nextFloat() * (2f * PI.toFloat()),
+                startRadiusFraction = 0.34f + rng.nextFloat() * 0.52f,
+                swirlTurns = (if (idx % 2 == 0) 1f else -1f) * (0.45f + rng.nextFloat() * 0.65f),
+                targetOffsetRatioX = (rng.nextFloat() - 0.5f) * 0.14f,
+                targetOffsetRatioY = (rng.nextFloat() - 0.5f) * 0.14f,
+                sizeDp = 1.4f + rng.nextFloat() * 2.8f,
+                isSteelTone = idx % 3 == 0,
+                delayFraction = rng.nextFloat() * 0.16f,
+                durationFraction = 0.24f + rng.nextFloat() * 0.14f
+            )
+        }
     }
 
     val p = progress.value
-    val fadeIn = seg(p, 0.0f, 0.25f, MamoEase.OutCubic)
-    val bgScale = 1.07f - 0.07f * seg(p, 0.0f, 0.90f, MamoEase.OutCubic)
-    val exitAlpha = 1f - seg(p, 0.88f, 1.0f, MamoEase.OutCubic)
+    val bgFadeIn = seg(p, 0.0f, 0.14f, MamoEase.OutCubic)
+    val bgZoom = 1.09f - 0.09f * seg(p, 0.0f, 0.94f, MamoEase.InOutSine)
+    val exitAlpha = 1f - seg(p, 0.91f, 1.0f, MamoEase.OutCubic)
 
-    Box(
+    // تجمّع الذرات المعدنية -> تشكل الأدوات -> ظهور الاسم حرفاً بحرف -> بريق ختامي
+    val dustPresence = seg(p, 0.05f, 0.18f, MamoEase.OutCubic) *
+        (1f - seg(p, 0.43f, 0.56f, MamoEase.OutCubic))
+    val emblemReveal = seg(p, 0.24f, 0.46f, MamoEase.OutCubic)
+    val emblemScale = 0.84f + 0.16f * seg(p, 0.24f, 0.48f, MamoEase.OutBack)
+    val emblemRotate = (1f - seg(p, 0.24f, 0.46f, MamoEase.OutCubic)) * -10f
+    val emblemShimmer = seg(p, 0.42f, 0.60f, MamoEase.InOutSine)
+
+    val titleReveal = seg(p, 0.48f, 0.78f, LinearEasing)
+    val floorGlow = seg(p, 0.52f, 0.82f, MamoEase.OutCubic)
+    val finalTextShimmer = seg(p, 0.78f, 0.91f, MamoEase.InOutSine)
+    val skipVisibleAlpha = seg(p, 0.16f, 0.25f, MamoEase.OutCubic) * exitAlpha
+
+    val storeTitle = "متجر خردوات المامو"
+    val textMeasurer = rememberTextMeasurer()
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F2D4A))
+            .background(Color(0xFF0A0705))
+            .testTag("mamo_intro_root"),
+        contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.bg_splash_workshop),
-            contentDescription = "خلفية متجر خردوات المامو",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = fadeIn * exitAlpha
-                    scaleX = bgScale
-                    scaleY = bgScale
-                }
-        )
+        val aspect = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
+        val stageModifier = if (aspect > 0.68f) {
+            Modifier
+                .fillMaxHeight()
+                .aspectRatio(9f / 16f)
+        } else {
+            Modifier.fillMaxSize()
+        }
 
-        // تدرج لطيف بالأسفل لوضوح شريط التحميل
         Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(180.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color(0x880B1C2E))
-                    )
-                )
-        )
-
-        Surface(
-            shape = CircleShape,
-            color = Color.White.copy(alpha = 0.92f),
-            shadowElevation = 6.dp,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 36.dp)
-                .graphicsLayer {
-                    alpha = fadeIn * exitAlpha
-                    translationY = 18f * density * (1f - fadeIn)
-                }
+            modifier = stageModifier
+                .clip(RoundedCornerShape(0.dp))
+                .background(Color(0xFF0A0705))
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-            ) {
-                GearMark(
-                    assemble = seg(p, 0.0f, 0.45f),
-                    ring = seg(p, 0.15f, 0.6f),
-                    letter = seg(p, 0.35f, 0.7f),
-                    color = MamoGlassColors.Orange,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.width(150.dp)) {
-                    Text(
-                        text = "جاري تجهيز المتجر...",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MamoGlassColors.Navy
+            // 1. خلفية متجر الخردوات الواقعية بإضاءة دافئة وخافتة
+            Image(
+                painter = painterResource(id = R.drawable.bg_intro_store_clean),
+                contentDescription = "خلفية متجر خردوات المامو",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = bgFadeIn * exitAlpha
+                        scaleX = bgZoom
+                        scaleY = bgZoom
+                    }
+            )
+
+            // إضاءة سينمائية دافئة + تظليل متوازن لإبراز المنتصف والمساحة النظيفة
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0x66090705),
+                                0.35f to Color(0x280D0906),
+                                0.68f to Color(0x450B0805),
+                                1.0f to Color(0xC8090705)
+                            )
+                        )
                     )
-                    Spacer(Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { p.coerceIn(0f, 1f) },
-                        color = MamoGlassColors.Orange,
-                        trackColor = Color(0xFFE2E8F0),
+            )
+
+            // 2. هالة ذهبية دافئة وذرات معدنية تتجمع ببطء في منتصف الشاشة
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = exitAlpha }
+            ) {
+                val emblemCenter = Offset(size.width * 0.5f, size.height * 0.415f)
+                val forgeGlowAlpha = (seg(p, 0.18f, 0.44f) * 0.55f) *
+                    (1f - 0.35f * seg(p, 0.50f, 0.85f))
+                if (forgeGlowAlpha > 0.01f) {
+                    val glowRadius = size.minDimension * 0.42f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFF6C667).a(forgeGlowAlpha * 0.72f),
+                                Color(0xFFB57224).a(forgeGlowAlpha * 0.30f),
+                                Color.Transparent
+                            ),
+                            center = emblemCenter,
+                            radius = glowRadius
+                        ),
+                        radius = glowRadius,
+                        center = emblemCenter
+                    )
+                }
+
+                // حركة الذرات المعدنية الدقيقة نحو المركز لتشكيل الأدوات
+                if (dustPresence > 0.005f) {
+                    particles.forEach { pt ->
+                        val localT = seg(p, pt.delayFraction, pt.delayFraction + pt.durationFraction, MamoEase.OutCubic)
+                        val r = size.minDimension * pt.startRadiusFraction * (1f - localT)
+                        val theta = pt.startAngleRad + pt.swirlTurns * 2.2f * (1f - localT)
+                        val tx = emblemCenter.x + size.minDimension * pt.targetOffsetRatioX * localT
+                        val ty = emblemCenter.y + size.minDimension * pt.targetOffsetRatioY * localT
+                        val px = tx + r * cos(theta)
+                        val py = ty + r * sin(theta)
+
+                        val baseColor = if (pt.isSteelTone) Color(0xFFE6ECF2) else Color(0xFFF5C163)
+                        val pAlpha = dustPresence * (0.28f + 0.72f * localT)
+                        val dotPx = pt.sizeDp.dp.toPx() * (0.75f + 0.45f * sin(localT * PI.toFloat()))
+
+                        // ذيل حركة معدني دقيق أثناء التجمع
+                        if (localT in 0.08f..0.92f) {
+                            val tailR = r + 14.dp.toPx() * (1f - localT)
+                            val tailTheta = theta - pt.swirlTurns * 0.14f
+                            val tailX = tx + tailR * cos(tailTheta)
+                            val tailY = ty + tailR * sin(tailTheta)
+                            drawLine(
+                                color = baseColor.a(pAlpha * 0.45f),
+                                start = Offset(tailX, tailY),
+                                end = Offset(px, py),
+                                strokeWidth = dotPx * 0.7f,
+                                cap = StrokeCap.Round
+                            )
+                        }
+
+                        drawCircle(
+                            color = baseColor.a(pAlpha),
+                            radius = dotPx,
+                            center = Offset(px, py)
+                        )
+                    }
+                }
+            }
+
+            // 3. الشعار المعدني الواقعي للأدوات (مفتاح ربط ومسامير وصواميل من الصورة المرجعية)
+            if (emblemReveal > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = exitAlpha }
+                ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val emblemSize = (minOf(maxWidth, maxHeight) * 0.62f).coerceIn(210.dp, 310.dp)
+                        val topOffset = maxHeight * 0.415f - emblemSize / 2f
+
+                        Box(
+                            modifier = Modifier
+                                .padding(top = topOffset)
+                                .align(Alignment.TopCenter)
+                                .size(emblemSize)
+                                .graphicsLayer {
+                                    alpha = emblemReveal
+                                    scaleX = emblemScale
+                                    scaleY = emblemScale
+                                    rotationZ = emblemRotate
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.emblem_intro_tools),
+                                contentDescription = "شعار متجر خردوات المامو",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                            )
+
+                            // بريق معدني سينمائي عابر فوق مفتاح الربط والمسامير
+                            if (emblemShimmer in 0.01f..0.99f) {
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxSize(0.84f)
+                                        .clip(CircleShape)
+                                ) {
+                                    val sweepX = size.width * (-0.35f + 1.70f * emblemShimmer)
+                                    val bandW = size.width * 0.28f
+                                    drawRect(
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color(0xFFFFF4D6).a(0.34f),
+                                                Color.Transparent
+                                            ),
+                                            start = Offset(sweepX - bandW, 0f),
+                                            end = Offset(sweepX + bandW, size.height)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. ظهور اسم «متجر خردوات المامو» حرفاً بعد حرف من اليمين إلى اليسار مع انعكاس دافئ
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = exitAlpha }
+            ) {
+                val titleTop = maxHeight * 0.605f
+                val horizontalMargin = 24.dp
+                val isCompactWidth = maxWidth < 370.dp
+                val titleFontSize = if (isCompactWidth) 26.sp else 31.sp
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = titleTop, start = horizontalMargin, end = horizontalMargin)
+                        .align(Alignment.TopCenter),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    val textLayout = remember(storeTitle, titleFontSize) {
+                        textMeasurer.measure(
+                            text = storeTitle,
+                            style = TextStyle(
+                                fontFamily = CairoFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = titleFontSize,
+                                color = Color(0xFFF3D598)
+                            )
+                        )
+                    }
+
+                    val canvasWidthDp = with(androidx.compose.ui.platform.LocalDensity.current) {
+                        textLayout.size.width.toDp()
+                    }
+                    val canvasHeightDp = with(androidx.compose.ui.platform.LocalDensity.current) {
+                        textLayout.size.height.toDp()
+                    }
+
+                    // كشف حرفي متدرج من اليمين إلى اليسار مع الحفاظ على اتصال الخط العربي
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape)
+                            .width(canvasWidthDp)
+                            .height(canvasHeightDp)
+                            .testTag("intro_store_title"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            if (titleReveal > 0.005f) {
+                                val w = size.width
+                                val h = size.height
+                                val charProgress = (titleReveal * storeTitle.length).coerceIn(0f, storeTitle.length.toFloat())
+                                val charIdx = charProgress.toInt().coerceIn(0, storeTitle.lastIndex)
+                                val sub = charProgress - charIdx
+
+                                val computedLeft = if (titleReveal >= 0.995f) {
+                                    0f
+                                } else {
+                                    val box = runCatching { textLayout.getBoundingBox(charIdx) }.getOrNull()
+                                    if (box != null && box.right >= box.left && box.width > 0.5f) {
+                                        (box.right - box.width * sub).coerceIn(0f, w)
+                                    } else {
+                                        (w * (1f - titleReveal)).coerceIn(0f, w)
+                                    }
+                                }
+
+                                clipRect(
+                                    left = computedLeft,
+                                    top = -10f,
+                                    right = w + 10f,
+                                    bottom = h + 10f
+                                ) {
+                                    drawText(
+                                        textLayoutResult = textLayout,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color(0xFFFFEBC2),
+                                                Color(0xFFE8B862),
+                                                Color(0xFFC98B38)
+                                            )
+                                        )
+                                    )
+
+                                    if (finalTextShimmer in 0.01f..0.99f) {
+                                        val shimmerX = w * (1.25f - 1.50f * finalTextShimmer)
+                                        drawRect(
+                                            brush = Brush.horizontalGradient(
+                                                colors = listOf(
+                                                    Color.Transparent,
+                                                    Color.White.a(0.32f),
+                                                    Color.Transparent
+                                                ),
+                                                startX = shimmerX - w * 0.16f,
+                                                endX = shimmerX + w * 0.16f
+                                            )
+                                        )
+                                    }
+                                }
+
+                                // شرارة إضاءة معدنية خفيفة على الحرف الجاري كشفه
+                                if (titleReveal in 0.02f..0.97f) {
+                                    val sparkAlpha = (1f - seg(titleReveal, 0.90f, 0.98f)) * 0.85f
+                                    val sparkPos = Offset(computedLeft.coerceIn(6f, w - 6f), h * 0.52f)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                Color(0xFFFFF4D2).a(sparkAlpha),
+                                                Color(0xFFF4B956).a(sparkAlpha * 0.4f),
+                                                Color.Transparent
+                                            ),
+                                            center = sparkPos,
+                                            radius = 18.dp.toPx()
+                                        ),
+                                        radius = 18.dp.toPx(),
+                                        center = sparkPos
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // خط الانعكاس الذهبي المضيء أسفل الاسم
+                    if (floorGlow > 0.01f) {
+                        Canvas(
+                            modifier = Modifier
+                                .width((canvasWidthDp * 0.82f).coerceAtLeast(180.dp))
+                                .height(10.dp)
+                        ) {
+                            val half = (size.width * 0.5f) * floorGlow
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color(0xFFF6C86E).a(0.85f * floorGlow),
+                                        Color.Transparent
+                                    ),
+                                    startX = center.x - half,
+                                    endX = center.x + half
+                                ),
+                                start = Offset(center.x - half, center.y),
+                                end = Offset(center.x + half, center.y),
+                                strokeWidth = 1.8.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFFFFE7AD).a(0.55f * floorGlow),
+                                        Color.Transparent
+                                    ),
+                                    center = center,
+                                    radius = 24.dp.toPx()
+                                ),
+                                radius = 24.dp.toPx(),
+                                center = center
+                            )
+                        }
+                    }
+                }
+            }
+
+            // زر تخطي أنيق وخافت في الزاوية العلوية
+            if (skipVisibleAlpha > 0.02f) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0x881A140F),
+                    border = BorderStroke(1.dp, Color(0x55E5B94C)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(16.dp)
+                        .graphicsLayer { alpha = skipVisibleAlpha }
+                        .clickable {
+                            if (!skipped) {
+                                skipped = true
+                                runCatching {
+                                    if (audioPlayer?.isPlaying == true) audioPlayer.stop()
+                                }
+                                onFinished()
+                            }
+                        }
+                        .testTag("splash_skip_btn")
+                ) {
+                    Text(
+                        text = "تخطي",
+                        color = MamoGlassColors.GoldSoft,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                     )
                 }
             }
@@ -297,7 +675,7 @@ fun MamoGlassSplashScreen(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3) شاشة تسجيل الدخول النهارية بدون حقل رقم الجوال + خلفية الورشة العلوية
+// 3) شاشة تسجيل الدخول الداكنة الدافئة المتناسقة مع الصور المرجعية
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
@@ -371,12 +749,11 @@ fun MamoGlassLoginScreen(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // الرأس العلوي المنحني بصورة الورشة وشعار خردوات المامو
+            // الرأس العلوي بصورة الورشة والشعار المعدني واسم متجر خردوات المامو كما في الصورة المرجعية
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(235.dp)
-                    .clip(RoundedCornerShape(bottomStart = 30.dp, bottomEnd = 30.dp))
+                    .height(255.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.bg_login_workshop_header),
@@ -385,10 +762,23 @@ fun MamoGlassLoginScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, MamoGlassColors.CanvasDaylight)
+                            )
+                        )
+                )
+
                 // زر تبديل نمط الأرقام
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color.White.copy(alpha = 0.88f),
+                    color = Color(0xCC1B1612),
+                    border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.65f)),
                     shadowElevation = 2.dp,
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -405,40 +795,51 @@ fun MamoGlassLoginScreen(
                             text = if (digitStyle == DigitStyle.ENGLISH) "123" else "١٢٣",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp,
-                            color = MamoGlassColors.Navy
+                            color = MamoGlassColors.GoldSoft
                         )
                         Spacer(Modifier.width(6.dp))
                         Icon(
                             Icons.Filled.Language,
                             contentDescription = "تبديل نمط الأرقام",
-                            tint = MamoGlassColors.Navy,
+                            tint = MamoGlassColors.GoldGlow,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
+
+                val seasonalSpec = LocalSeasonalThemeSpec.current
+                if (seasonalSpec.isSeasonalActive) {
+                    SeasonalGreetingPill(
+                        seasonalSpec = seasonalSpec,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(14.dp)
+                    )
+                }
             }
 
-            // محتوى تسجيل الدخول النهاري (بدون حقل رقم الجوال)
+            // محتوى تسجيل الدخول الداكن الدافئ المتناغم مع الذهبي المعدني
             Column(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 22.dp),
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Stagger(t, 0.05f, 0.45f) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "مرحبًا بعودتك",
+                            text = "مرحبًا بك",
                             fontSize = 28.sp,
                             fontWeight = FontWeight.Black,
-                            color = MamoGlassColors.Navy,
+                            color = MamoGlassColors.GoldSoft,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (hasAdmin) "سجّل للدخول للمتابعة" else "قم بإعداد حساب المدير لبدء العمل",
+                            text = if (hasAdmin) "سجّل الدخول إلى حسابك" else "قم بإعداد حساب المدير لبدء العمل",
                             fontSize = 15.sp,
                             color = MamoGlassColors.Hint,
                             textAlign = TextAlign.Center
@@ -471,9 +872,17 @@ fun MamoGlassLoginScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MamoGlassColors.Orange.a(0.14f),
-                                        selectedLabelColor = MamoGlassColors.OrangeDark,
-                                        selectedLeadingIconColor = MamoGlassColors.OrangeDark
+                                        containerColor = MamoGlassColors.FieldSurface,
+                                        labelColor = MamoGlassColors.Hint,
+                                        selectedContainerColor = MamoGlassColors.Orange.a(0.22f),
+                                        selectedLabelColor = MamoGlassColors.GoldSoft,
+                                        selectedLeadingIconColor = MamoGlassColors.GoldGlow
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSel,
+                                        borderColor = MamoGlassColors.Border.a(0.45f),
+                                        selectedBorderColor = MamoGlassColors.GoldGlow
                                     ),
                                     modifier = Modifier.testTag("user_select_${user.id}")
                                 )
@@ -484,7 +893,7 @@ fun MamoGlassLoginScreen(
 
                 Spacer(Modifier.height(18.dp))
 
-                // حقل كلمة المرور / رمز PIN فقط (تم إلغاء حقل رقم الجوال بناءً على طلب المستخدم)
+                // حقل كلمة المرور / رمز PIN فقط
                 Stagger(t, 0.20f, 0.65f) {
                     OutlinedTextField(
                         value = password,
@@ -502,7 +911,7 @@ fun MamoGlassLoginScreen(
                             )
                         },
                         leadingIcon = {
-                            Icon(Icons.Filled.Lock, contentDescription = null, tint = MamoGlassColors.Navy)
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = MamoGlassColors.GoldGlow)
                         },
                         trailingIcon = {
                             IconButton(onClick = { obscure = !obscure }) {
@@ -530,8 +939,8 @@ fun MamoGlassLoginScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "‹ نسيت كلمة المرور؟",
-                            color = MamoGlassColors.Navy,
+                            text = "نسيت كلمة المرور؟",
+                            color = MamoGlassColors.GoldSoft,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             modifier = Modifier
@@ -549,9 +958,9 @@ fun MamoGlassLoginScreen(
                                 },
                                 modifier = Modifier.testTag("biometric_login_button")
                             ) {
-                                Icon(Icons.Filled.Fingerprint, contentDescription = "البصمة", tint = MamoGlassColors.OrangeDark)
+                                Icon(Icons.Filled.Fingerprint, contentDescription = "البصمة", tint = MamoGlassColors.GoldGlow)
                                 Spacer(Modifier.width(4.dp))
-                                Text("فتح بالبصمة", color = MamoGlassColors.OrangeDark, fontWeight = FontWeight.Bold)
+                                Text("فتح بالبصمة", color = MamoGlassColors.GoldGlow, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -560,7 +969,7 @@ fun MamoGlassLoginScreen(
                 AnimatedVisibility(visible = errorMessage != null) {
                     Text(
                         text = errorMessage.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
+                        color = Color(0xFFF87171),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp)
                     )
@@ -568,7 +977,7 @@ fun MamoGlassLoginScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // زر تسجيل الدخول البرتقالي البارز
+                // زر تسجيل الدخول الذهبي المتدرج كما في الصورة المرجعية
                 Stagger(t, 0.35f, 0.80f) {
                     Button(
                         onClick = { submit() },
@@ -578,33 +987,50 @@ fun MamoGlassLoginScreen(
                             .height(52.dp)
                             .testTag("pin_submit_button"),
                         shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(0.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MamoGlassColors.Orange,
-                            contentColor = Color.White,
-                            disabledContainerColor = MamoGlassColors.Orange.a(0.6f),
-                            disabledContentColor = Color.White
+                            containerColor = Color.Transparent,
+                            contentColor = MamoGlassColors.Navy,
+                            disabledContainerColor = MamoGlassColors.Orange.a(0.45f),
+                            disabledContentColor = MamoGlassColors.Navy
                         ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp)
                     ) {
-                        if (isBusy) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        } else {
-                            Text(
-                                text = if (hasAdmin) "تسجيل الدخول" else "إعداد حساب المدير الآن",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            Color(0xFFE7B972),
+                                            Color(0xFFD59B4E),
+                                            Color(0xFFC3843A)
+                                        )
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    color = MamoGlassColors.Navy,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = if (hasAdmin) "تسجيل الدخول" else "إعداد حساب المدير الآن",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MamoGlassColors.Navy
+                                )
+                            }
                         }
                     }
                 }
 
                 Spacer(Modifier.height(12.dp))
 
-                // زر إنشاء حساب جديد المحدد بالأزرق الكحلي
+                // زر إنشاء حساب جديد المحدد بالإطار الذهبي
                 Stagger(t, 0.42f, 0.86f) {
                     OutlinedButton(
                         onClick = {
@@ -620,10 +1046,10 @@ fun MamoGlassLoginScreen(
                             .height(52.dp)
                             .testTag("glass_login_secondary_btn"),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.5.dp, MamoGlassColors.Navy),
+                        border = BorderStroke(1.3.dp, MamoGlassColors.Border),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Color.White,
-                            contentColor = MamoGlassColors.Navy
+                            containerColor = MamoGlassColors.FieldSurface,
+                            contentColor = MamoGlassColors.GoldSoft
                         )
                     ) {
                         Text(
@@ -638,14 +1064,14 @@ fun MamoGlassLoginScreen(
 
                 Stagger(t, 0.48f, 0.92f) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f).height(1.dp).background(MamoGlassColors.Border))
+                        Box(Modifier.weight(1f).height(1.dp).background(MamoGlassColors.Border.a(0.45f)))
                         Text(
                             text = "أو",
                             color = MamoGlassColors.Hint,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 14.dp)
                         )
-                        Box(Modifier.weight(1f).height(1.dp).background(MamoGlassColors.Border))
+                        Box(Modifier.weight(1f).height(1.dp).background(MamoGlassColors.Border.a(0.45f)))
                     }
                 }
 
@@ -661,16 +1087,16 @@ fun MamoGlassLoginScreen(
                             .height(52.dp)
                             .testTag("glass_login_google_btn"),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MamoGlassColors.Border),
+                        border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Color.White,
-                            contentColor = MamoGlassColors.Ink
+                            containerColor = MamoGlassColors.FieldSurface,
+                            contentColor = MamoGlassColors.GoldSoft
                         )
                     ) {
                         Icon(
                             imageVector = if (firebaseUser != null) Icons.Filled.CloudDone else Icons.Filled.AccountCircle,
                             contentDescription = null,
-                            tint = if (firebaseUser != null) Color(0xFF2E9E5B) else Color(0xFF4285F4),
+                            tint = if (firebaseUser != null) Color(0xFF4ADE80) else MamoGlassColors.GoldGlow,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(Modifier.width(10.dp))
@@ -695,7 +1121,8 @@ fun MamoGlassLoginScreen(
         // زر الدعم الفعّال
         Surface(
             shape = CircleShape,
-            color = MamoGlassColors.Navy,
+            color = MamoGlassColors.FieldSurface,
+            border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.75f)),
             shadowElevation = 4.dp,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -706,7 +1133,12 @@ fun MamoGlassLoginScreen(
                 .testTag("glass_login_support_btn")
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.SupportAgent, contentDescription = "الدعم والمساعدة", tint = Color.White, modifier = Modifier.size(24.dp))
+                Icon(
+                    Icons.Filled.SupportAgent,
+                    contentDescription = "الدعم والمساعدة",
+                    tint = MamoGlassColors.GoldGlow,
+                    modifier = Modifier.size(24.dp)
+                )
             }
         }
     }
@@ -797,12 +1229,12 @@ fun MamoGlassLoginScreen(
 
 @Composable
 private fun glassFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = MamoGlassColors.Orange,
-    unfocusedBorderColor = MamoGlassColors.Border,
-    focusedContainerColor = Color.White,
-    unfocusedContainerColor = Color.White,
+    focusedBorderColor = MamoGlassColors.GoldGlow,
+    unfocusedBorderColor = MamoGlassColors.Border.a(0.75f),
+    focusedContainerColor = MamoGlassColors.FieldSurface,
+    unfocusedContainerColor = MamoGlassColors.FieldSurface,
     errorBorderColor = Color(0xFFE05252),
-    focusedTextColor = MamoGlassColors.Ink,
-    unfocusedTextColor = MamoGlassColors.Ink,
-    cursorColor = MamoGlassColors.Orange
+    focusedTextColor = MamoGlassColors.GoldSoft,
+    unfocusedTextColor = MamoGlassColors.GoldSoft,
+    cursorColor = MamoGlassColors.GoldGlow
 )

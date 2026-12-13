@@ -88,6 +88,8 @@ import androidx.compose.ui.text.AnnotatedString
 import com.example.core.security.AppSigningFingerprints
 import com.example.data.backup.BackupManager
 import com.example.data.backup.CloudBackupItem
+import com.example.data.backup.InvoicesOnlyImportMode
+import com.example.data.backup.JsonExportScope
 import com.example.data.backup.JsonPortableDatabaseBundle
 import com.example.data.backup.JsonRestoreMode
 import com.example.data.preferences.AppPreferences
@@ -133,12 +135,20 @@ fun BackupAndRestoreScreen(
     onDriveConsentResult: (String?, String?) -> Unit,
     onExportDatabaseSafFile: (android.net.Uri) -> Unit = {},
     inspectedJsonBundle: JsonPortableDatabaseBundle? = null,
+    inspectedInvoicesBundle: JsonPortableDatabaseBundle? = null,
     signingFingerprints: AppSigningFingerprints? = null,
     onExportJsonSaf: (android.net.Uri) -> Unit = {},
     onShareJsonFile: () -> Unit = {},
     onInspectJsonUri: (android.net.Uri) -> Unit = {},
     onConfirmJsonImport: (JsonRestoreMode) -> Unit = {},
     onClearJsonInspection: () -> Unit = {},
+    onExportInvoicesOnlySaf: (android.net.Uri) -> Unit = {},
+    onShareInvoicesOnlyJson: () -> Unit = {},
+    onExportCatalogOnlySaf: (android.net.Uri) -> Unit = {},
+    onShareCatalogOnlyJson: () -> Unit = {},
+    onInspectInvoicesOnlyUri: (android.net.Uri) -> Unit = {},
+    onConfirmInvoicesOnlyImport: (InvoicesOnlyImportMode) -> Unit = {},
+    onClearInvoicesInspection: () -> Unit = {},
     onSelectDriveAccount: (String) -> Unit = {},
     onUnlinkDriveAccount: () -> Unit = {},
     onSaveCloudPassphrase: (String) -> Unit = {},
@@ -258,6 +268,24 @@ fun BackupAndRestoreScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onInspectJsonUri(uri)
+    }
+
+    val safInvoicesOnlyExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportInvoicesOnlySaf(uri)
+    }
+
+    val safCatalogOnlyExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportCatalogOnlySaf(uri)
+    }
+
+    val safInvoicesOnlyImporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onInspectInvoicesOnlyUri(uri)
     }
 
     LaunchedEffect(prefs.firebaseCloudEnabled, prefs.driveAccountEmail, firebaseUser?.uid) {
@@ -1004,6 +1032,79 @@ fun BackupAndRestoreScreen(
                 }
             }
 
+            // Selective Export / Import (Comprehensive Invoices-Only & Categories/Products-Only)
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "تصدير واستيراد انتقائي (فواتير فقط / تصنيفات وأصناف فقط)",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            "تصدير الفواتير بشكل شامل (المبيعات، المشتريات، التقسيط، الديون، الدفعات، المرتجعات والبنود) أو تصدير التصنيفات والأصناف فقط دون بقية السجلات.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Text("1) الفواتير بشكل شامل فقط", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = { safInvoicesOnlyExporter.launch("MAMO_INVOICES_${System.currentTimeMillis()}.json") },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("export_invoices_only_saf_btn")
+                            ) {
+                                Text("تصدير فواتير فقط", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onShareInvoicesOnlyJson,
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("share_invoices_only_btn")
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("مشاركة الفواتير", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { safInvoicesOnlyImporter.launch(arrayOf("application/json", "*/*")) },
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("import_invoices_only_btn")
+                        ) {
+                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("استيراد فواتير فقط (دون المساس بالأصناف أو الإعدادات)")
+                        }
+
+                        HorizontalDivider()
+
+                        Text("2) التصنيفات والأصناف فقط", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = { safCatalogOnlyExporter.launch("MAMO_CATEGORIES_PRODUCTS_${System.currentTimeMillis()}.json") },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("export_catalog_only_saf_btn")
+                            ) {
+                                Text("تصدير تصنيفات وأصناف", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onShareCatalogOnlyJson,
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("share_catalog_only_btn")
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("مشاركة", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Read-Only APK Signing Certificate Fingerprints (for Backup / Security Verification)
             if (signingFingerprints != null) {
                 item {
@@ -1406,13 +1507,14 @@ fun BackupAndRestoreScreen(
     }
 
     inspectedJsonBundle?.let { bundle ->
+        val scope = bundle.resolvedScope()
         AlertDialog(
             onDismissRequest = onClearJsonInspection,
-            title = { Text("استعادة قاعدة البيانات من ملف JSON", fontWeight = FontWeight.Bold) },
+            title = { Text("استيراد ملف JSON (${scope.labelAr})", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "تم فحص الملف بنجاح: يحتوي على ${bundle.totalRecordCount()} سجل (${bundle.products.size} صنف، ${bundle.salesInvoices.size} فاتورة بيع، ${bundle.purchaseInvoices.size} فاتورة شراء).",
+                        "تم فحص الملف بنجاح: يحتوي على ${bundle.totalRecordCount()} سجل (${bundle.categories.size} تصنيف، ${bundle.products.size} صنف، ${bundle.salesInvoices.size} فاتورة بيع، ${bundle.purchaseInvoices.size} فاتورة شراء).",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
@@ -1430,29 +1532,39 @@ fun BackupAndRestoreScreen(
                     ) {
                         Text(JsonRestoreMode.SMART_MERGE.labelAr)
                     }
-                    OutlinedButton(
-                        onClick = {
-                            if (onVerifyAdminPin != null) {
-                                pendingAdminPinAction = Triple(
-                                    "استبدال كامل من JSON",
-                                    "استبدال قاعدة البيانات بالكامل بملف JSON يتطلب رمز PIN المدير."
-                                ) {
+                    if (scope == JsonExportScope.FULL) {
+                        OutlinedButton(
+                            onClick = {
+                                if (onVerifyAdminPin != null) {
+                                    pendingAdminPinAction = Triple(
+                                        "استبدال كامل من JSON",
+                                        "استبدال قاعدة البيانات بالكامل بملف JSON يتطلب رمز PIN المدير."
+                                    ) {
+                                        onConfirmJsonImport(JsonRestoreMode.FULL_REPLACE)
+                                    }
+                                } else {
                                     onConfirmJsonImport(JsonRestoreMode.FULL_REPLACE)
                                 }
-                            } else {
-                                onConfirmJsonImport(JsonRestoreMode.FULL_REPLACE)
-                            }
-                        },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.loss),
-                        modifier = Modifier.fillMaxWidth().testTag("json_confirm_full_replace_btn")
-                    ) {
-                        Text(JsonRestoreMode.FULL_REPLACE.labelAr)
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.loss),
+                            modifier = Modifier.fillMaxWidth().testTag("json_confirm_full_replace_btn")
+                        ) {
+                            Text(JsonRestoreMode.FULL_REPLACE.labelAr)
+                        }
                     }
                     TextButton(onClick = onClearJsonInspection, modifier = Modifier.align(Alignment.End)) {
                         Text("إلغاء")
                     }
                 }
             }
+        )
+    }
+
+    inspectedInvoicesBundle?.let { bundle ->
+        InvoicesOnlyImportConfirmDialog(
+            bundle = bundle,
+            onConfirmMode = onConfirmInvoicesOnlyImport,
+            onDismiss = onClearInvoicesInspection
         )
     }
 
@@ -1470,6 +1582,65 @@ fun BackupAndRestoreScreen(
             )
         }
     }
+}
+
+@Composable
+fun InvoicesOnlyImportConfirmDialog(
+    bundle: JsonPortableDatabaseBundle,
+    onConfirmMode: (InvoicesOnlyImportMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalMamoColors.current
+    val summary = bundle.invoiceExportSummary
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("invoices_only_import_dialog"),
+        title = { Text("استيراد الفواتير فقط", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "فواتير البيع: ${bundle.salesInvoices.size} • فواتير الشراء: ${bundle.purchaseInvoices.size} • البنود: ${bundle.salesInvoiceItems.size + bundle.purchaseInvoiceItems.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "الدفعات المرتبطة: ${bundle.payments.size} • الديون المرتبطة: ${bundle.debts.size} • المرتجعات: ${bundle.returns.size}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (summary != null) {
+                    Text(
+                        "نقدي: ${summary.cashInvoicesCount} • تقسيط: ${summary.installmentInvoicesCount} • دين: ${summary.debtInvoicesCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text(
+                    "لن تتأثر الأصناف أو التصنيفات أو المستخدمون الحاليون، وسيتم أخذ نسخة أمان (.db) تلقائياً قبل الاستيراد.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.profit
+                )
+            }
+        },
+        confirmButton = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { onConfirmMode(InvoicesOnlyImportMode.SKIP_DUPLICATES) },
+                    modifier = Modifier.fillMaxWidth().testTag("invoices_import_skip_duplicates_btn")
+                ) {
+                    Text(InvoicesOnlyImportMode.SKIP_DUPLICATES.labelAr)
+                }
+                OutlinedButton(
+                    onClick = { onConfirmMode(InvoicesOnlyImportMode.UPSERT_OVERWRITE) },
+                    modifier = Modifier.fillMaxWidth().testTag("invoices_import_upsert_btn")
+                ) {
+                    Text(InvoicesOnlyImportMode.UPSERT_OVERWRITE.labelAr)
+                }
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                    Text("إلغاء")
+                }
+            }
+        }
+    )
 }
 
 private tailrec fun Context.findHostActivity(): Activity? = when (this) {

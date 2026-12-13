@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -79,6 +81,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.core.ocr.OcrScanTarget
 import com.example.data.local.entity.ProductEntity
 import com.example.data.preferences.AppPreferences
@@ -1180,7 +1184,7 @@ fun QuickSaleDialog(
                                         FilterChip(
                                             selected = paymentMethod == PaymentMethodType.PARTIAL,
                                             onClick = { paymentMethod = PaymentMethodType.PARTIAL },
-                                            label = { Text("دفعة جزئية") },
+                                            label = { Text("تقسيط / جزئية") },
                                             modifier = Modifier.testTag("quick_sale_pay_partial")
                                         )
                                     }
@@ -1536,10 +1540,11 @@ private fun QuickSaleToolItemCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            QuickSaleWhiteBgThumb(imageUri = prod.imageUri, name = prod.name, sizeDp = 48)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     prod.name,
@@ -1555,7 +1560,6 @@ private fun QuickSaleToolItemCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.width(8.dp))
             if (inCartQty > 0.0) {
                 Surface(shape = RoundedCornerShape(50), color = ext.profit) {
                     Text(
@@ -1571,13 +1575,13 @@ private fun QuickSaleToolItemCard(
                     Icon(
                         Icons.Filled.AddCircle,
                         contentDescription = "إدراج",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = ext.profit,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         "إدراج",
-                        color = MaterialTheme.colorScheme.primary,
+                        color = ext.profit,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -1614,10 +1618,11 @@ private fun QuickSaleFullScreenProductCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            QuickSaleWhiteBgThumb(imageUri = prod.imageUri, name = prod.name, sizeDp = 54)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1647,36 +1652,38 @@ private fun QuickSaleFullScreenProductCard(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            Spacer(Modifier.width(10.dp))
             if (inCartQty > 0.0) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(
-                        onClick = onDecrement,
-                        modifier = Modifier.size(44.dp)
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Icon(Icons.Filled.Remove, contentDescription = "إنقاص")
+                        IconButton(onClick = onDecrement) {
+                            Icon(Icons.Filled.Remove, contentDescription = "إنقاص", modifier = Modifier.size(18.dp))
+                        }
                     }
-                    Surface(shape = RoundedCornerShape(10.dp), color = ext.profit) {
-                        Text(
-                            NumberFormatter.formatNumber(inCartQty, 0, prefs.digitStyle),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onAdd,
-                        modifier = Modifier.size(44.dp)
+                    Text(
+                        NumberFormatter.formatNumber(inCartQty, 0, prefs.digitStyle),
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = ext.profit,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = "زيادة")
+                        IconButton(onClick = onAdd) {
+                            Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             } else {
                 Button(
                     onClick = onAdd,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
@@ -1684,6 +1691,38 @@ private fun QuickSaleFullScreenProductCard(
                     Spacer(Modifier.width(4.dp))
                     Text("إضافة", fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickSaleWhiteBgThumb(
+    imageUri: String?,
+    name: String,
+    sizeDp: Int = 50
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFE3EAE6)),
+        modifier = Modifier.size(sizeDp.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            if (!imageUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = imageUri,
+                    contentDescription = name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(3.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Build,
+                    contentDescription = null,
+                    tint = Color(0xFF0A2922).copy(alpha = 0.45f),
+                    modifier = Modifier.size((sizeDp * 0.44f).dp)
+                )
             }
         }
     }

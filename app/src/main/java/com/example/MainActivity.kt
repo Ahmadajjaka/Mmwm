@@ -14,6 +14,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,22 +25,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +83,9 @@ import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.export.WhatsAppShareHelper
 import com.example.core.printing.PdfInvoiceGenerator
@@ -84,8 +95,16 @@ import com.example.data.repository.ActiveSession
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.domain.model.UserRole
+import com.example.ui.components.FormattedSalesInvoiceDialog
+import com.example.ui.components.MamoBrandLogo
+import com.example.ui.components.SeasonalGreetingRibbon
+import com.example.ui.components.SeasonalOrnamentIcon
+import com.example.ui.components.seasonalTopBarContainerColor
+import com.example.ui.components.seasonalTopBarIconBadgeColor
+import com.example.ui.components.seasonalTopBarStoreTitleColor
 import com.example.ui.screens.BackupAndRestoreScreen
 import com.example.ui.screens.CashLedgerAndExpensesScreen
+import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FirstRunSetupScreen
 import com.example.ui.screens.InventoryScreen
@@ -101,14 +120,17 @@ import com.example.ui.screens.PartiesAndDebtsScreen
 import com.example.ui.screens.PosScreen
 import com.example.ui.screens.QuickSaleDialog
 import com.example.ui.screens.RestoreAndImportScreen
-import com.example.ui.components.FormattedSalesInvoiceDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockMovementsScreen
 import com.example.ui.screens.StorageCompressionScreen
 import com.example.ui.screens.WorkersAndAuditScreen
 import com.example.ui.screens.reports.ComprehensiveReportsScreen
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.LocalSeasonalThemeSpec
 import com.example.ui.theme.MamoAccountingTheme
+import com.example.ui.theme.SeasonalOccasion
+import com.example.ui.theme.SeasonalThemeResolver
+import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.AuthGateState
 import com.example.ui.viewmodel.BulkImportViewModel
 import com.example.ui.viewmodel.ComprehensiveReportsViewModel
@@ -121,18 +143,21 @@ import com.example.ui.viewmodel.PosViewModel
 import com.example.ui.viewmodel.SessionViewModel
 import com.google.firebase.auth.FirebaseUser
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.delay
 import javax.inject.Inject
 
 private enum class MainTab(
     val label: String,
     val icon: ImageVector,
-    val tag: String
+    val tag: String,
+    val inBottomBar: Boolean = true
 ) {
-    HOME("الرئيسية", Icons.Filled.Home, "nav_tab_home"),
-    INVENTORY("المخزون", Icons.Filled.Inventory2, "nav_tab_inventory"),
-    POS("مبيع مباشر", Icons.Filled.PointOfSale, "nav_tab_pos"),
-    INVOICES("الفواتير", Icons.AutoMirrored.Filled.ReceiptLong, "nav_tab_invoices"),
-    MORE("المزيد", Icons.Filled.MoreHoriz, "nav_tab_more")
+    HOME("الرئيسية", Icons.Filled.Home, "nav_tab_home", true),
+    CATEGORIES("الأقسام", Icons.Filled.GridView, "nav_tab_categories", true),
+    POS("السلة", Icons.Filled.ShoppingCart, "nav_tab_pos", true),
+    INVENTORY("المخزون", Icons.Filled.Inventory2, "nav_tab_inventory", true),
+    MORE("الحساب", Icons.Filled.Person, "nav_tab_more", true),
+    INVOICES("الفواتير", Icons.AutoMirrored.Filled.ReceiptLong, "nav_tab_invoices", false)
 }
 
 @AndroidEntryPoint
@@ -161,29 +186,66 @@ class MainActivity : FragmentActivity() {
             val firebaseUser by sessionViewModel.firebaseUser.collectAsStateWithLifecycle()
             val isBusy by sessionViewModel.isBusy.collectAsStateWithLifecycle()
             val errorMessage by sessionViewModel.errorMessage.collectAsStateWithLifecycle()
+            var seasonalSpec by remember { mutableStateOf(SeasonalThemeResolver.resolveCurrent()) }
+            val lifecycleOwner = LocalLifecycleOwner.current
 
-            LaunchedEffect(gateState) {
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        seasonalSpec = SeasonalThemeResolver.resolveCurrent()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(SeasonalThemeResolver.millisUntilNextMidnight())
+                    seasonalSpec = SeasonalThemeResolver.resolveCurrent()
+                }
+            }
+
+            LaunchedEffect(gateState, seasonalSpec.occasion) {
+                val isRamadan = seasonalSpec.occasion == SeasonalOccasion.RAMADAN
                 when (gateState) {
                     AuthGateState.Splash -> enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
                         navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     )
                     AuthGateState.PinLogin -> enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     )
                     is AuthGateState.Authenticated -> enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        navigationBarStyle = if (isRamadan) {
+                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        }
                     )
                     else -> enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        statusBarStyle = if (isRamadan) {
+                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        },
+                        navigationBarStyle = if (isRamadan) {
+                            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                        }
                     )
                 }
             }
 
-            MamoAccountingTheme(themeMode = prefs.themeMode) {
+            MamoAccountingTheme(
+                themeMode = prefs.themeMode,
+                seasonalThemeSpec = seasonalSpec
+            ) {
                 val context = LocalContext.current
                 Crossfade(
                     targetState = gateState,
@@ -295,6 +357,7 @@ private fun MainAppShell(
     val selectedSaleItems by backofficeVm.selectedSaleItems.collectAsStateWithLifecycle()
     val purchasePickerProducts by backofficeVm.purchasePickerProducts.collectAsStateWithLifecycle()
     val inspectedJsonBundle by portabilityVm.inspectedJsonBundle.collectAsStateWithLifecycle()
+    val inspectedInvoicesBundle by portabilityVm.inspectedInvoicesBundle.collectAsStateWithLifecycle()
     val portabilityBusy by portabilityVm.isBusy.collectAsStateWithLifecycle()
 
     var pendingBluetoothPrintAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -490,6 +553,7 @@ private fun MainAppShell(
     }
 
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    var selectedStoreCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var moreSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
     var restoreImportOriginTab by rememberSaveable { mutableStateOf(MainTab.MORE) }
     var restoreImportOriginSubScreen by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
@@ -520,23 +584,21 @@ private fun MainAppShell(
         }
     }
 
-    LaunchedEffect(portabilityShareableFile, moreSubScreen) {
-        if (moreSubScreen == MoreSubScreen.BACKUP_RESTORE) {
-            val share = portabilityShareableFile ?: return@LaunchedEffect
-            runCatching {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
-                Intent(Intent.ACTION_SEND).apply {
-                    type = share.mimeType
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            }.onSuccess { intent ->
-                safeShareChooser(intent, "مشاركة نسخة JSON")
-            }.onFailure {
-                snackbarHostState.showSnackbar("تعذر تجهيز ملف JSON للمشاركة")
+    LaunchedEffect(portabilityShareableFile) {
+        val share = portabilityShareableFile ?: return@LaunchedEffect
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", share.file)
+            Intent(Intent.ACTION_SEND).apply {
+                type = share.mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            portabilityVm.clearShareableFile()
+        }.onSuccess { intent ->
+            safeShareChooser(intent, "مشاركة ملف التصدير")
+        }.onFailure {
+            snackbarHostState.showSnackbar("تعذر تجهيز ملف التصدير للمشاركة")
         }
+        portabilityVm.clearShareableFile()
     }
 
     if (selectedTab != MainTab.HOME && moreSubScreen == MoreSubScreen.MENU) {
@@ -616,6 +678,8 @@ private fun MainAppShell(
                     val dashState by dashVm.uiState.collectAsStateWithLifecycle()
                     val storageUsage by dashVm.storageUsage.collectAsStateWithLifecycle()
                     val lastCompaction by dashVm.lastCompactionResult.collectAsStateWithLifecycle()
+                    val productImagesStats by dashVm.productImagesStats.collectAsStateWithLifecycle()
+                    val lastImageBatchSummary by dashVm.lastImageBatchSummary.collectAsStateWithLifecycle()
                     StorageCompressionScreen(
                         usage = storageUsage,
                         lastResult = lastCompaction,
@@ -641,7 +705,10 @@ private fun MainAppShell(
                                 generalSubScreenReturn = MoreSubScreen.STORAGE_COMPRESSION
                                 moreSubScreen = MoreSubScreen.BACKUP_RESTORE
                             }
-                        }
+                        },
+                        productImagesStats = productImagesStats,
+                        lastImageBatchSummary = lastImageBatchSummary,
+                        onOptimizeProductImages = { applyWybg -> dashVm.optimizeAllProductImages(applyWybg) }
                     )
                 }
                 MoreSubScreen.COMPREHENSIVE_REPORTS -> {
@@ -805,12 +872,20 @@ private fun MainAppShell(
                         onDriveConsentResult = { token, err -> dashVm.onDriveConsentResult(token, err) },
                         onExportDatabaseSafFile = { dashVm.exportDatabaseToSafFile(it) },
                         inspectedJsonBundle = inspectedJsonBundle,
+                        inspectedInvoicesBundle = inspectedInvoicesBundle,
                         signingFingerprints = portabilityVm.appSigningFingerprints,
                         onExportJsonSaf = { portabilityVm.exportDatabaseJsonToSaf(it) },
                         onShareJsonFile = { portabilityVm.shareDatabaseJson(compressed = prefs.compressLocalBackups) },
                         onInspectJsonUri = { portabilityVm.inspectJsonFile(it) },
                         onConfirmJsonImport = { portabilityVm.confirmJsonImport(it) },
                         onClearJsonInspection = { portabilityVm.clearInspectedJsonBundle() },
+                        onExportInvoicesOnlySaf = { portabilityVm.exportInvoicesOnlyJsonToSaf(it) },
+                        onShareInvoicesOnlyJson = { portabilityVm.shareInvoicesOnlyJson() },
+                        onExportCatalogOnlySaf = { portabilityVm.exportCatalogOnlyJsonToSaf(it) },
+                        onShareCatalogOnlyJson = { portabilityVm.shareCatalogOnlyJson() },
+                        onInspectInvoicesOnlyUri = { portabilityVm.inspectInvoicesOnlyFile(it) },
+                        onConfirmInvoicesOnlyImport = { portabilityVm.confirmInvoicesOnlyImport(it) },
+                        onClearInvoicesInspection = { portabilityVm.clearInspectedInvoicesBundle() },
                         onDeleteLocalStorePreservingAuth = { dashVm.deleteLocalStoreDataPreservingAuth() },
                         onPruneOldBackups = { dashVm.pruneOldBackupsNow() },
                         onWipeAllDeviceFiles = {
@@ -968,53 +1043,81 @@ private fun MainAppShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
         val ext = LocalMamoColors.current
+        val seasonalSpec = LocalSeasonalThemeSpec.current
+        val topBarBgColor = seasonalTopBarContainerColor(seasonalSpec.occasion)
+        val storeTitleColor = seasonalTopBarStoreTitleColor(seasonalSpec.occasion)
+        val badgeIconBgColor = seasonalTopBarIconBadgeColor(seasonalSpec.occasion)
 
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color(0xFF1A334D),
-                        titleContentColor = Color.White,
-                        actionIconContentColor = Color.White
-                    ),
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF54B948),
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Storefront,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = topBarBgColor,
+                            titleContentColor = Color.White,
+                            actionIconContentColor = Color.White
+                        ),
+                        title = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = badgeIconBgColor,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (seasonalSpec.isSeasonalActive) {
+                                            SeasonalOrnamentIcon(
+                                                occasion = seasonalSpec.occasion,
+                                                primaryTint = storeTitleColor,
+                                                secondaryTint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        } else {
+                                            MamoBrandLogo(size = 36.dp)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = prefs.storeName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = storeTitleColor,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${session.user.name} • ${if (session.role == UserRole.ADMIN) "المدير العام" else "مبيعات"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = prefs.storeName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color(0xFFA3E635),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${session.user.name} • ${if (session.role == UserRole.ADMIN) "المدير العام" else "مبيعات"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                selectedTab = MainTab.POS
+                                moreSubScreen = MoreSubScreen.MENU
+                            },
+                            modifier = Modifier.testTag("topbar_cart_btn")
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (posState.cart.isNotEmpty()) {
+                                        Badge(containerColor = VibrantEmerald, contentColor = Color(0xFF042013)) {
+                                            Text(posState.cart.size.toString(), fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Filled.ShoppingCart, contentDescription = "السلة")
                             }
                         }
-                    },
-                    actions = {
                         IconButton(
                             onClick = {
                                 selectedTab = MainTab.MORE
@@ -1066,37 +1169,83 @@ private fun MainAppShell(
                             Icon(Icons.Filled.Lock, contentDescription = "قفل التطبيق")
                         }
                     }
-                )
+                    )
+                    SeasonalGreetingRibbon(seasonalSpec = seasonalSpec)
+                }
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 3.dp
+                    val bottomTabs = remember { MainTab.entries.filter { it.inBottomBar } }
+                    Surface(
+                        color = ext.bottomNavBg,
+                        shadowElevation = 14.dp,
+                        border = BorderStroke(1.dp, ext.darkBorder.copy(alpha = 0.65f))
                     ) {
-                        MainTab.entries.forEach { tab ->
-                            val isSelected = selectedTab == tab
-                            NavigationBarItem(
-                                selected = isSelected,
-                                onClick = {
-                                    if (tab == MainTab.POS) {
-                                        showQuickSaleDialog = true
-                                    } else {
-                                        selectedTab = tab
-                                        if (tab != MainTab.MORE) moreSubScreen = MoreSubScreen.MENU
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .height(64.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            bottomTabs.forEach { tab ->
+                                val isSelected = selectedTab == tab ||
+                                    (selectedTab == MainTab.INVOICES && tab == MainTab.MORE)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clickable {
+                                            if (tab == MainTab.CATEGORIES) {
+                                                selectedStoreCategoryId = null
+                                                posVm.selectCategory(null)
+                                            }
+                                            selectedTab = tab
+                                            if (tab != MainTab.MORE) moreSubScreen = MoreSubScreen.MENU
+                                        }
+                                        .testTag(tab.tag),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.55f)
+                                            .height(3.dp)
+                                            .clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp))
+                                            .background(if (isSelected) VibrantEmerald else Color.Transparent)
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    BadgedBox(
+                                        badge = {
+                                            if (tab == MainTab.POS && posState.cart.isNotEmpty()) {
+                                                Badge(
+                                                    containerColor = VibrantEmerald,
+                                                    contentColor = Color(0xFF042013)
+                                                ) {
+                                                    Text(posState.cart.size.toString(), fontWeight = FontWeight.ExtraBold)
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0),
+                                            modifier = Modifier.size(22.dp)
+                                        )
                                     }
-                                },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = ext.profit,
-                                    selectedTextColor = ext.profit,
-                                    indicatorColor = ext.profitContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                modifier = Modifier.testTag(tab.tag)
-                            )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                        color = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }
@@ -1110,21 +1259,43 @@ private fun MainAppShell(
                 if (useRail) {
                     NavigationRail(
                         modifier = Modifier.fillMaxHeight(),
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = ext.bottomNavBg
                     ) {
-                        MainTab.entries.forEach { tab ->
+                        MainTab.entries.filter { it.inBottomBar }.forEach { tab ->
+                            val isSelected = selectedTab == tab
                             NavigationRailItem(
-                                selected = selectedTab == tab,
+                                selected = isSelected,
                                 onClick = {
-                                    if (tab == MainTab.POS) {
-                                        showQuickSaleDialog = true
-                                    } else {
-                                        selectedTab = tab
-                                        if (tab != MainTab.MORE) moreSubScreen = MoreSubScreen.MENU
+                                    if (tab == MainTab.CATEGORIES) {
+                                        selectedStoreCategoryId = null
+                                        posVm.selectCategory(null)
+                                    }
+                                    selectedTab = tab
+                                    if (tab != MainTab.MORE) moreSubScreen = MoreSubScreen.MENU
+                                },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (tab == MainTab.POS && posState.cart.isNotEmpty()) {
+                                                Badge(containerColor = VibrantEmerald, contentColor = Color(0xFF042013)) {
+                                                    Text(posState.cart.size.toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0)
+                                        )
                                     }
                                 },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        color = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0)
+                                    )
+                                },
                                 modifier = Modifier.testTag(tab.tag)
                             )
                         }
@@ -1147,7 +1318,43 @@ private fun MainAppShell(
                                 sessionViewModel.setDisplayCurrency(
                                     if (prefs.displayCurrency == CurrencyCode.USD) CurrencyCode.SYP else CurrencyCode.USD
                                 )
+                            },
+                            onOpenCategoryInInventory = { catId ->
+                                selectedStoreCategoryId = catId
+                                posVm.selectCategory(catId)
+                                posVm.setSearchQuery("")
+                                selectedTab = MainTab.CATEGORIES
+                            },
+                            onOpenProductSearchInInventory = { q ->
+                                invVm.selectCategory(null)
+                                invVm.setSearchQuery(q)
+                                selectedTab = MainTab.INVENTORY
+                            },
+                            onOpenCategoriesTab = {
+                                selectedStoreCategoryId = null
+                                posVm.selectCategory(null)
+                                selectedTab = MainTab.CATEGORIES
+                            },
+                            onAddProductToCart = { prod ->
+                                posVm.addProductToCart(prod)
                             }
+                        )
+                        MainTab.CATEGORIES -> CategoriesScreen(
+                            uiState = posState,
+                            prefs = prefs,
+                            activeCategoryId = selectedStoreCategoryId,
+                            onSelectCategoryId = { catId ->
+                                selectedStoreCategoryId = catId
+                                posVm.selectCategory(catId)
+                            },
+                            onSearchChange = { posVm.setSearchQuery(it) },
+                            onBarcodeScanned = { posVm.addByBarcode(it) },
+                            onDisplayCurrencyChange = { posVm.setDisplayCurrency(it) },
+                            onAddProductToCart = { prod, qtyCount ->
+                                posVm.addProductToCart(prod, qtyCount)
+                            },
+                            onLoadMoreProducts = { posVm.loadMorePosProducts() },
+                            onOpenCart = { selectedTab = MainTab.POS }
                         )
                         MainTab.INVENTORY -> InventoryScreen(
                             uiState = invState,
@@ -1224,7 +1431,13 @@ private fun MainAppShell(
                                 }
                             },
                             onLoadMoreProducts = { posVm.loadMorePosProducts() },
-                            onDebtDueDateChange = { posVm.setDebtDueDateAt(it) }
+                            onDebtDueDateChange = { posVm.setDebtDueDateAt(it) },
+                            onClearCart = { posVm.clearCart() },
+                            onOpenCategories = {
+                                selectedStoreCategoryId = null
+                                posVm.selectCategory(null)
+                                selectedTab = MainTab.CATEGORIES
+                            }
                         )
                         MainTab.INVOICES -> InvoicesScreen(
                             uiState = backofficeState,
@@ -1253,7 +1466,15 @@ private fun MainAppShell(
                             onQuickAddSupplier = { n, p, a, onCreated -> backofficeVm.addSupplier(n, p, a, onCreated) },
                             onDeleteSupplier = { id, onDone -> backofficeVm.deleteSupplier(id, onDone) },
                             onVerifyAdminPin = verifyAdminPinFn,
-                            onShareSaleWhatsApp = { backofficeVm.shareSaleToWhatsApp(it) }
+                            onShareSaleWhatsApp = { backofficeVm.shareSaleToWhatsApp(it) },
+                            inspectedInvoicesBundle = inspectedInvoicesBundle,
+                            onExportInvoicesOnlySaf = { portabilityVm.exportInvoicesOnlyJsonToSaf(it) },
+                            onShareInvoicesOnlyJson = { portabilityVm.shareInvoicesOnlyJson() },
+                            onExportCatalogOnlySaf = { portabilityVm.exportCatalogOnlyJsonToSaf(it) },
+                            onShareCatalogOnlyJson = { portabilityVm.shareCatalogOnlyJson() },
+                            onInspectInvoicesOnlyUri = { portabilityVm.inspectInvoicesOnlyFile(it) },
+                            onConfirmInvoicesOnlyImport = { portabilityVm.confirmInvoicesOnlyImport(it) },
+                            onClearInvoicesInspection = { portabilityVm.clearInspectedInvoicesBundle() }
                         )
                         MainTab.MORE -> MoreMenuScreen(
                             session = session,
@@ -1293,7 +1514,11 @@ private fun MainAppShell(
                                     else -> moreSubScreen = target
                                 }
                             },
-                            onLockApp = { sessionViewModel.lockApp() }
+                            onLockApp = { sessionViewModel.lockApp() },
+                            onOpenInvoices = {
+                                selectedTab = MainTab.INVOICES
+                                moreSubScreen = MoreSubScreen.MENU
+                            }
                         )
                     }
                 }

@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,11 +28,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Psychology
@@ -62,7 +66,9 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -92,6 +98,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -118,10 +126,18 @@ import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.DeepEmeraldAction
+import com.example.ui.theme.DeepForestHeroEnd
+import com.example.ui.theme.DeepForestHeroStart
+import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.LocalSeasonalThemeSpec
 import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.BackofficeUiState
 import com.google.firebase.auth.FirebaseUser
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Verified
 
 enum class MoreSubScreen {
     MENU,
@@ -143,38 +159,160 @@ fun MoreMenuScreen(
     session: ActiveSession,
     unreadNotifications: Int,
     onNavigateSub: (MoreSubScreen) -> Unit,
-    onLockApp: () -> Unit
+    onLockApp: () -> Unit,
+    onOpenInvoices: () -> Unit = {}
 ) {
+    val ext = LocalMamoColors.current
+    val seasonalSpec = LocalSeasonalThemeSpec.current
+    val canvasBrush = Brush.verticalGradient(listOf(ext.darkCanvasStart, ext.darkCanvasEnd))
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("more_menu_list"),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(canvasBrush)
+            .testTag("more_menu_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(session.user.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            if (session.role == UserRole.ADMIN) "المدير العام — صلاحيات كاملة" else "موظف مبيعات",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            val cardBrush = if (seasonalSpec.isSeasonalActive) {
+                Brush.verticalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                        ext.darkElevated
+                    )
+                )
+            } else {
+                Brush.verticalGradient(listOf(Color(0xFF0E3742), Color(0xFF08252E)))
+            }
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+                border = BorderStroke(1.dp, VibrantEmerald.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(cardBrush)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.BottomStart) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.14f),
+                                border = BorderStroke(2.dp, VibrantEmerald.copy(alpha = 0.75f)),
+                                modifier = Modifier.size(60.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.Person,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = VibrantEmerald,
+                                modifier = Modifier.size(20.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.Edit,
+                                        contentDescription = null,
+                                        tint = Color(0xFF052014),
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                "أهلاً بك",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF9EE6B8)
+                            )
+                            Text(
+                                session.user.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                if (session.role == UserRole.ADMIN) "المدير العام — صلاحيات كاملة" else "موظف مبيعات",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.80f)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = DeepEmeraldAction,
+                                border = BorderStroke(0.8.dp, VibrantEmerald.copy(alpha = 0.7f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Verified,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = if (session.role == UserRole.ADMIN) "حساب مدير معتمد" else "موظف معتمد",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
-                    OutlinedButton(onClick = onLockApp, modifier = Modifier.testTag("more_lock_app_btn")) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "قفل")
-                        Spacer(Modifier.width(4.dp))
-                        Text("تبديل المستخدم")
-                    }
+                    // Signature glowing bottom emerald line from Screenshot #1
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, VibrantEmerald, Color.Transparent)
+                                )
+                            )
+                    )
                 }
             }
         }
 
         item {
             MoreMenuRow(
-                Icons.Filled.SwapVert,
-                "حركة المخزون والتنبيهات",
-                "متابعة حركات البيع والشراء والجرد والأصناف منخفضة المخزون"
+                icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                title = "الطلبات والفواتير",
+                subtitle = "متابعة فواتير البيع والشراء والتقسيط والديون والتصدير",
+                badgeColor = DeepEmeraldAction
+            ) {
+                onOpenInvoices()
+            }
+        }
+
+        item {
+            MoreMenuRow(
+                icon = Icons.Filled.SwapVert,
+                title = "حركة المخزون والتنبيهات",
+                subtitle = "متابعة حركات البيع والشراء والجرد والأصناف منخفضة المخزون",
+                badgeColor = DeepEmeraldAction
             ) {
                 onNavigateSub(MoreSubScreen.STOCK_MOVEMENTS)
             }
@@ -182,9 +320,10 @@ fun MoreMenuScreen(
         if (session.role == UserRole.ADMIN || session.permissions.canViewReports || session.permissions.canViewProfits) {
             item {
                 MoreMenuRow(
-                    Icons.Filled.Analytics,
-                    "التقارير المالية الشاملة والتحليل الشهري الذكي",
-                    "المؤشرات (14)، الأرباح الحقيقية، التدفق النقدي، الجرد الشامل، والمستشار المحلي"
+                    icon = Icons.Filled.Analytics,
+                    title = "التقارير المالية الشاملة والتحليل الشهري الذكي",
+                    subtitle = "المؤشرات (14)، الأرباح الحقيقية، التدفق النقدي، الجرد الشامل، والمستشار المحلي",
+                    badgeColor = HeroOrangeCta
                 ) {
                     onNavigateSub(MoreSubScreen.COMPREHENSIVE_REPORTS)
                 }
@@ -192,21 +331,32 @@ fun MoreMenuScreen(
         }
         item {
             MoreMenuRow(
-                Icons.Filled.Psychology,
-                "المستشار الذكي المحلي وإدارة النماذج",
-                "محادثة ذكاء اصطناعي حقيقية بدون إنترنت مع قاعدة البيانات وتحميل نماذج GGUF"
+                icon = Icons.Filled.Psychology,
+                title = "المستشار الذكي المحلي وإدارة النماذج",
+                subtitle = "محادثة ذكاء اصطناعي حقيقية بدون إنترنت مع قاعدة البيانات وتحميل نماذج GGUF",
+                badgeColor = ext.darkCanvasStart
             ) {
                 onNavigateSub(MoreSubScreen.AI_ADVISOR)
             }
         }
         item {
-            MoreMenuRow(Icons.Filled.People, "الزبائن والموردون والديون", "كشوف الحساب وسقف الدين والدفعات الجزئية") {
+            MoreMenuRow(
+                icon = Icons.Filled.People,
+                title = "الزبائن والموردون والديون",
+                subtitle = "كشوف الحساب وسقف الدين والدفعات الجزئية",
+                badgeColor = DeepEmeraldAction
+            ) {
                 onNavigateSub(MoreSubScreen.PARTIES_DEBTS)
             }
         }
         if (session.role == UserRole.ADMIN || session.permissions.canViewReports) {
             item {
-                MoreMenuRow(Icons.Filled.AccountBalanceWallet, "الحسابات والمصاريف ورأس المال", "الميزانية المبسطة، المصاريف، السحوبات، رأس المال") {
+                MoreMenuRow(
+                    icon = Icons.Filled.AccountBalanceWallet,
+                    title = "الحسابات والمصاريف ورأس المال",
+                    subtitle = "الميزانية المبسطة، المصاريف، السحوبات، رأس المال",
+                    badgeColor = ext.darkCanvasStart
+                ) {
                     onNavigateSub(MoreSubScreen.FINANCE_LEDGER)
                 }
             }
@@ -214,13 +364,14 @@ fun MoreMenuScreen(
         if (session.role == UserRole.ADMIN || session.permissions.canEditPrices) {
             item {
                 MoreMenuRow(
-                    Icons.Filled.Restore,
-                    "استعادة قاعدة البيانات واستيراد الأصناف",
-                    if (session.role == UserRole.ADMIN) {
+                    icon = Icons.Filled.Restore,
+                    title = "استعادة قاعدة البيانات واستيراد الأصناف",
+                    subtitle = if (session.role == UserRole.ADMIN) {
                         "فحص واستعادة ملف .db أو استيراد الأصناف جماعياً (Excel / CSV)"
                     } else {
                         "استيراد الأصناف جماعياً (Excel / CSV)"
                     },
+                    badgeColor = HeroOrangeCta,
                     modifier = Modifier.testTag("more_menu_restore_import_row")
                 ) {
                     onNavigateSub(MoreSubScreen.RESTORE_AND_IMPORT)
@@ -228,35 +379,86 @@ fun MoreMenuScreen(
             }
         }
         item {
-            MoreMenuRow(Icons.Filled.Notifications, "الإشعارات والتنبيهات ($unreadNotifications)", "تنبيهات نقص المخزون وسعر الصرف والنسخ") {
+            MoreMenuRow(
+                icon = Icons.Filled.Notifications,
+                title = "الإشعارات والتنبيهات ($unreadNotifications)",
+                subtitle = "تنبيهات نقص المخزون وسعر الصرف والنسخ",
+                badgeColor = HeroOrangeCta
+            ) {
                 onNavigateSub(MoreSubScreen.NOTIFICATIONS)
             }
         }
         if (session.role == UserRole.ADMIN) {
             item {
                 MoreMenuRow(
-                    Icons.Filled.Compress,
-                    "ضغط البيانات وتحسين الأداء",
-                    "ضغط SQLite (VACUUM + WAL)، نسخ GZIP، وتنظيف الملفات المؤقتة"
+                    icon = Icons.Filled.Compress,
+                    title = "ضغط البيانات وتحسين الأداء",
+                    subtitle = "ضغط SQLite (VACUUM + WAL)، نسخ GZIP، وتنظيف الملفات المؤقتة",
+                    badgeColor = DeepEmeraldAction
                 ) {
                     onNavigateSub(MoreSubScreen.STORAGE_COMPRESSION)
                 }
             }
             item {
-                MoreMenuRow(Icons.Filled.Backup, "النسخ الاحتياطي وإدارة السحابة", "إدارة SQLite المحلي، مجلد SAF، وتصدير .db والنسخ التلقائي") {
+                MoreMenuRow(
+                    icon = Icons.Filled.Backup,
+                    title = "النسخ الاحتياطي وإدارة السحابة",
+                    subtitle = "إدارة SQLite المحلي، مجلد SAF، وتصدير .db والنسخ التلقائي",
+                    badgeColor = ext.darkCanvasStart
+                ) {
                     onNavigateSub(MoreSubScreen.BACKUP_RESTORE)
                 }
             }
             item {
-                MoreMenuRow(Icons.Filled.ManageAccounts, "العمال والصلاحيات وسجل العمليات", "إدارة الموظفين ومراقبة Audit Log") {
+                MoreMenuRow(
+                    icon = Icons.Filled.ManageAccounts,
+                    title = "العمال والصلاحيات وسجل العمليات",
+                    subtitle = "إدارة الموظفين ومراقبة Audit Log",
+                    badgeColor = ext.darkCanvasStart
+                ) {
                     onNavigateSub(MoreSubScreen.WORKERS_AUDIT)
                 }
             }
             item {
-                MoreMenuRow(Icons.Filled.Settings, "الإعدادات والطابعة والأمان", "أيقونات الأدوات المتقدمة، تخصيص المتجر، الطابعة، وPIN") {
+                MoreMenuRow(
+                    icon = Icons.Filled.Settings,
+                    title = "الإعدادات والطابعة والأمان",
+                    subtitle = "أيقونات الأدوات المتقدمة، تخصيص المتجر، الطابعة، وPIN",
+                    badgeColor = ext.darkCanvasStart
+                ) {
                     onNavigateSub(MoreSubScreen.SETTINGS)
                 }
             }
+        }
+
+        // Bottom full-width orange CTA matching Screenshot #1
+        item {
+            Spacer(Modifier.height(4.dp))
+            Button(
+                onClick = onLockApp,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = HeroOrangeCta,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("more_lock_app_btn")
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Logout,
+                    contentDescription = "تسجيل الخروج",
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "تسجيل الخروج / تبديل المستخدم",
+                    fontWeight = FontWeight.ExtraBold,
+                    style = MaterialTheme.typography.titleSmall
+                )
+            }
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -266,19 +468,49 @@ private fun MoreMenuRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    badgeColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = modifier.fillMaxWidth().clickable(onClick = onClick)
     ) {
-        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = title, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = badgeColor,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(21.dp))
+                }
             }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF0B2228)
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF64748B)
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = Color(0xFF64748B)
+            )
         }
     }
 }

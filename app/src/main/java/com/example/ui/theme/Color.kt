@@ -4,24 +4,39 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Brand & Daylight Hardware Store Palette (Navy + Emerald + Amber)
-val IndigoPrimary = Color(0xFF1A334D)
-val IndigoPrimaryDark = Color(0xFF93C5FD)
-val IndigoContainerLight = Color(0xFFE1ECF4)
-val IndigoContainerDark = Color(0xFF1E3A8A)
+// Brand & Hardware Store Palette (Deep Forest Emerald-Teal + Vibrant Green + Warm Orange)
+val IndigoPrimary = Color(0xFF0A2922)
+val IndigoPrimaryDark = Color(0xFF34D399)
+val IndigoContainerLight = Color(0xFFDDF5E8)
+val IndigoContainerDark = Color(0xFF0F3D32)
 
-val IndustrialOrange = Color(0xFFF57C00)
+val IndustrialOrange = Color(0xFFF5820D)
 val IndustrialOrangeDark = Color(0xFFFB923C)
-val OrangeContainerLight = Color(0xFFFFF3E0)
+val OrangeContainerLight = Color(0xFFFFF1E0)
 val OrangeContainerDark = Color(0xFF7C2D12)
 
-val SlateTeal = Color(0xFF2E9E5B)
-val SlateTealDark = Color(0xFF5EEAD4)
+val SlateTeal = Color(0xFF16A34A)
+val SlateTealDark = Color(0xFF4ADE80)
 
-val LimeActionGreen = Color(0xFF82C341)
-val ForestActionGreen = Color(0xFF2B8A44)
-val AmberActionOrange = Color(0xFFF59E0B)
-val MintBannerBg = Color(0xFFE7F4EC)
+val LimeActionGreen = Color(0xFF22C55E)
+val ForestActionGreen = Color(0xFF0E4D3E)
+val AmberActionOrange = Color(0xFFF5820D)
+val MintBannerBg = Color(0xFFE7F5ED)
+
+// Hybrid Deep Petrol-Teal Canvas + Crisp White Cards (matching 10 reference screenshots)
+val DarkPetrolCanvas = Color(0xFF062027)
+val DarkPetrolCanvasEnd = Color(0xFF0A2B34)
+val DarkPetrolElevated = Color(0xFF0D343E)
+val DarkPetrolBorder = Color(0xFF184D5B)
+val DarkBottomNavBg = Color(0xFF051A20)
+val SoftMintSheet = Color(0xFFF2F6F5)
+val VibrantEmerald = Color(0xFF22C55E)
+val DeepEmeraldAction = Color(0xFF16A34A)
+val HeroOrangeCta = Color(0xFFF5820D)
+
+// Deep Forest Emerald Hero Surfaces (matching UI reference)
+val DeepForestHeroStart = Color(0xFF062027)
+val DeepForestHeroEnd = Color(0xFF0C343F)
 
 // Executive Financial Command Center Tokens (Charcoal-Black & Metallic Gold)
 val ExecutiveCharcoal = Color(0xFF0D0F14)
@@ -29,25 +44,25 @@ val ExecutiveCharcoalElevated = Color(0xFF171B24)
 val ExecutiveGold = Color(0xFFD4AF37)
 val ExecutiveGoldSoft = Color(0xFFF3E2A9)
 val ExecutiveGoldDeep = Color(0xFFB5882A)
-val ExecutiveNavy = Color(0xFF1A334D)
+val ExecutiveNavy = Color(0xFF062027)
 
-val SurfaceLight = Color(0xFFF3F6F5)
+val SurfaceLight = Color(0xFFF2F6F5)
 val SurfaceContainerLight = Color(0xFFFFFFFF)
-val SurfaceVariantLight = Color(0xFFE7EFEC)
-val OnSurfaceLight = Color(0xFF142433)
-val OnSurfaceVariantLight = Color(0xFF526373)
-val OutlineLight = Color(0xFFD6E0DD)
+val SurfaceVariantLight = Color(0xFFE6EFEA)
+val OnSurfaceLight = Color(0xFF0F241E)
+val OnSurfaceVariantLight = Color(0xFF4D645C)
+val OutlineLight = Color(0xFFD3E2DC)
 
-val SurfaceDark = Color(0xFF0B1120)
-val SurfaceContainerDark = Color(0xFF111827)
-val SurfaceVariantDark = Color(0xFF1E293B)
-val OnSurfaceDark = Color(0xFFF1F5F9)
-val OnSurfaceVariantDark = Color(0xFF94A3B8)
-val OutlineDark = Color(0xFF334155)
+val SurfaceDark = Color(0xFF05181D)
+val SurfaceContainerDark = Color(0xFF0B252C)
+val SurfaceVariantDark = Color(0xFF11333C)
+val OnSurfaceDark = Color(0xFFF0FDF4)
+val OnSurfaceVariantDark = Color(0xFF9ED4BF)
+val OutlineDark = Color(0xFF1F4B58)
 
 // Financial Semantic Colors
-val ProfitGreenLight = Color(0xFF2E9E5B)
-val ProfitGreenContainerLight = Color(0xFFE5F6EC)
+val ProfitGreenLight = Color(0xFF16A34A)
+val ProfitGreenContainerLight = Color(0xFFDCFCE7)
 val ProfitGreenDark = Color(0xFF4ADE80)
 val ProfitGreenContainerDark = Color(0xFF14532D)
 
@@ -75,7 +90,13 @@ data class MamoExtendedColors(
     val limeGreen: Color,
     val forestGreen: Color,
     val amberTile: Color,
-    val mintBanner: Color
+    val mintBanner: Color,
+    val darkCanvasStart: Color = DarkPetrolCanvas,
+    val darkCanvasEnd: Color = DarkPetrolCanvasEnd,
+    val darkElevated: Color = DarkPetrolElevated,
+    val darkBorder: Color = DarkPetrolBorder,
+    val softSheetBg: Color = SoftMintSheet,
+    val bottomNavBg: Color = DarkBottomNavBg
 )
 
 val LightExtendedColors = MamoExtendedColors(
@@ -91,7 +112,13 @@ val LightExtendedColors = MamoExtendedColors(
     limeGreen = LimeActionGreen,
     forestGreen = ForestActionGreen,
     amberTile = AmberActionOrange,
-    mintBanner = MintBannerBg
+    mintBanner = MintBannerBg,
+    darkCanvasStart = DarkPetrolCanvas,
+    darkCanvasEnd = DarkPetrolCanvasEnd,
+    darkElevated = DarkPetrolElevated,
+    darkBorder = DarkPetrolBorder,
+    softSheetBg = SoftMintSheet,
+    bottomNavBg = DarkBottomNavBg
 )
 
 val DarkExtendedColors = MamoExtendedColors(
@@ -104,10 +131,122 @@ val DarkExtendedColors = MamoExtendedColors(
     brandIndigo = IndigoPrimaryDark,
     brandOrange = IndustrialOrangeDark,
     cardBorder = OutlineDark,
-    limeGreen = Color(0xFF65A30D),
+    limeGreen = Color(0xFF22C55E),
     forestGreen = Color(0xFF15803D),
     amberTile = Color(0xFFD97706),
-    mintBanner = Color(0xFF132A1E)
+    mintBanner = Color(0xFF102A33),
+    darkCanvasStart = DarkPetrolCanvas,
+    darkCanvasEnd = DarkPetrolCanvasEnd,
+    darkElevated = DarkPetrolElevated,
+    darkBorder = DarkPetrolBorder,
+    softSheetBg = SoftMintSheet,
+    bottomNavBg = DarkBottomNavBg
+)
+
+// Seasonal Theme: Ramadan (Deep Night Navy & Metallic Gold)
+val RamadanNavyBg = Color(0xFF091322)
+val RamadanNavySurface = Color(0xFF101E33)
+val RamadanNavyElevated = Color(0xFF172945)
+val RamadanTopBarBg = Color(0xFF0B192E)
+val RamadanGoldPrimary = Color(0xFFE5B94C)
+val RamadanGoldSoft = Color(0xFFF7DC88)
+val RamadanGoldContainer = Color(0xFF332609)
+val RamadanOnPrimary = Color(0xFF181102)
+val RamadanOnSurface = Color(0xFFF8FAFC)
+val RamadanOnSurfaceVariant = Color(0xFFCBD5E1)
+val RamadanOutline = Color(0xFF2B4162)
+
+val RamadanExtendedColors = MamoExtendedColors(
+    profit = Color(0xFF4ADE80),
+    profitContainer = Color(0xFF113526),
+    loss = Color(0xFFF87171),
+    lossContainer = Color(0xFF45121B),
+    warning = RamadanGoldPrimary,
+    warningContainer = RamadanGoldContainer,
+    brandIndigo = RamadanGoldSoft,
+    brandOrange = Color(0xFFF59E0B),
+    cardBorder = RamadanOutline,
+    limeGreen = Color(0xFF4ADE80),
+    forestGreen = Color(0xFF16A34A),
+    amberTile = RamadanGoldPrimary,
+    mintBanner = Color(0xFF13263E),
+    darkCanvasStart = RamadanNavyBg,
+    darkCanvasEnd = RamadanNavySurface,
+    darkElevated = RamadanNavyElevated,
+    darkBorder = RamadanOutline,
+    softSheetBg = RamadanNavySurface,
+    bottomNavBg = Color(0xFF070F1C)
+)
+
+// Seasonal Theme: Eid al-Fitr & Eid al-Adha (Festive Emerald Green & Warm Gold)
+val EidEmeraldPrimary = Color(0xFF065F46)
+val EidEmeraldPrimaryDark = Color(0xFF34D399)
+val EidEmeraldContainerLight = Color(0xFFD1FAE5)
+val EidEmeraldContainerDark = Color(0xFF064E3B)
+val EidGoldAccent = Color(0xFFD97706)
+val EidGoldAccentDark = Color(0xFFFCD34D)
+val EidGoldContainerLight = Color(0xFFFEF3C7)
+val EidGoldContainerDark = Color(0xFF78350F)
+val EidTopBarBg = Color(0xFF064E3B)
+val EidGoldGreeting = Color(0xFFFDE68A)
+
+val EidSurfaceLight = Color(0xFFF1FBF6)
+val EidSurfaceContainerLight = Color(0xFFFFFFFF)
+val EidSurfaceVariantLight = Color(0xFFE1F5EB)
+val EidOnSurfaceLight = Color(0xFF062C20)
+val EidOnSurfaceVariantLight = Color(0xFF355E4E)
+val EidOutlineLight = Color(0xFFB6DEC9)
+
+val EidSurfaceDark = Color(0xFF051B14)
+val EidSurfaceContainerDark = Color(0xFF0A291F)
+val EidSurfaceVariantDark = Color(0xFF11382B)
+val EidOnSurfaceDark = Color(0xFFECFDF5)
+val EidOnSurfaceVariantDark = Color(0xFFA7F3D0)
+val EidOutlineDark = Color(0xFF1F5342)
+
+val EidLightExtendedColors = MamoExtendedColors(
+    profit = Color(0xFF059669),
+    profitContainer = EidEmeraldContainerLight,
+    loss = LossRedLight,
+    lossContainer = LossRedContainerLight,
+    warning = EidGoldAccent,
+    warningContainer = EidGoldContainerLight,
+    brandIndigo = EidEmeraldPrimary,
+    brandOrange = EidGoldAccent,
+    cardBorder = EidOutlineLight,
+    limeGreen = Color(0xFF10B981),
+    forestGreen = EidEmeraldPrimary,
+    amberTile = Color(0xFFF59E0B),
+    mintBanner = EidSurfaceVariantLight,
+    darkCanvasStart = EidTopBarBg,
+    darkCanvasEnd = EidEmeraldPrimary,
+    darkElevated = Color(0xFF095742),
+    darkBorder = Color(0xFF10B981),
+    softSheetBg = EidSurfaceLight,
+    bottomNavBg = Color(0xFF043D2E)
+)
+
+val EidDarkExtendedColors = MamoExtendedColors(
+    profit = EidEmeraldPrimaryDark,
+    profitContainer = EidEmeraldContainerDark,
+    loss = LossRedDark,
+    lossContainer = LossRedContainerDark,
+    warning = EidGoldAccentDark,
+    warningContainer = EidGoldContainerDark,
+    brandIndigo = EidEmeraldPrimaryDark,
+    brandOrange = EidGoldAccentDark,
+    cardBorder = EidOutlineDark,
+    limeGreen = Color(0xFF10B981),
+    forestGreen = Color(0xFF059669),
+    amberTile = EidGoldAccent,
+    mintBanner = EidSurfaceVariantDark,
+    darkCanvasStart = EidTopBarBg,
+    darkCanvasEnd = EidEmeraldPrimary,
+    darkElevated = Color(0xFF095742),
+    darkBorder = Color(0xFF10B981),
+    softSheetBg = EidSurfaceLight,
+    bottomNavBg = Color(0xFF043D2E)
 )
 
 val LocalMamoColors = staticCompositionLocalOf { LightExtendedColors }
+
