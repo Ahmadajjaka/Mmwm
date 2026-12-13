@@ -154,3 +154,8 @@ configurations.configureEach {
   resolutionStrategy.force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
 }
 
+// Robolectric downloads its Android SDK artifacts at test runtime. Use Maven Central's
+// canonical hostname instead of repo1.maven.org, which can fail on CI with connection errors.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+  systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+}
