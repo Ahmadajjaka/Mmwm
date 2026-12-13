@@ -202,18 +202,21 @@ class ModelDownloadWorker @AssistedInject constructor(
                 )
             }
 
-        runCatching {
-            val notif = NotificationCompat.Builder(applicationContext, LocalAlertNotifier.CHANNEL_SYSTEM_ALERTS)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("اكتمل تحميل نموذج الذكاء الاصطناعي")
-                .setContentText("$modelName جاهز الآن للعمل بدون إنترنت ✓")
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .setAutoCancel(true)
-                .apply {
-                    if (openAppIntent != null) setContentIntent(openAppIntent)
-                }
-                .build()
+        val notif = NotificationCompat.Builder(applicationContext, LocalAlertNotifier.CHANNEL_SYSTEM_ALERTS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("اكتمل تحميل نموذج الذكاء الاصطناعي")
+            .setContentText("$modelName جاهز الآن للعمل بدون إنترنت ✓")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .apply {
+                if (openAppIntent != null) setContentIntent(openAppIntent)
+            }
+            .build()
+
+        try {
             NotificationManagerCompat.from(applicationContext).notify(notifId, notif)
+        } catch (_: SecurityException) {
+            // Notification permission can be revoked while the worker is running.
         }
     }
 
