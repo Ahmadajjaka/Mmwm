@@ -316,10 +316,8 @@ class ExampleRobolectricTest {
         composeRule.setContent {
             MamoAccountingTheme {
                 FirstRunSetupScreen(
-                    firebaseUser = null,
                     isBusy = false,
                     errorMessage = null,
-                    onGoogleSignInClick = {},
                     onCompleteSetup = { name, pin, rate, _ ->
                         submittedName = name
                         submittedPin = pin
@@ -328,6 +326,8 @@ class ExampleRobolectricTest {
                 )
             }
         }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("setup_google_signin_button").assertDoesNotExist()
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("setup_admin_name_input").performScrollTo().performTextReplacement("أحمد نوار المامو")
@@ -852,7 +852,6 @@ class ExampleRobolectricTest {
         var loginUserId = ""
         var loginPin = ""
         var toggledLocale = false
-        var googleSignInClicked = false
         val admin = com.example.data.local.entity.UserEntity(
             id = "admin-glass-1",
             name = "أحمد نوار المامو",
@@ -867,7 +866,6 @@ class ExampleRobolectricTest {
                 MamoGlassLoginScreen(
                     hasAdmin = true,
                     users = listOf(admin),
-                    firebaseUser = null,
                     digitStyle = DigitStyle.ENGLISH,
                     storePhone = "0912345678",
                     isBusy = false,
@@ -878,7 +876,6 @@ class ExampleRobolectricTest {
                         loginPin = pin
                     },
                     onBiometricUnlock = {},
-                    onGoogleSignInClick = { googleSignInClicked = true },
                     onOpenFirstRunSetup = {}
                 )
             }
@@ -886,6 +883,7 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("glass_login_phone_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("glass_login_google_btn").assertDoesNotExist()
 
         composeRule.onNodeWithTag("glass_login_locale_chip").performClick()
         assertTrue(toggledLocale)
@@ -894,9 +892,6 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("pin_submit_button").performScrollTo().performClick()
         assertEquals("admin-glass-1", loginUserId)
         assertEquals("2580", loginPin)
-
-        composeRule.onNodeWithTag("glass_login_google_btn").performScrollTo().performClick()
-        assertTrue(googleSignInClicked)
     }
 
     @Test
@@ -907,7 +902,6 @@ class ExampleRobolectricTest {
                 MamoGlassLoginScreen(
                     hasAdmin = false,
                     users = emptyList(),
-                    firebaseUser = null,
                     digitStyle = DigitStyle.ENGLISH,
                     storePhone = "",
                     isBusy = false,
@@ -915,13 +909,13 @@ class ExampleRobolectricTest {
                     onToggleDigitStyle = {},
                     onPinLogin = { _, _ -> },
                     onBiometricUnlock = {},
-                    onGoogleSignInClick = {},
                     onOpenFirstRunSetup = { setupOpened = true }
                 )
             }
         }
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("glass_login_google_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("glass_login_secondary_btn").performScrollTo().performClick()
         assertTrue(setupOpened)
     }
@@ -1436,7 +1430,12 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         assertTrue(localWipeTriggered)
 
-        // 2. Test toggling Firebase cloud and double confirmation on Firebase Wipe
+        // 2. Verify any user can access Google Drive account picker even before enabling cloud sync,
+        // plus toggling Drive sync and double confirmation on unlink/disable
+        composeRule.onNodeWithTag("backup_settings_list")
+            .performScrollToNode(hasAnyDescendant(hasTestTag("pick_drive_account_btn")))
+        composeRule.onNodeWithTag("pick_drive_account_btn").assertExists()
+
         composeRule.onNodeWithTag("backup_settings_list")
             .performScrollToNode(hasAnyDescendant(hasTestTag("toggle_firebase_cloud_btn")))
         composeRule.onNodeWithTag("toggle_firebase_cloud_btn").performClick()

@@ -273,8 +273,11 @@ class StorageCompressionAndHomeRobolectricTest {
         }
         composeRule.waitForIdle()
 
-        // Essential sections must exist
+        // Essential sections & unclipped Shopping labels must exist
         composeRule.onNodeWithTag("dashboard_hero_sales_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashboard_banner_shop_btn").assertIsDisplayed()
+        composeRule.onNodeWithText("تسوق الآن").assertIsDisplayed()
+        composeRule.onNodeWithText("تسوق الآن • بيع سريع").assertIsDisplayed()
         composeRule.onNodeWithTag("dashboard_currency_toggle").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("dashboard_quick_sale_btn").assertIsDisplayed().performClick()
         assertTrue(currencyToggled)

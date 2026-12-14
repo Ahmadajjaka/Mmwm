@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -196,38 +197,40 @@ fun DashboardScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .heightIn(min = 198.dp)
                         .testTag("dashboard_hero_sales_card")
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // Left/End half realistic DeWalt tools photo fading cleanly into dark canvas
-                        Image(
-                            painter = painterResource(id = R.drawable.hero_home_tools),
-                            contentDescription = "أدوات خردوات المامو",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(0.62f)
-                                .align(Alignment.CenterEnd)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        0.0f to Color(0xFF04171D),
-                                        0.42f to Color(0xEB051D24),
-                                        0.72f to Color(0x55051D24),
-                                        1.0f to Color.Transparent
+                    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 198.dp)) {
+                        Box(modifier = Modifier.matchParentSize()) {
+                            // Left/End half realistic DeWalt tools photo fading cleanly into dark canvas
+                            Image(
+                                painter = painterResource(id = R.drawable.hero_home_tools),
+                                contentDescription = "أدوات خردوات المامو",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(0.62f)
+                                    .align(Alignment.CenterEnd)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0.0f to Color(0xFF04171D),
+                                            0.42f to Color(0xEB051D24),
+                                            0.72f to Color(0x55051D24),
+                                            1.0f to Color.Transparent
+                                        )
                                     )
-                                )
-                        )
+                            )
+                        }
 
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalAlignment = Alignment.Start
                         ) {
                             // Top compact live sales + currency chip
@@ -294,15 +297,17 @@ fun DashboardScreen(
                                     modifier = Modifier.testTag("dashboard_banner_shop_btn")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         Text(
                                             text = "تسوق الآن",
                                             color = Color.White,
                                             fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 12.5.sp
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
@@ -384,22 +389,23 @@ fun DashboardScreen(
                                     )
                                 }
                             }
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
                                 Text(
                                     text = "تسوق الآن • بيع سريع",
                                     fontSize = 15.5.sp,
+                                    lineHeight = 20.sp,
                                     fontWeight = FontWeight.Black,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color.White
                                 )
                                 Text(
                                     text = "اختر أدوات من عدة تصنيفات وأدرجها للفاتورة باسم الزبون",
-                                    fontSize = 11.sp,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White.copy(alpha = 0.92f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = Color.White.copy(alpha = 0.94f)
                                 )
                             }
                         }

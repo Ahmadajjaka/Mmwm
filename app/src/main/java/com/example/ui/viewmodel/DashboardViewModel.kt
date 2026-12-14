@@ -1094,14 +1094,14 @@ class DashboardViewModel @Inject constructor(
                     _driveBackups.value = emptyList()
                     _driveError.value = null
                     _statusMessage.value = if (deletedDriveCount > 0) {
-                        "تم فك ارتباط Firebase وحذف $deletedDriveCount نسخة من Drive (القاعدة المحلية محفوظة 100%)"
+                        "تم فك ارتباط Google Drive وحذف $deletedDriveCount نسخة من السحابة (القاعدة المحلية محفوظة 100%)"
                     } else {
-                        "تم حذف ارتباط وبيانات Firebase السحابية وإيقاف الاتصال (القاعدة المحلية محفوظة 100%)"
+                        "تم فك ارتباط Google Drive وإيقاف النسخ السحابي (القاعدة المحلية محفوظة 100%)"
                     }
                     onUnlinked()
                 }
                 .onFailure {
-                    _statusMessage.value = "تعذر حذف بيانات فايربيس: ${it.localizedMessage}"
+                    _statusMessage.value = "تعذر فك ارتباط Google Drive: ${it.localizedMessage}"
                 }
             _isBusy.value = false
         }
@@ -1122,11 +1122,11 @@ class DashboardViewModel @Inject constructor(
             val prefs = preferencesRepository.preferences.first()
             if (!prefs.firebaseCloudEnabled) {
                 _driveAuthorized.value = false
-                _driveError.value = "النسخ السحابي عبر Google Drive متوقف افتراضياً. فعّله أولاً."
+                _driveError.value = "النسخ السحابي عبر Google Drive متوقف افتراضياً. اختر حساب Google أو فعّله أولاً."
                 if (allowConsentPrompt) _statusMessage.value = _driveError.value
                 return@launch
             }
-            val hasLinkedAccount = prefs.driveAccountEmail.isNotBlank() || backupManager.isFirebaseAccountLinked()
+            val hasLinkedAccount = prefs.driveAccountEmail.isNotBlank()
             if (!hasLinkedAccount) {
                 _driveAuthorized.value = false
                 _driveError.value = "يرجى اختيار حساب Google من الهاتف أولاً لربطه بـ Google Drive."

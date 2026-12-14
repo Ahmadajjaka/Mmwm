@@ -1,11 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
-import android.net.Uri
-import android.view.Surface
-import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -41,9 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
@@ -105,7 +99,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import com.example.R
@@ -116,7 +109,6 @@ import com.example.ui.components.BiometricAuthHelper
 import com.example.ui.components.SeasonalGreetingPill
 import com.example.ui.theme.CairoFontFamily
 import com.example.ui.theme.LocalSeasonalThemeSpec
-import com.google.firebase.auth.FirebaseUser
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -231,7 +223,7 @@ fun GearMark(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2) المشهد الافتتاحي الاحترافي بالفيديو بملء الشاشة مع صوت متوازن وزر تخطي
+// 2) شاشة السبلاتش الأصلية بالهوية الداكنة الذهبية (متطابقة مع شاشة تسجيل الدخول)
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
@@ -242,290 +234,344 @@ fun MamoGlassSplashScreen(
     val progress = remember { Animatable(0f) }
     var skipped by remember { mutableStateOf(false) }
     var finishedDispatched by remember { mutableStateOf(false) }
-    var videoReady by remember { mutableStateOf(false) }
-    var videoCompleted by remember { mutableStateOf(false) }
-    var videoFailed by remember { mutableStateOf(false) }
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+    var sfxPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
 
-    fun finishIntroOnce() {
-        if (finishedDispatched) return
-        finishedDispatched = true
+    val particles = remember {
+        val rnd = Random(2026)
+        List(44) { idx ->
+            MetallicParticle(
+                startAngleRad = rnd.nextFloat() * (2f * PI.toFloat()),
+                startRadiusFraction = 0.55f + rnd.nextFloat() * 0.48f,
+                swirlTurns = 0.55f + rnd.nextFloat() * 0.85f,
+                targetOffsetRatioX = (rnd.nextFloat() - 0.5f) * 0.58f,
+                targetOffsetRatioY = (rnd.nextFloat() - 0.5f) * 0.58f,
+                sizeDp = 2.5f + rnd.nextFloat() * 4.5f,
+                isSteelTone = idx % 3 == 0,
+                delayFraction = (idx % 12) * 0.018f,
+                durationFraction = 0.34f + rnd.nextFloat() * 0.14f
+            )
+        }
+    }
+
+    fun releaseAudio() {
         runCatching {
-            mediaPlayerRef?.let { mp ->
+            sfxPlayerRef?.let { mp ->
                 if (mp.isPlaying) mp.stop()
                 mp.release()
             }
         }
-        mediaPlayerRef = null
+        sfxPlayerRef = null
+    }
+
+    fun finishIntroOnce() {
+        if (finishedDispatched) return
+        finishedDispatched = true
+        releaseAudio()
         onFinished()
     }
 
     DisposableEffect(Unit) {
-        onDispose {
-            runCatching {
-                mediaPlayerRef?.let { mp ->
-                    if (mp.isPlaying) mp.stop()
-                    mp.release()
+        runCatching {
+            MediaPlayer.create(context, R.raw.intro_sfx)?.let { mp ->
+                mp.setVolume(0.42f, 0.42f)
+                mp.setOnCompletionListener {
+                    runCatching { it.release() }
+                    if (sfxPlayerRef === it) sfxPlayerRef = null
                 }
+                sfxPlayerRef = mp
+                mp.start()
             }
-            mediaPlayerRef = null
+        }
+        onDispose {
+            releaseAudio()
         }
     }
 
-    // التوقيت القياسي المتزامن مع مدة الفيديو (6.04 ثوانٍ) مع انتقال مرن في حال تعذر الفيديو
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(durationMillis = 6050, easing = LinearEasing))
-        if (!skipped && videoReady && !videoFailed && !videoCompleted) {
-            kotlinx.coroutines.delay(1200)
-        }
+        progress.animateTo(1f, tween(durationMillis = 6800, easing = LinearEasing))
         if (!skipped) {
             finishIntroOnce()
         }
     }
 
     val p = progress.value
-    val exitAlpha = 1f - seg(p, 0.93f, 1.0f, MamoEase.OutCubic)
-    val skipVisibleAlpha = seg(p, 0.06f, 0.16f, MamoEase.OutCubic) * exitAlpha
-    val fallbackReveal = seg(p, 0.08f, 0.38f, MamoEase.OutCubic)
-    val fallbackShimmer = seg(p, 0.35f, 0.75f, MamoEase.InOutSine)
+    val exitAlpha = 1f - seg(p, 0.92f, 1.0f, MamoEase.OutCubic)
+    val bgAlpha = 0.16f + 0.18f * seg(p, 0.0f, 0.35f, MamoEase.OutCubic)
+    val emblemReveal = seg(p, 0.12f, 0.46f, MamoEase.OutBack)
+    val ringSweep = seg(p, 0.10f, 0.52f, MamoEase.OutCubic)
+    val titleReveal = seg(p, 0.32f, 0.60f, MamoEase.OutCubic)
+    val subtitleReveal = seg(p, 0.44f, 0.72f, MamoEase.OutCubic)
+    val glowPulse = 0.55f + 0.45f * kotlin.math.sin(p * PI.toFloat() * 3.5f).coerceIn(0f, 1f)
+    val skipVisibleAlpha = seg(p, 0.04f, 0.15f, MamoEase.OutCubic) * exitAlpha
 
-    // خلفية الاستوديو الفضية البلاتينية المتطابقة تماماً مع خلفية الفيديو المرفق
-    val studioBackdrop = Brush.radialGradient(
+    val darkGoldBackdrop = Brush.verticalGradient(
         colorStops = arrayOf(
-            0.0f to Color(0xFFECEFF3),
-            0.52f to Color(0xFFDDE1E7),
-            1.0f to Color(0xFFC2C8D1)
+            0.0f to Color(0xFF1B140E),
+            0.42f to MamoGlassColors.CanvasDaylight,
+            0.80f to Color(0xFF19130D),
+            1.0f to MamoGlassColors.CanvasDaylight
         )
     )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(studioBackdrop)
+            .background(darkGoldBackdrop)
             .graphicsLayer { alpha = exitAlpha }
-            .testTag("mamo_intro_root"),
-        contentAlignment = Alignment.Center
+            .testTag("mamo_intro_root")
     ) {
-        // طبقة الفيديو بملء العرض والدمج السلس على كامل الشاشة
-        if (!videoFailed) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).apply {
-                                isOpaque = false
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    override fun onSurfaceTextureAvailable(
-                                        surfaceTexture: SurfaceTexture,
-                                        width: Int,
-                                        height: Int
-                                    ) {
-                                        runCatching {
-                                            val mp = MediaPlayer()
-                                            mediaPlayerRef = mp
-                                            val uri = Uri.parse("android.resource://${ctx.packageName}/${R.raw.mamo_splash_intro}")
-                                            mp.setDataSource(ctx, uri)
-                                            mp.setSurface(Surface(surfaceTexture))
-                                            mp.setVolume(0.62f, 0.62f)
-                                            mp.setOnPreparedListener { player ->
-                                                videoReady = true
-                                                if (!skipped && !finishedDispatched) {
-                                                    player.start()
-                                                }
-                                            }
-                                            mp.setOnCompletionListener {
-                                                videoCompleted = true
-                                                if (!skipped) {
-                                                    finishIntroOnce()
-                                                }
-                                            }
-                                            mp.setOnErrorListener { _, _, _ ->
-                                                videoFailed = true
-                                                true
-                                            }
-                                            mp.prepareAsync()
-                                        }.onFailure {
-                                            videoFailed = true
-                                        }
-                                    }
-
-                                    override fun onSurfaceTextureSizeChanged(
-                                        surface: SurfaceTexture,
-                                        width: Int,
-                                        height: Int
-                                    ) = Unit
-
-                                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                                        runCatching {
-                                            mediaPlayerRef?.let { mp ->
-                                                if (mp.isPlaying) mp.stop()
-                                                mp.release()
-                                            }
-                                        }
-                                        mediaPlayerRef = null
-                                        return true
-                                    }
-
-                                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = if (videoReady) 1f else 0f }
+        // خلفية الورشة المتناغمة مع شاشة تسجيل الدخول
+        Image(
+            painter = painterResource(id = R.drawable.bg_intro_store_clean),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = bgAlpha,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to MamoGlassColors.Orange.a(0.22f),
+                            0.50f to MamoGlassColors.CanvasDaylight.a(0.72f),
+                            1.0f to MamoGlassColors.CanvasDaylight.a(0.95f)
+                        )
                     )
+                )
+        )
 
-                    // تدرج ناعم أعلى وأسفل إطار الفيديو لدمج حوافه بالكامل مع الخلفية الفضية
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(28.dp)
-                            .align(Alignment.TopCenter)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color(0xFFDDE1E7), Color.Transparent)
-                                )
-                            )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(28.dp)
-                            .align(Alignment.BottomCenter)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color(0xFFDADEE5))
-                                )
-                            )
-                    )
-                }
+        // طبقة الجزيئات المعدنية الذهبية والصلب المتجمعة نحو الشعار
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(size.width / 2f, size.height * 0.43f)
+            val minDim = minOf(size.width, size.height)
+            particles.forEach { pt ->
+                val localP = ((p - pt.delayFraction) / pt.durationFraction).coerceIn(0f, 1f)
+                if (localP <= 0f) return@forEach
+                val eased = MamoEase.OutCubic.transform(localP)
+                val angle = pt.startAngleRad + eased * pt.swirlTurns * 2f * PI.toFloat()
+                val startR = pt.startRadiusFraction * minDim
+                val endX = pt.targetOffsetRatioX * (minDim * 0.56f)
+                val endY = pt.targetOffsetRatioY * (minDim * 0.56f)
+                val curX = (cos(angle) * startR) * (1f - eased) + endX * eased
+                val curY = (sin(angle) * startR) * (1f - eased) + endY * eased
+                val fadeOut = 1f - seg(p, 0.72f, 0.96f, MamoEase.OutCubic)
+                val alpha = (0.35f + 0.65f * kotlin.math.sin(localP * PI.toFloat())) * fadeOut
+                val tone = if (pt.isSteelTone) Color(0xFFD6CFC5) else MamoGlassColors.GoldGlow
+                drawCircle(
+                    color = tone.a(alpha),
+                    radius = pt.sizeDp.dp.toPx() * (0.65f + 0.35f * (1f - eased)),
+                    center = Offset(c.x + curX, c.y + curY)
+                )
+            }
+
+            // حلقة معدنية ذهبية متوهجة حول الشعار
+            if (ringSweep > 0f) {
+                val ringRadius = (minDim * 0.25f).coerceIn(84.dp.toPx(), 132.dp.toPx())
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        listOf(
+                            MamoGlassColors.OrangeDark.a(0.35f),
+                            MamoGlassColors.GoldGlow.a(0.92f),
+                            MamoGlassColors.GoldSoft.a(0.85f),
+                            MamoGlassColors.Orange.a(0.45f)
+                        ),
+                        center = c
+                    ),
+                    startAngle = -90f + p * 85f,
+                    sweepAngle = 360f * ringSweep,
+                    useCenter = false,
+                    topLeft = Offset(c.x - ringRadius, c.y - ringRadius),
+                    size = Size(ringRadius * 2f, ringRadius * 2f),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                )
             }
         }
 
-        // طبقة التهيئة والبديل الاحترافي (تظهر أثناء التحميل اللحظي أو على الأجهزة غير الداعمة للفيديو)
-        if (!videoReady || videoFailed) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // الشريط العلوي: زر التخطي
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = {
+                        if (!skipped) {
+                            skipped = true
+                            finishIntroOnce()
+                        }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xCC1B1612),
+                    border = BorderStroke(1.dp, MamoGlassColors.GoldGlow.a(0.75f)),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .graphicsLayer { alpha = skipVisibleAlpha.coerceAtLeast(0.15f) }
+                        .testTag("splash_skip_btn")
+                ) {
+                    Text(
+                        text = "تخطي",
+                        color = MamoGlassColors.GoldSoft,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                    )
+                }
+            }
+
+            // الوسط: الشعار المعدني الأصلي + هوية المتجر
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 28.dp)
-                    .graphicsLayer {
-                        alpha = fallbackReveal
-                        val s = 0.90f + 0.10f * fallbackReveal
-                        scaleX = s
-                        scaleY = s
-                    },
+                    .widthIn(max = 460.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(164.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFF6F8FA))
-                        .padding(14.dp),
-                    contentAlignment = Alignment.Center
+                        .size(188.dp)
+                        .graphicsLayer {
+                            val safeReveal = emblemReveal.coerceAtLeast(0.01f)
+                            alpha = emblemReveal.coerceIn(0f, 1f)
+                            val s = 0.72f + 0.28f * safeReveal
+                            scaleX = s
+                            scaleY = s
+                        }
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.emblem_intro_tools),
-                        contentDescription = "شعار متجر خردوات المامو",
-                        contentScale = ContentScale.Fit,
+                    Surface(
+                        shape = CircleShape,
+                        color = MamoGlassColors.FieldSurface,
+                        border = BorderStroke(
+                            width = 2.dp,
+                            brush = Brush.linearGradient(
+                                listOf(
+                                    MamoGlassColors.GoldGlow.a(0.65f + 0.30f * glowPulse),
+                                    MamoGlassColors.Border.a(0.55f),
+                                    MamoGlassColors.Orange.a(0.85f)
+                                )
+                            )
+                        ),
+                        shadowElevation = 14.dp,
+                        modifier = Modifier.size(168.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.emblem_intro_tools),
+                                contentDescription = "شعار متجر خردوات المامو",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "متجر خردوات المامو",
+                        fontFamily = CairoFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 28.sp,
+                        color = MamoGlassColors.GoldSoft,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
+                            .graphicsLayer {
+                                alpha = titleReveal
+                                translationY = (1f - titleReveal) * 14f
+                            }
+                            .testTag("intro_store_title")
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MamoGlassColors.FieldSurface.a(0.90f),
+                        border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.70f)),
+                        modifier = Modifier.graphicsLayer {
+                            alpha = subtitleReveal
+                            translationY = (1f - subtitleReveal) * 10f
+                        }
+                    ) {
+                        Text(
+                            text = "بإدارة أحمد نوار المامو",
+                            fontFamily = CairoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = MamoGlassColors.GoldGlow,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "أدوات ومعدات احترافية لعمل متقن",
+                        fontFamily = CairoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = MamoGlassColors.Hint,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.graphicsLayer { alpha = subtitleReveal }
                     )
                 }
-
-                Text(
-                    text = "متجر خردوات المامو",
-                    fontFamily = CairoFontFamily,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 27.sp,
-                    color = Color(0xFF1F2730),
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = "بإدارة أحمد نوار المامو",
-                    fontFamily = CairoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = Color(0xFF6B5A38),
-                    textAlign = TextAlign.Center
-                )
             }
-        }
 
-        // زر التخطي الواضح في الزاوية العلوية مع ضمان مساحة اللمس 48dp
-        Surface(
-            onClick = {
-                if (!skipped) {
-                    skipped = true
-                    finishIntroOnce()
-                }
-            },
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xCC1E2630),
-            border = BorderStroke(1.dp, Color(0xFFD99B4E).copy(alpha = 0.7f)),
-            shadowElevation = 3.dp,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(16.dp)
-                .minimumInteractiveComponentSize()
-                .graphicsLayer { alpha = skipVisibleAlpha.coerceAtLeast(0.15f) }
-                .testTag("splash_skip_btn")
-        ) {
-            Text(
-                text = "تخطي",
-                color = Color(0xFFF9E6BE),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
-            )
-        }
-
-        // تذييل سفلي رشيق يحمل الهوية وشريط التقدم الفضي-الذهبي
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 32.dp, vertical = 22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "متجر خردوات المامو",
-                fontFamily = CairoFontFamily,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp,
-                color = Color(0xFF28323D).copy(alpha = 0.85f),
-                modifier = Modifier.testTag("intro_store_title")
-            )
-            // شريط تقدم نحيف متزامن
-            Box(
+            // التذييل السفلي: شريط التقدم الذهبي المتناغم مع ألوان شاشة الدخول
+            Column(
                 modifier = Modifier
-                    .width(156.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xFF9EA7B3).copy(alpha = 0.35f))
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    text = "جاري تجهيز المتجر...",
+                    fontFamily = CairoFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp,
+                    color = MamoGlassColors.GoldSoft.a(0.84f)
+                )
                 Box(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(p.coerceIn(0.04f, 1f))
+                        .width(180.dp)
+                        .height(5.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFF25323E), Color(0xFFC89B4B))
+                        .background(MamoGlassColors.Border.a(0.32f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(p.coerceIn(0.05f, 1f))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        MamoGlassColors.OrangeDark,
+                                        MamoGlassColors.Orange,
+                                        MamoGlassColors.GoldGlow
+                                    )
+                                )
                             )
-                        )
-                )
+                    )
+                }
             }
         }
     }
@@ -550,7 +596,6 @@ private fun Stagger(t: Float, a: Float, b: Float, content: @Composable () -> Uni
 fun MamoGlassLoginScreen(
     hasAdmin: Boolean,
     users: List<UserEntity>,
-    firebaseUser: FirebaseUser?,
     digitStyle: DigitStyle,
     storePhone: String,
     isBusy: Boolean,
@@ -558,7 +603,6 @@ fun MamoGlassLoginScreen(
     onToggleDigitStyle: () -> Unit,
     onPinLogin: (userId: String, pin: String) -> Unit,
     onBiometricUnlock: () -> Unit,
-    onGoogleSignInClick: () -> Unit,
     onOpenFirstRunSetup: () -> Unit
 ) {
     val context = LocalContext.current
@@ -913,60 +957,6 @@ fun MamoGlassLoginScreen(
                             text = "إنشاء حساب جديد",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                Stagger(t, 0.48f, 0.92f) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f).height(1.dp).background(MamoGlassColors.Border.a(0.45f)))
-                        Text(
-                            text = "أو",
-                            color = MamoGlassColors.Hint,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
-                        Box(Modifier.weight(1f).height(1.dp).background(MamoGlassColors.Border.a(0.45f)))
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                // زر تسجيل الدخول باستخدام Google
-                Stagger(t, 0.54f, 1.0f) {
-                    OutlinedButton(
-                        onClick = onGoogleSignInClick,
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("glass_login_google_btn"),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = MamoGlassColors.FieldSurface,
-                            contentColor = MamoGlassColors.GoldSoft
-                        )
-                    ) {
-                        Icon(
-                            imageVector = if (firebaseUser != null) Icons.Filled.CloudDone else Icons.Filled.AccountCircle,
-                            contentDescription = null,
-                            tint = if (firebaseUser != null) Color(0xFF4ADE80) else MamoGlassColors.GoldGlow,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = if (firebaseUser != null) {
-                                "مربوط: ${firebaseUser.email ?: "Google"}"
-                            } else {
-                                "تسجيل الدخول باستخدام Google"
-                            },
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

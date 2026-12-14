@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -247,16 +248,25 @@ fun InvoiceColorCategoryTile(
         border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) style.accent else style.borderColor),
         tonalElevation = if (selected) 3.dp else 0.dp,
         modifier = modifier
-            .height(48.dp)
+            .heightIn(min = 50.dp)
             .testTag(filter.tag)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Black,
+                color = if (selected) Color.White else style.accent,
+                maxLines = 1,
+                modifier = Modifier.testTag("${filter.tag}_count")
+            )
+            Spacer(Modifier.height(1.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -265,24 +275,17 @@ fun InvoiceColorCategoryTile(
                     imageVector = style.icon,
                     contentDescription = filter.kind.labelAr,
                     tint = if (selected) Color.White else style.accent,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
                     text = filter.kind.labelAr,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.ExtraBold,
-                    color = if (selected) Color.White else style.accent,
+                    color = if (selected) Color.White.copy(alpha = 0.96f) else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (selected) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

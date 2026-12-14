@@ -402,8 +402,8 @@ fun MoreMenuScreen(
             item {
                 MoreMenuRow(
                     icon = Icons.Filled.Backup,
-                    title = "النسخ الاحتياطي وإدارة السحابة",
-                    subtitle = "إدارة SQLite المحلي، مجلد SAF، وتصدير .db والنسخ التلقائي",
+                    title = "النسخ الاحتياطي وربط Google Drive",
+                    subtitle = "ربط حسابك الشخصي في Google Drive، مجلد SAF، وتصدير .db والنسخ التلقائي",
                     badgeColor = ext.darkCanvasStart
                 ) {
                     onNavigateSub(MoreSubScreen.BACKUP_RESTORE)
@@ -1855,21 +1855,21 @@ fun SettingsScreen(
                 }
             }
 
-            // Security & Optional Google Drive Account
+            // Security & Optional Personal Google Drive Account
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("الأمان وحساب النسخ السحابي (Google Drive)", fontWeight = FontWeight.Bold)
-                    val linkedEmail = prefs.driveAccountEmail.ifBlank { firebaseUser?.email.orEmpty() }
+                    val linkedEmail = prefs.driveAccountEmail
                     Text(
                         text = when {
-                            !prefs.firebaseCloudEnabled -> "النسخ السحابي متوقف افتراضياً (التطبيق يعمل محلياً 100%). يمكنك تفعيله من «النسخ الاحتياطي وإدارة السحابة»."
-                            linkedEmail.isNotBlank() -> "حساب Google Drive المختار: $linkedEmail"
-                            else -> "النسخ السحابي مفعّل — لم يتم اختيار حساب Google بعد"
+                            linkedEmail.isNotBlank() && prefs.firebaseCloudEnabled -> "حساب Google Drive المربوط: $linkedEmail (مفعّل ✓)"
+                            linkedEmail.isNotBlank() -> "حساب Google Drive المربوط: $linkedEmail (متوقف مؤقتاً)"
+                            else -> "يمكن لأي مستخدم ربط حسابه الشخصي في Google Drive للنسخ الاحتياطي المشفر، بينما يعمل التطبيق محلياً 100%."
                         },
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedButton(onClick = onLinkGoogle) {
-                        Text(if (linkedEmail.isNotBlank()) "إدارة حساب Google Drive" else "اختيار وربط حساب Google Drive")
+                        Text(if (linkedEmail.isNotBlank()) "إدارة حساب Google Drive" else "ربط حساب Google Drive للنسخ الاحتياطي")
                     }
                     HorizontalDivider()
                     OutlinedTextField(

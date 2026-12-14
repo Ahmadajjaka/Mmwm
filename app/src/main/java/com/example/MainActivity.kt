@@ -183,7 +183,6 @@ class MainActivity : FragmentActivity() {
             val gateState by sessionViewModel.gateState.collectAsStateWithLifecycle()
             val hasAdmin by sessionViewModel.hasAdmin.collectAsStateWithLifecycle()
             val users by sessionViewModel.activeUsers.collectAsStateWithLifecycle()
-            val firebaseUser by sessionViewModel.firebaseUser.collectAsStateWithLifecycle()
             val isBusy by sessionViewModel.isBusy.collectAsStateWithLifecycle()
             val errorMessage by sessionViewModel.errorMessage.collectAsStateWithLifecycle()
             var seasonalSpec by remember { mutableStateOf(SeasonalThemeResolver.resolveCurrent()) }
@@ -269,10 +268,8 @@ class MainActivity : FragmentActivity() {
                         AuthGateState.FirstRunSetup -> {
                             BackHandler { sessionViewModel.backToLogin() }
                             FirstRunSetupScreen(
-                                firebaseUser = firebaseUser,
                                 isBusy = isBusy,
                                 errorMessage = errorMessage,
-                                onGoogleSignInClick = { sessionViewModel.signInWithGoogle(this@MainActivity) },
                                 onCompleteSetup = { name, pin, rate, biometric ->
                                     sessionViewModel.completeFirstRunSetup(name, pin, rate, biometric)
                                 },
@@ -283,7 +280,6 @@ class MainActivity : FragmentActivity() {
                             MamoGlassLoginScreen(
                                 hasAdmin = hasAdmin,
                                 users = users,
-                                firebaseUser = firebaseUser,
                                 digitStyle = prefs.digitStyle,
                                 storePhone = prefs.storePhone,
                                 isBusy = isBusy,
@@ -295,7 +291,6 @@ class MainActivity : FragmentActivity() {
                                 },
                                 onPinLogin = { uid, pin -> sessionViewModel.loginWithPin(uid, pin) },
                                 onBiometricUnlock = { sessionViewModel.unlockAdminWithBiometric() },
-                                onGoogleSignInClick = { sessionViewModel.signInWithGoogle(this@MainActivity) },
                                 onOpenFirstRunSetup = { sessionViewModel.openFirstRunSetup() }
                             )
                         }
@@ -303,11 +298,9 @@ class MainActivity : FragmentActivity() {
                             MainAppShell(
                                 session = gate.session,
                                 prefs = prefs,
-                                firebaseUser = firebaseUser,
                                 pdfGenerator = pdfGenerator,
                                 backupManager = backupManager,
-                                sessionViewModel = sessionViewModel,
-                                onLinkGoogleClick = { sessionViewModel.signInWithGoogle(this@MainActivity) }
+                                sessionViewModel = sessionViewModel
                             )
                         }
                     }
@@ -327,11 +320,9 @@ class MainActivity : FragmentActivity() {
 private fun MainAppShell(
     session: ActiveSession,
     prefs: AppPreferences,
-    firebaseUser: FirebaseUser?,
     pdfGenerator: PdfInvoiceGenerator,
     backupManager: BackupManager,
-    sessionViewModel: SessionViewModel,
-    onLinkGoogleClick: () -> Unit
+    sessionViewModel: SessionViewModel
 ) {
     val context = LocalContext.current
     val dashVm: DashboardViewModel = hiltViewModel()
@@ -828,7 +819,7 @@ private fun MainAppShell(
                     BackupAndRestoreScreen(
                         dashboardState = dashState,
                         prefs = prefs,
-                        firebaseUser = firebaseUser,
+                        firebaseUser = null,
                         isBusy = dashBusy || portabilityBusy || sessionBusy,
                         backupManager = backupManager,
                         pendingDriveConsent = pendingDriveConsent,
@@ -843,7 +834,7 @@ private fun MainAppShell(
                             moreSubScreen = MoreSubScreen.RESTORE_AND_IMPORT
                         },
                         onRefreshHealth = { dashVm.refreshSqliteHealthAndBackups() },
-                        onLinkGoogle = onLinkGoogleClick,
+                        onLinkGoogle = {},
                         onSetSafFolder = { dashVm.saveSafBackupFolder(it) },
                         onTestSafFolder = { dashVm.testSafFolder() },
                         onRunLocalBackup = { dashVm.runLocalBackup() },
@@ -853,7 +844,6 @@ private fun MainAppShell(
                         },
                         onToggleFirebaseCloud = { enabled ->
                             dashVm.setFirebaseCloudEnabled(enabled)
-                            sessionViewModel.refreshFirebaseUserState()
                         },
                         onDeleteLocalStoreDatabase = {
                             dashVm.deleteLocalStoreDatabase {
@@ -861,9 +851,7 @@ private fun MainAppShell(
                             }
                         },
                         onDeleteFirebaseCloudData = {
-                            dashVm.deleteFirebaseCloudData(accessToken = null) {
-                                sessionViewModel.refreshFirebaseUserState()
-                            }
+                            dashVm.deleteFirebaseCloudData(accessToken = null) {}
                         },
                         onSelectDriveAccount = { email -> dashVm.selectDriveAccount(email, context) },
                         onUnlinkDriveAccount = { dashVm.unlinkDriveAccount() },
@@ -926,7 +914,7 @@ private fun MainAppShell(
                 )
                 MoreSubScreen.SETTINGS -> SettingsScreen(
                     prefs = prefs,
-                    firebaseUser = firebaseUser,
+                    firebaseUser = null,
                     onBack = {
                         backofficeVm.stopBluetoothPrinterScan()
                         moreSubScreen = MoreSubScreen.MENU
@@ -946,7 +934,7 @@ private fun MainAppShell(
                         moreSubScreen = MoreSubScreen.BACKUP_RESTORE
                     },
                     onUpdateAdminPin = { pin, bio ->
-                        backofficeVm.updateAdminSecurity(pin.takeIf { it.isNotBlank() }, bio, firebaseUser)
+                        backofficeVm.updateAdminSecurity(pin.takeIf { it.isNotBlank() }, bio, null)
                     },
                     onToggleLowStockAlerts = { backofficeVm.setLowStockNotificationsEnabled(it) },
                     onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },

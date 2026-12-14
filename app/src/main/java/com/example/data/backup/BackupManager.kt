@@ -82,12 +82,11 @@ class BackupManager @Inject constructor(
         "expenses"
     )
 
-    fun isFirebaseAccountLinked(): Boolean =
-        runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+    fun isFirebaseAccountLinked(): Boolean = false
 
     suspend fun isDriveAccountLinked(): Boolean {
         val prefs = preferencesRepository.preferences.first()
-        return prefs.driveAccountEmail.isNotBlank() || isFirebaseAccountLinked()
+        return prefs.driveAccountEmail.isNotBlank()
     }
 
     suspend fun hasCloudBackupPassphrase(): Boolean {
@@ -97,8 +96,7 @@ class BackupManager @Inject constructor(
 
     suspend fun isCloudEnabledAndLinked(): Boolean {
         val prefs = preferencesRepository.preferences.first()
-        return prefs.firebaseCloudEnabled &&
-            (prefs.driveAccountEmail.isNotBlank() || isFirebaseAccountLinked())
+        return prefs.firebaseCloudEnabled && prefs.driveAccountEmail.isNotBlank()
     }
 
     fun buildChooseGoogleAccountIntent(selectedEmail: String? = null): Intent =

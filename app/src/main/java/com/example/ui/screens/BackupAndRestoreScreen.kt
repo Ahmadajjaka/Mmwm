@@ -219,7 +219,10 @@ fun BackupAndRestoreScreen(
                 .getAuthorizationResultFromIntent(result.data)
             authResult.accessToken
         }.onSuccess { token ->
-            onDriveConsentResult(token, null)
+            onDriveConsentResult(
+                token,
+                if (token.isNullOrBlank()) "تعذر استلام رمز تفويض Google Drive، يرجى المحاولة مرة أخرى." else null
+            )
         }.onFailure { err ->
             onDriveConsentResult(null, BackupManager.mapCloudErrorMessage(err))
         }
@@ -288,8 +291,8 @@ fun BackupAndRestoreScreen(
         if (uri != null) onInspectInvoicesOnlyUri(uri)
     }
 
-    LaunchedEffect(prefs.firebaseCloudEnabled, prefs.driveAccountEmail, firebaseUser?.uid) {
-        if (prefs.firebaseCloudEnabled && (prefs.driveAccountEmail.isNotBlank() || firebaseUser != null)) {
+    LaunchedEffect(prefs.firebaseCloudEnabled, prefs.driveAccountEmail) {
+        if (prefs.firebaseCloudEnabled && prefs.driveAccountEmail.isNotBlank()) {
             onDriveAction(PendingDriveAction.Load, false)
         }
     }
@@ -714,9 +717,9 @@ fun BackupAndRestoreScreen(
                 }
             }
 
-            // 4. Optional Google Drive Cloud Backup (Per-User Google Account + Portable Encryption Password)
+            // 4. Optional Google Drive Cloud Backup (Any User Can Link Their Own Google Drive Account)
             item {
-                val activeDriveEmail = prefs.driveAccountEmail.ifBlank { firebaseUser?.email.orEmpty() }
+                val activeDriveEmail = prefs.driveAccountEmail
                 val hasSavedPassphrase = prefs.cloudBackupPassphrase.trim().length >= BackupManager.MIN_CLOUD_PASSPHRASE_LENGTH
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -739,7 +742,7 @@ fun BackupAndRestoreScreen(
                             )
                         }
                         Text(
-                            "يعمل التطبيق محلياً 100%. عند التفعيل، يختار كل مستخدم حساب Google الموجود على هاتفه بحرية ويحمي النسخة بكلمة سر يحددها لاستعادتها على أي جهاز.",
+                            "يعمل التطبيق محلياً 100%. يستطيع كل مستخدم ربط حساب Google Drive الموجود على هاتفه للنسخ الاحتياطي المشفر واستعادته على أي جهاز دون تسجيل دخول Firebase.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -753,12 +756,72 @@ fun BackupAndRestoreScreen(
                             )
                         }
 
-                        Button(
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("حساب Google Drive الشخصي", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (activeDriveEmail.isNotBlank()) activeDriveEmail else "لم يُختر حساب من الهاتف بعد",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (activeDriveEmail.isNotBlank()) ext.profit else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            StatusPill(
+                                label = when {
+                                    activeDriveEmail.isBlank() -> "غير مرتبط"
+                                    dashboardState.driveAuthorized -> "مصرح به ✓"
+                                    else -> "بانتظار الصلاحية"
+                                },
+                                containerColor = if (dashboardState.driveAuthorized) ext.profitContainer else ext.warningContainer,
+                                contentColor = if (dashboardState.driveAuthorized) ext.profit else ext.warning
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        googleAccountPickerLauncher.launch(
+                                            backupManager.buildChooseGoogleAccountIntent(
+                                                prefs.driveAccountEmail.takeIf { it.isNotBlank() }
+                                            )
+                                        )
+                                    }.onFailure { err ->
+                                        onDriveConsentResult(null, "تعذر فتح منتقي حسابات Google: ${err.localizedMessage}")
+                                    }
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("pick_drive_account_btn")
+                            ) {
+                                Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (activeDriveEmail.isBlank()) "ربط حساب Google Drive" else "تغيير حساب Drive",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (activeDriveEmail.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = onUnlinkDriveAccount,
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.loss),
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("unlink_drive_account_btn")
+                                ) {
+                                    Icon(Icons.Filled.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("فك الربط")
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
                             onClick = { onToggleFirebaseCloud(!prefs.firebaseCloudEnabled) },
                             enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (prefs.firebaseCloudEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-                            ),
                             modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("toggle_firebase_cloud_btn")
                         ) {
                             Icon(
@@ -770,70 +833,7 @@ fun BackupAndRestoreScreen(
                             Text(if (prefs.firebaseCloudEnabled) "إيقاف النسخ عبر Google Drive" else "تفعيل النسخ عبر Google Drive")
                         }
 
-                        if (prefs.firebaseCloudEnabled) {
-                            HorizontalDivider()
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("حساب Google للنسخ الاحتياطي", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        text = if (activeDriveEmail.isNotBlank()) activeDriveEmail else "لم يُختر حساب من الهاتف بعد",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (activeDriveEmail.isNotBlank()) ext.profit else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                StatusPill(
-                                    label = when {
-                                        activeDriveEmail.isBlank() -> "غير مرتبط"
-                                        dashboardState.driveAuthorized -> "مصرح به ✓"
-                                        else -> "بانتظار الصلاحية"
-                                    },
-                                    containerColor = if (dashboardState.driveAuthorized) ext.profitContainer else ext.warningContainer,
-                                    contentColor = if (dashboardState.driveAuthorized) ext.profit else ext.warning
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = {
-                                        runCatching {
-                                            googleAccountPickerLauncher.launch(
-                                                backupManager.buildChooseGoogleAccountIntent(
-                                                    prefs.driveAccountEmail.takeIf { it.isNotBlank() }
-                                                )
-                                            )
-                                        }.onFailure { err ->
-                                            onDriveConsentResult(null, "تعذر فتح منتقي حسابات Google: ${err.localizedMessage}")
-                                        }
-                                    },
-                                    enabled = !isBusy,
-                                    modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("pick_drive_account_btn")
-                                ) {
-                                    Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        if (activeDriveEmail.isBlank()) "اختيار حساب Google" else "تغيير الحساب",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (activeDriveEmail.isNotBlank()) {
-                                    OutlinedButton(
-                                        onClick = onUnlinkDriveAccount,
-                                        enabled = !isBusy,
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.loss),
-                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("unlink_drive_account_btn")
-                                    ) {
-                                        Icon(Icons.Filled.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("فك الربط")
-                                    }
-                                }
-                            }
-
+                        if (prefs.firebaseCloudEnabled || activeDriveEmail.isNotBlank()) {
                             HorizontalDivider()
 
                             Row(
@@ -956,10 +956,10 @@ fun BackupAndRestoreScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "خطوات الربط:\n" +
-                                        "1. اضغط «اختيار حساب Google» وحدد أي حساب Google موجود في الهاتف.\n" +
-                                        "2. احفظ كلمة سر التشفير ثم اضغط «ربط Drive» ومنح صلاحية الحفظ.\n" +
-                                        "3. للمطور: لإتاحة الربط لكل المستخدمين على أي هاتف، فعّل Google Drive API وحوّل شاشة OAuth إلى Production مع مطابقة SHA-1 بالأسفل.",
+                                    text = "خطوات ربط Google Drive لأي جهاز:\n" +
+                                        "1. اضغط «ربط حساب Google Drive» وحدد أي حساب Google موجود في الهاتف.\n" +
+                                        "2. احفظ كلمة سر التشفير ثم امنح صلاحية الحفظ في Google Drive عند الطلب.\n" +
+                                        "3. ملاحظة النشر: لإتاحة الربط لكل من يثبت التطبيق على أي هاتف، فعّل Google Drive API وأنشئ OAuth Android Client ببصمة SHA-1 للتطبيق وحوّل شاشة OAuth إلى Production.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(10.dp)
@@ -978,7 +978,7 @@ fun BackupAndRestoreScreen(
                         ) {
                             Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("فك الارتباط السحابي وإيقافه (دون مساس بالمحلي)")
+                            Text("فك الارتباط بحساب Google Drive وإيقافه (دون مساس بالمحلي)")
                         }
                     }
                 }
@@ -1141,7 +1141,7 @@ fun BackupAndRestoreScreen(
             }
 
             if (prefs.firebaseCloudEnabled &&
-                (prefs.driveAccountEmail.isNotBlank() || firebaseUser != null) &&
+                prefs.driveAccountEmail.isNotBlank() &&
                 dashboardState.driveBackups.isNotEmpty()
             ) {
                 item {
@@ -1460,15 +1460,15 @@ fun BackupAndRestoreScreen(
         )
     }
 
-    // Double Confirmation 1/2: Delete Firebase Cloud Data (Local SQLite Untouched)
+    // Double Confirmation 1/2: Unlink & Disable Google Drive Cloud Backup (Local SQLite Untouched)
     if (firebaseWipeStep == 1) {
         AlertDialog(
             onDismissRequest = { firebaseWipeStep = 0 },
             modifier = Modifier.testTag("wipe_firebase_step1_dialog"),
             icon = { Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = ext.warning) },
-            title = { Text("تحذير: حذف بيانات فايربيس (خطوة 1 من 2)") },
+            title = { Text("تحذير: فك ربط Google Drive (خطوة 1 من 2)") },
             text = {
-                Text("سيتم إلغاء ربط حساب Google/Firebase وإيقاف الاتصال السحابي وإزالة أي نسخ مرتبطة إن وُجدت، مع الحفاظ التام على جميع بيانات المتجر المحلية في SQLite بنسبة 100%.")
+                Text("سيتم إلغاء ربط حساب Google Drive وإيقاف النسخ السحابي، مع الحفاظ التام على جميع بيانات المتجر المحلية في SQLite بنسبة 100%.")
             },
             confirmButton = {
                 Button(
@@ -1486,9 +1486,9 @@ fun BackupAndRestoreScreen(
             onDismissRequest = { firebaseWipeStep = 0 },
             modifier = Modifier.testTag("wipe_firebase_step2_dialog"),
             icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = ext.loss) },
-            title = { Text("التأكيد النهائي لحذف بيانات فايربيس (2 من 2)") },
+            title = { Text("التأكيد النهائي لفك ربط Google Drive (2 من 2)") },
             text = {
-                Text("هل تؤكد حذف ارتباط Firebase وإيقاف السحابة؟ لن تتأثر قاعدة البيانات المحلية أبداً.")
+                Text("هل تؤكد فك ارتباط حساب Google Drive وإيقاف النسخ السحابي؟ لن تتأثر قاعدة البيانات المحلية أبداً.")
             },
             confirmButton = {
                 Button(

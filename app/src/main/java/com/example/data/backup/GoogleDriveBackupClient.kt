@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
 import kotlinx.coroutines.Dispatchers
@@ -134,6 +136,21 @@ class GoogleDriveBackupClient private constructor(
         context: Context,
         accountEmail: String? = null
     ): DriveAuthState = withContext(Dispatchers.Main) {
+        val playStatus = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        }.getOrDefault(ConnectionResult.SUCCESS)
+        if (playStatus != ConnectionResult.SUCCESS) {
+            val reason = when (playStatus) {
+                ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED ->
+                    "خدمات Google Play تحتاج إلى تحديث على هذا الهاتف لربط حساب Google Drive."
+                ConnectionResult.SERVICE_DISABLED ->
+                    "خدمات Google Play معطّلة على هذا الهاتف. فعّلها من الإعدادات أو استخدم النسخ المحلي."
+                else ->
+                    "خدمات Google Play غير متوفرة على هذا الجهاز لربط Google Drive. يمكنك استخدام النسخ المحلي (SAF و JSON)."
+            }
+            throw DriveApiException(401, reason)
+        }
+
         val builder = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(SCOPE_DRIVE_FILE)))
         val targetEmail = accountEmail?.trim().orEmpty()

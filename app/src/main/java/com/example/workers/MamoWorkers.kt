@@ -61,9 +61,7 @@ class AutoBackupWorker @AssistedInject constructor(
             null
         }
 
-        val hasDriveAccount =
-            prefs.driveAccountEmail.isNotBlank() ||
-                backupManager.isFirebaseAccountLinked()
+        val hasDriveAccount = prefs.driveAccountEmail.isNotBlank()
 
         val hasPassphrase =
             prefs.cloudBackupPassphrase.trim().length >=

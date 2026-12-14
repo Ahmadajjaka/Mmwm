@@ -627,6 +627,8 @@ private fun CategoryProductsStoreView(
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                 )
                             }

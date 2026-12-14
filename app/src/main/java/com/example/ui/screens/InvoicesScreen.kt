@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,9 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -332,6 +335,86 @@ fun InvoicesScreen(
         }
     }
 
+    val statusCounts = remember(
+        selectedTab,
+        uiState.salesInvoices,
+        uiState.purchaseInvoices,
+        normalizedQuery,
+        activeTypeFilter,
+        dateFilterMode,
+        selectedDateKey,
+        customerById,
+        supplierById,
+        cashLedger
+    ) {
+        var paidCount = 0
+        var debtCount = 0
+        var allCount = 0
+
+        if (selectedTab == 0 || selectedTab == 3) {
+            uiState.salesInvoices.forEach { inv ->
+                val custPhone = inv.customerId?.let { customerById[it]?.phone }.orEmpty()
+                val st = cashLedger.invoiceStatuses[inv.id]
+                val effectiveStatus = st?.effectivePaymentStatus ?: inv.paymentStatus
+                val colorKind = resolveSaleColorKind(inv, st)
+                val matchQ = normalizedQuery.isBlank() ||
+                    inv.invoiceNumber.toString().contains(normalizedQuery) ||
+                    NumberFormatter.normalizeArabicForSearch(inv.customerName).contains(normalizedQuery) ||
+                    NumberFormatter.normalizeArabicForSearch(inv.userName).contains(normalizedQuery) ||
+                    custPhone.contains(normalizedQuery)
+                val matchType = when (activeTypeFilter) {
+                    null -> true
+                    InvoiceTypeFilter.SALE -> colorKind == InvoiceColorKind.SALE
+                    InvoiceTypeFilter.PURCHASE -> false
+                    InvoiceTypeFilter.INSTALLMENT -> colorKind == InvoiceColorKind.INSTALLMENT
+                    InvoiceTypeFilter.DEBT -> colorKind == InvoiceColorKind.DEBT
+                }
+                val matchDate = matchesInvoiceDate(
+                    timestamp = inv.createdAt,
+                    mode = dateFilterMode,
+                    selectedDateKey = selectedDateKey,
+                    todayKey = todayKey,
+                    weekKeys = weekKeys
+                )
+                if (matchQ && matchType && matchDate) {
+                    allCount++
+                    if (effectiveStatus == "PAID") paidCount++ else debtCount++
+                }
+            }
+        }
+
+        if (selectedTab == 1 || selectedTab == 3) {
+            uiState.purchaseInvoices.forEach { inv ->
+                val supPhone = inv.supplierId?.let { supplierById[it]?.phone }.orEmpty()
+                val settlementKind = resolvePurchaseSettlementKind(inv)
+                val matchQ = normalizedQuery.isBlank() ||
+                    inv.invoiceNumber.toString().contains(normalizedQuery) ||
+                    NumberFormatter.normalizeArabicForSearch(inv.supplierName).contains(normalizedQuery) ||
+                    supPhone.contains(normalizedQuery)
+                val matchType = when (activeTypeFilter) {
+                    null -> true
+                    InvoiceTypeFilter.SALE -> false
+                    InvoiceTypeFilter.PURCHASE -> true
+                    InvoiceTypeFilter.INSTALLMENT -> settlementKind == InvoiceColorKind.INSTALLMENT
+                    InvoiceTypeFilter.DEBT -> settlementKind == InvoiceColorKind.DEBT
+                }
+                val matchDate = matchesInvoiceDate(
+                    timestamp = inv.createdAt,
+                    mode = dateFilterMode,
+                    selectedDateKey = selectedDateKey,
+                    todayKey = todayKey,
+                    weekKeys = weekKeys
+                )
+                if (matchQ && matchType && matchDate) {
+                    allCount++
+                    if (inv.paymentStatus == "PAID") paidCount++ else debtCount++
+                }
+            }
+        }
+
+        Triple(allCount, paidCount, debtCount)
+    }
+
     fun selectColorTile(tile: InvoiceTypeFilter) {
         val nextFilter = if (activeTypeFilter == tile) null else tile
         activeTypeFilter = nextFilter
@@ -403,7 +486,7 @@ fun InvoicesScreen(
                 .background(ext.softSheetBg)
                 .testTag(if (selectedTab == 3) "invoices_all_list" else "invoices_main_list"),
             contentPadding = PaddingValues(bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // 1) الرأس الداكن الموحّد القابل للتمرير (العنوان + أزرار التصدير/الاستيراد + المربعات اللونية + شريط البحث)
             item(key = "invoices_dark_header") {
@@ -422,8 +505,8 @@ fun InvoicesScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -580,7 +663,7 @@ fun InvoicesScreen(
                                 if (activeTypeFilter == InvoiceTypeFilter.PURCHASE) activeTypeFilter = null
                             },
                             text = { Text("المبيعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.testTag("invoices_tab_sales")
+                            modifier = Modifier.height(42.dp).testTag("invoices_tab_sales")
                         )
                         Tab(
                             selected = selectedTab == 1,
@@ -589,7 +672,7 @@ fun InvoicesScreen(
                                 if (activeTypeFilter == InvoiceTypeFilter.SALE) activeTypeFilter = null
                             },
                             text = { Text("المشتريات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.testTag("invoices_tab_purchases")
+                            modifier = Modifier.height(42.dp).testTag("invoices_tab_purchases")
                         )
                         Tab(
                             selected = selectedTab == 2,
@@ -598,13 +681,13 @@ fun InvoicesScreen(
                                 activeTypeFilter = null
                             },
                             text = { Text("المرتجعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.testTag("invoices_tab_returns")
+                            modifier = Modifier.height(42.dp).testTag("invoices_tab_returns")
                         )
                         Tab(
                             selected = selectedTab == 3,
                             onClick = { selectedTab = 3 },
                             text = { Text("الكل", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.testTag("invoices_tab_all")
+                            modifier = Modifier.height(42.dp).testTag("invoices_tab_all")
                         )
                     }
 
@@ -641,20 +724,45 @@ fun InvoicesScreen(
                         }
                     }
 
-                    // فلاتر التاريخ + فلاتر الحالة في شريط تمرير أفقي موحد لتوفير مساحة الرأس
+                    // فلاتر التاريخ + فلاتر الحالة مع الأرقام أعلى المدفوع والدين
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (selectedTab != 2) {
                             item {
-                                FilterChip(selected = statusFilter == "ALL", onClick = { statusFilter = "ALL" }, label = { Text("كل الحالات") })
+                                InvoiceStatusCountChip(
+                                    label = "كل الحالات",
+                                    count = statusCounts.first,
+                                    selected = statusFilter == "ALL",
+                                    accent = Color(0xFF0F766E),
+                                    countTag = "invoice_status_count_all",
+                                    chipTag = "invoice_status_chip_all",
+                                    onClick = { statusFilter = "ALL" }
+                                )
                             }
                             item {
-                                FilterChip(selected = statusFilter == "PAID", onClick = { statusFilter = "PAID" }, label = { Text("مدفوعة") })
+                                InvoiceStatusCountChip(
+                                    label = "مدفوعة",
+                                    count = statusCounts.second,
+                                    selected = statusFilter == "PAID",
+                                    accent = Color(0xFF15803D),
+                                    countTag = "invoice_status_count_paid",
+                                    chipTag = "invoice_status_chip_paid",
+                                    onClick = { statusFilter = "PAID" }
+                                )
                             }
                             item {
-                                FilterChip(selected = statusFilter == "DEBT", onClick = { statusFilter = "DEBT" }, label = { Text("دين وتقسيط") })
+                                InvoiceStatusCountChip(
+                                    label = "دين وتقسيط",
+                                    count = statusCounts.third,
+                                    selected = statusFilter == "DEBT",
+                                    accent = Color(0xFFDC2626),
+                                    countTag = "invoice_status_count_debt",
+                                    chipTag = "invoice_status_chip_debt",
+                                    onClick = { statusFilter = "DEBT" }
+                                )
                             }
                         }
                         item {
@@ -1180,6 +1288,56 @@ fun InvoicesScreen(
                     ) { Text("تثبيت المرتجع") }
                 },
                 dismissButton = { TextButton(onClick = { returnTargetSale = null }) { Text("إلغاء") } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun InvoiceStatusCountChip(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    accent: Color,
+    countTag: String,
+    chipTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) accent else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) accent else accent.copy(alpha = 0.42f)
+        ),
+        shadowElevation = if (selected) 2.dp else 0.dp,
+        modifier = Modifier
+            .widthIn(min = 72.dp)
+            .heightIn(min = 40.dp)
+            .testTag(chipTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Black,
+                color = if (selected) Color.White else accent,
+                maxLines = 1,
+                modifier = Modifier.testTag(countTag)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (selected) Color.White.copy(alpha = 0.95f) else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
             )
         }
     }

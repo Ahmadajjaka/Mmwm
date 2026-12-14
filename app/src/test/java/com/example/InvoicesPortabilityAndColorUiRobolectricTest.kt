@@ -437,9 +437,15 @@ class InvoicesPortabilityAndColorUiRobolectricTest {
 
         // All 4 color-coded category tiles & selective export/import actions must be visible
         composeRule.onNodeWithTag("invoice_type_chip_sale").assertExists()
+        composeRule.onNodeWithTag("invoice_type_chip_sale_count", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("invoice_type_chip_purchase").assertExists()
         composeRule.onNodeWithTag("invoice_type_chip_installment").assertExists()
         composeRule.onNodeWithTag("invoice_type_chip_debt").assertExists()
+        composeRule.onNodeWithTag("invoice_type_chip_debt_count", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("invoice_status_chip_paid").assertExists()
+        composeRule.onNodeWithTag("invoice_status_count_paid", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("invoice_status_chip_debt").assertExists()
+        composeRule.onNodeWithTag("invoice_status_count_debt", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("invoices_export_only_btn").assertExists()
         composeRule.onNodeWithTag("invoices_import_only_btn").assertExists()
 
@@ -545,11 +551,11 @@ class InvoicesPortabilityAndColorUiRobolectricTest {
         composeRule.onNodeWithText("فاتورة #5002").assertIsDisplayed()
         assertTrue(loadedIds.contains("s-2"))
 
-        // Verify bundled splash intro MP4 resource exists
-        context.resources.openRawResource(R.raw.mamo_splash_intro).use { stream ->
-            val buf = ByteArray(16)
-            val read = stream.read(buf)
-            assertTrue(read >= 8)
+        // Verify original splash intro SFX resource exists
+        context.resources.openRawResource(R.raw.intro_sfx).use { stream ->
+            val buf = ByteArray(4)
+            assertEquals(4, stream.read(buf))
+            assertEquals("RIFF", String(buf, Charsets.US_ASCII))
         }
     }
 

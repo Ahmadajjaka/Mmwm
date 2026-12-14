@@ -637,10 +637,8 @@ private fun DaytimePhotoBanner(
 
 @Composable
 fun FirstRunSetupScreen(
-    firebaseUser: FirebaseUser?,
     isBusy: Boolean,
     errorMessage: String?,
-    onGoogleSignInClick: () -> Unit,
     onCompleteSetup: (adminName: String, pin: String, rate: Double, biometric: Boolean) -> Unit,
     onBackToWelcome: (() -> Unit)? = null
 ) {
@@ -769,59 +767,6 @@ fun FirstRunSetupScreen(
                 }
             }
 
-            // Firebase Auth Google Sign-In for Encrypted Cloud Backups (Render + Google Drive)
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DaylightSurface),
-                border = BorderStroke(1.dp, DaylightBorder),
-                shape = RoundedCornerShape(20.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "التحقق عبر حساب Google (Render + Google Drive)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = RoyalNavy,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "كل عمليات المتجر تعمل محلياً على SQLite دون إنترنت. ربط حساب Google يُستخدم للتحقق من الهوية عند رفع واستعادة النسخ الاحتياطية المشفرة على خادم Render و Google Drive.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RoyalNavySoft
-                    )
-                    if (firebaseUser != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudDone,
-                                contentDescription = "مربوط",
-                                tint = EmeraldAccent
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "تم الربط: ${firebaseUser.email ?: firebaseUser.uid}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = EmeraldAccent
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = onGoogleSignInClick,
-                            enabled = !isBusy,
-                            border = BorderStroke(1.dp, RoyalNavy.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .testTag("setup_google_signin_button")
-                        ) {
-                            Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = RoyalNavy)
-                            Spacer(Modifier.width(8.dp))
-                            Text("تسجيل الدخول بحساب Google (للنسخ الاحتياطي)", color = RoyalNavy)
-                        }
-                    }
-                }
-            }
-
             val err = localValidationError ?: errorMessage
             AnimatedVisibility(visible = err != null, enter = fadeIn()) {
                 Surface(
@@ -879,8 +824,6 @@ fun PinLoginScreen(
     errorMessage: String?,
     onPinLogin: (userId: String, pin: String) -> Unit,
     onBiometricUnlock: () -> Unit,
-    firebaseUser: FirebaseUser? = null,
-    onGoogleSignInClick: (() -> Unit)? = null,
     onBackToWelcome: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -915,7 +858,7 @@ fun PinLoginScreen(
         ) {
             DaytimePhotoBanner(
                 title = "تسجيل الدخول",
-                subtitle = "اختر الحساب وأدخل رمز PIN للعمل أو اربط Google للنسخ السحابي",
+                subtitle = "اختر الحساب وأدخل رمز PIN للدخول إلى المتجر",
                 onBackToWelcome = onBackToWelcome
             )
 
@@ -1088,40 +1031,6 @@ fun PinLoginScreen(
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
                     } else {
                         Text("دخول للمتجر", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            if (onGoogleSignInClick != null) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = DaylightSurface,
-                    border = BorderStroke(1.dp, DaylightBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(
-                                imageVector = if (firebaseUser != null) Icons.Filled.CloudDone else Icons.Filled.AccountCircle,
-                                contentDescription = null,
-                                tint = if (firebaseUser != null) EmeraldAccent else RoyalNavySoft
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = firebaseUser?.email ?: "حساب Google للنسخ السحابي (Render / Drive)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = RoyalNavy
-                            )
-                        }
-                        if (firebaseUser == null) {
-                            TextButton(onClick = onGoogleSignInClick, enabled = !isBusy) {
-                                Text("ربط Google", color = EmeraldAccent, fontWeight = FontWeight.Bold)
-                            }
-                        }
                     }
                 }
             }

@@ -1,6 +1,5 @@
 package com.example.ui.viewmodel
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.UserEntity
@@ -12,7 +11,6 @@ import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.domain.model.ProfitFormulaMode
 import com.example.ui.theme.ThemeMode
-import com.google.firebase.auth.FirebaseUser
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -54,9 +52,6 @@ class SessionViewModel @Inject constructor(
     private val _hasAdmin = MutableStateFlow(false)
     val hasAdmin: StateFlow<Boolean> = _hasAdmin.asStateFlow()
 
-    private val _firebaseUser = MutableStateFlow<FirebaseUser?>(null)
-    val firebaseUser: StateFlow<FirebaseUser?> = _firebaseUser.asStateFlow()
-
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -75,35 +70,6 @@ class SessionViewModel @Inject constructor(
             cachedHasAdmin = adminExists
             _hasAdmin.value = adminExists
             hasAdminLoaded.complete(adminExists)
-
-            val prefs = withContext(Dispatchers.IO) { preferencesRepository.preferences.first() }
-            if (prefs.firebaseCloudEnabled) {
-                _firebaseUser.value = authRepository.getCurrentFirebaseUser()
-                if (adminExists && _firebaseUser.value == null) {
-                    val adminLinked = withContext(Dispatchers.IO) {
-                        authRepository.getAdminUser()?.firebaseUid != null
-                    }
-                    if (adminLinked) {
-                        val silentUser = withContext(Dispatchers.IO) {
-                            authRepository.attemptSilentGoogleSignIn()
-                        }
-                        if (silentUser != null) _firebaseUser.value = silentUser
-                    }
-                }
-            } else {
-                _firebaseUser.value = null
-            }
-        }
-    }
-
-    fun refreshFirebaseUserState() {
-        viewModelScope.launch {
-            val prefs = withContext(Dispatchers.IO) { preferencesRepository.preferences.first() }
-            _firebaseUser.value = if (prefs.firebaseCloudEnabled) {
-                authRepository.getCurrentFirebaseUser()
-            } else {
-                null
-            }
         }
     }
 
@@ -155,27 +121,6 @@ class SessionViewModel @Inject constructor(
         _statusMessage.value = null
     }
 
-    fun signInWithGoogle(activityContext: Context) {
-        viewModelScope.launch {
-            _isBusy.value = true
-            _errorMessage.value = null
-            _statusMessage.value = null
-            preferencesRepository.setFirebaseCloudEnabled(true)
-            authRepository.signInWithGoogle(activityContext)
-                .onSuccess { user ->
-                    _firebaseUser.value = user
-                    preferencesRepository.recordCloudError("")
-                    _statusMessage.value = "تم ربط حساب Google (${user.email ?: user.uid}) بنجاح ✓"
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "فشل تسجيل الدخول السحابي"
-                    _errorMessage.value = msg
-                    preferencesRepository.recordCloudError(msg)
-                }
-            _isBusy.value = false
-        }
-    }
-
     fun completeFirstRunSetup(
         adminName: String,
         pin: String,
@@ -190,7 +135,7 @@ class SessionViewModel @Inject constructor(
                 pin = pin,
                 initialExchangeRate = initialExchangeRate,
                 biometricEnabled = biometricEnabled,
-                firebaseUser = _firebaseUser.value
+                firebaseUser = null
             ).onSuccess {
                 cachedHasAdmin = true
                 _hasAdmin.value = true

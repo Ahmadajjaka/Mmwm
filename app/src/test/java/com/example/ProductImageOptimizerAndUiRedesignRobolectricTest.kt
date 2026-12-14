@@ -505,6 +505,8 @@ class ProductImageOptimizerAndUiRedesignRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("إدارة المخزون").assertIsDisplayed()
+        composeRule.onNodeWithTag("inventory_category_pager").assertIsDisplayed()
+        composeRule.onNodeWithTag("inventory_products_list").assertIsDisplayed()
         composeRule.onNodeWithTag("inventory_add_fab").assertIsDisplayed()
         composeRule.onNodeWithTag("inventory_search_input").assertIsDisplayed()
         composeRule.onNodeWithText("مثقاب ديوالت احترافي").assertIsDisplayed()
