@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -73,11 +74,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -88,6 +91,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -296,20 +300,47 @@ fun MamoGlassSplashScreen(
 
     val p = progress.value
     val exitAlpha = 1f - seg(p, 0.92f, 1.0f, MamoEase.OutCubic)
-    val bgAlpha = 0.16f + 0.18f * seg(p, 0.0f, 0.35f, MamoEase.OutCubic)
-    val emblemReveal = seg(p, 0.12f, 0.46f, MamoEase.OutBack)
-    val ringSweep = seg(p, 0.10f, 0.52f, MamoEase.OutCubic)
-    val titleReveal = seg(p, 0.32f, 0.60f, MamoEase.OutCubic)
-    val subtitleReveal = seg(p, 0.44f, 0.72f, MamoEase.OutCubic)
-    val glowPulse = 0.55f + 0.45f * kotlin.math.sin(p * PI.toFloat() * 3.5f).coerceIn(0f, 1f)
-    val skipVisibleAlpha = seg(p, 0.04f, 0.15f, MamoEase.OutCubic) * exitAlpha
+    val bgAlpha = 0.20f + 0.24f * seg(p, 0.0f, 0.42f, MamoEase.OutCubic)
+    val bgScale = 1.10f - 0.09f * seg(p, 0.0f, 0.90f, MamoEase.OutCubic)
+
+    val emblemReveal = seg(p, 0.08f, 0.40f, MamoEase.OutBack)
+    val emblemTwist = (1f - seg(p, 0.08f, 0.42f, MamoEase.OutCubic)) * -20f
+    val emblemFloatY = kotlin.math.sin((p - 0.35f).coerceAtLeast(0f) * PI.toFloat() * 4.5f) * 4f
+    val shockwave = seg(p, 0.20f, 0.46f, MamoEase.OutCubic)
+
+    val ringSweep = seg(p, 0.12f, 0.52f, MamoEase.OutCubic)
+    val outerDialReveal = seg(p, 0.18f, 0.56f, MamoEase.OutCubic)
+
+    val titleReveal = seg(p, 0.19f, 0.25f, MamoEase.OutCubic)
+    val titleTypeProgress = seg(p, 0.20f, 0.52f, LinearEasing)
+    val titleScaleReveal = seg(p, 0.20f, 0.54f, MamoEase.OutBack)
+    val dividerReveal = seg(p, 0.44f, 0.68f, MamoEase.OutCubic)
+    val badgeReveal = seg(p, 0.50f, 0.72f, MamoEase.OutBack)
+    val taglineReveal = seg(p, 0.58f, 0.78f, MamoEase.OutCubic)
+
+    val sheenOne = seg(p, 0.36f, 0.60f, MamoEase.InOutSine)
+    val sheenTwo = seg(p, 0.72f, 0.92f, MamoEase.InOutSine)
+    val titleShimmer = seg(p, 0.48f, 0.90f, MamoEase.InOutSine)
+    val glowPulse = 0.55f + 0.45f * kotlin.math.sin(p * PI.toFloat() * 4f).coerceIn(0f, 1f)
+    val skipVisibleAlpha = 0.92f * exitAlpha
 
     val darkGoldBackdrop = Brush.verticalGradient(
         colorStops = arrayOf(
-            0.0f to Color(0xFF1B140E),
-            0.42f to MamoGlassColors.CanvasDaylight,
-            0.80f to Color(0xFF19130D),
+            0.0f to Color(0xFF1D150E),
+            0.38f to MamoGlassColors.CanvasDaylight,
+            0.76f to Color(0xFF1A130D),
             1.0f to MamoGlassColors.CanvasDaylight
+        )
+    )
+
+    val shimmerCenter = (-0.25f + titleShimmer * 1.5f).coerceIn(0.02f, 0.98f)
+    val titleMetallicBrush = Brush.horizontalGradient(
+        colorStops = arrayOf(
+            0.0f to MamoGlassColors.Orange,
+            (shimmerCenter - 0.18f).coerceIn(0.01f, 0.96f) to MamoGlassColors.GoldSoft,
+            shimmerCenter to Color(0xFFFFFAEB),
+            (shimmerCenter + 0.18f).coerceIn(0.04f, 0.99f) to MamoGlassColors.GoldGlow,
+            1.0f to MamoGlassColors.OrangeDark
         )
     )
 
@@ -320,74 +351,35 @@ fun MamoGlassSplashScreen(
             .graphicsLayer { alpha = exitAlpha }
             .testTag("mamo_intro_root")
     ) {
-        // خلفية الورشة المتناغمة مع شاشة تسجيل الدخول
+        // خلفية الورشة الدافئة مع حركة تقريب سينمائية هادئة
         Image(
             painter = painterResource(id = R.drawable.bg_intro_store_clean),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             alpha = bgAlpha,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = bgScale
+                    scaleY = bgScale
+                }
         )
+
+        // إضاءة دائرية ذهبية من مصباح الورشة العلوي + تظليل الحواف
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to MamoGlassColors.Orange.a(0.22f),
-                            0.50f to MamoGlassColors.CanvasDaylight.a(0.72f),
-                            1.0f to MamoGlassColors.CanvasDaylight.a(0.95f)
+                            0.0f to MamoGlassColors.GoldGlow.a(0.16f + 0.08f * glowPulse),
+                            0.42f to MamoGlassColors.Orange.a(0.10f),
+                            0.72f to MamoGlassColors.CanvasDaylight.a(0.76f),
+                            1.0f to MamoGlassColors.CanvasDaylight.a(0.96f)
                         )
                     )
                 )
         )
-
-        // طبقة الجزيئات المعدنية الذهبية والصلب المتجمعة نحو الشعار
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val c = Offset(size.width / 2f, size.height * 0.43f)
-            val minDim = minOf(size.width, size.height)
-            particles.forEach { pt ->
-                val localP = ((p - pt.delayFraction) / pt.durationFraction).coerceIn(0f, 1f)
-                if (localP <= 0f) return@forEach
-                val eased = MamoEase.OutCubic.transform(localP)
-                val angle = pt.startAngleRad + eased * pt.swirlTurns * 2f * PI.toFloat()
-                val startR = pt.startRadiusFraction * minDim
-                val endX = pt.targetOffsetRatioX * (minDim * 0.56f)
-                val endY = pt.targetOffsetRatioY * (minDim * 0.56f)
-                val curX = (cos(angle) * startR) * (1f - eased) + endX * eased
-                val curY = (sin(angle) * startR) * (1f - eased) + endY * eased
-                val fadeOut = 1f - seg(p, 0.72f, 0.96f, MamoEase.OutCubic)
-                val alpha = (0.35f + 0.65f * kotlin.math.sin(localP * PI.toFloat())) * fadeOut
-                val tone = if (pt.isSteelTone) Color(0xFFD6CFC5) else MamoGlassColors.GoldGlow
-                drawCircle(
-                    color = tone.a(alpha),
-                    radius = pt.sizeDp.dp.toPx() * (0.65f + 0.35f * (1f - eased)),
-                    center = Offset(c.x + curX, c.y + curY)
-                )
-            }
-
-            // حلقة معدنية ذهبية متوهجة حول الشعار
-            if (ringSweep > 0f) {
-                val ringRadius = (minDim * 0.25f).coerceIn(84.dp.toPx(), 132.dp.toPx())
-                drawArc(
-                    brush = Brush.sweepGradient(
-                        listOf(
-                            MamoGlassColors.OrangeDark.a(0.35f),
-                            MamoGlassColors.GoldGlow.a(0.92f),
-                            MamoGlassColors.GoldSoft.a(0.85f),
-                            MamoGlassColors.Orange.a(0.45f)
-                        ),
-                        center = c
-                    ),
-                    startAngle = -90f + p * 85f,
-                    sweepAngle = 360f * ringSweep,
-                    useCenter = false,
-                    topLeft = Offset(c.x - ringRadius, c.y - ringRadius),
-                    size = Size(ringRadius * 2f, ringRadius * 2f),
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-        }
 
         Column(
             modifier = Modifier
@@ -413,8 +405,8 @@ fun MamoGlassSplashScreen(
                     },
                     shape = RoundedCornerShape(999.dp),
                     color = Color(0xCC1B1612),
-                    border = BorderStroke(1.dp, MamoGlassColors.GoldGlow.a(0.75f)),
-                    shadowElevation = 3.dp,
+                    border = BorderStroke(1.dp, MamoGlassColors.GoldGlow.a(0.72f)),
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .graphicsLayer { alpha = skipVisibleAlpha.coerceAtLeast(0.15f) }
@@ -422,6 +414,7 @@ fun MamoGlassSplashScreen(
                 ) {
                     Text(
                         text = "تخطي",
+                        fontFamily = CairoFontFamily,
                         color = MamoGlassColors.GoldSoft,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
@@ -430,47 +423,161 @@ fun MamoGlassSplashScreen(
                 }
             }
 
-            // الوسط: الشعار المعدني الأصلي + هوية المتجر
+            // الوسط: الشعار المعدني المدمج بحلقات الموشن + عنوان المتجر المتوهج
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 460.dp),
+                    .widthIn(max = 480.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // حاوية الأيقونة المتمركزة بدقة مع الجزيئات والحلقات الميكانيكية
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(188.dp)
-                        .graphicsLayer {
-                            val safeReveal = emblemReveal.coerceAtLeast(0.01f)
-                            alpha = emblemReveal.coerceIn(0f, 1f)
-                            val s = 0.72f + 0.28f * safeReveal
-                            scaleX = s
-                            scaleY = s
-                        }
+                    modifier = Modifier.size(238.dp)
                 ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val c = center
+                        val maxR = size.minDimension / 2f
+
+                        // هالة إضاءة ذهبية نابضة خلف الأيقونة
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to MamoGlassColors.GoldGlow.a(0.32f * glowPulse),
+                                    0.55f to MamoGlassColors.Orange.a(0.14f),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = c,
+                                radius = maxR
+                            ),
+                            radius = maxR,
+                            center = c
+                        )
+
+                        // موجة ارتداد ضوئية عند تثبيت الأيقونة
+                        if (shockwave in 0.01f..0.99f) {
+                            val waveR = maxR * (0.44f + 0.54f * shockwave)
+                            val waveAlpha = (1f - shockwave) * 0.65f
+                            drawCircle(
+                                color = MamoGlassColors.GoldGlow.a(waveAlpha),
+                                radius = waveR,
+                                center = c,
+                                style = Stroke(width = (3.5f * (1f - shockwave) + 0.8f).dp.toPx())
+                            )
+                        }
+
+                        // جزيئات الشرر المعدني المتجمعة ثم الصاعدة بهدوء
+                        particles.forEachIndexed { idx, pt ->
+                            val localP = ((p - pt.delayFraction) / pt.durationFraction).coerceIn(0f, 1f)
+                            if (localP <= 0f) return@forEachIndexed
+                            val eased = MamoEase.OutCubic.transform(localP)
+                            val angle = pt.startAngleRad + eased * pt.swirlTurns * 2f * PI.toFloat()
+                            val startR = pt.startRadiusFraction * maxR * 1.45f
+                            val endX = pt.targetOffsetRatioX * (maxR * 1.25f)
+                            val endY = pt.targetOffsetRatioY * (maxR * 1.25f) - (p * 18.dp.toPx() * ((idx % 3) + 1) * 0.25f)
+                            val curX = (cos(angle) * startR) * (1f - eased) + endX * eased
+                            val curY = (sin(angle) * startR) * (1f - eased) + endY * eased
+                            val fadeOut = 1f - seg(p, 0.76f, 0.98f, MamoEase.OutCubic)
+                            val alpha = (0.35f + 0.65f * kotlin.math.sin(localP * PI.toFloat())) * fadeOut
+                            val tone = if (pt.isSteelTone) Color(0xFFE0D7CA) else MamoGlassColors.GoldGlow
+                            drawCircle(
+                                color = tone.a(alpha),
+                                radius = pt.sizeDp.dp.toPx() * (0.55f + 0.45f * (1f - eased)),
+                                center = Offset(c.x + curX, c.y + curY)
+                            )
+                        }
+
+                        // الحلقة الخارجية الميكانيكية (قرص تدريج ذهبي دوار)
+                        if (outerDialReveal > 0f) {
+                            val dialR = maxR * 0.90f
+                            val ticks = 32
+                            val visibleTicks = (ticks * outerDialReveal).toInt()
+                            rotate(degrees = p * 38f, pivot = c) {
+                                for (i in 0 until visibleTicks) {
+                                    val deg = i * (360f / ticks)
+                                    val rad = deg * (PI.toFloat() / 180f)
+                                    val isMajor = i % 4 == 0
+                                    val tickLen = if (isMajor) 7.dp.toPx() else 3.5.dp.toPx()
+                                    val rIn = dialR - tickLen
+                                    val p1 = Offset(c.x + cos(rad) * rIn, c.y + sin(rad) * rIn)
+                                    val p2 = Offset(c.x + cos(rad) * dialR, c.y + sin(rad) * dialR)
+                                    drawLine(
+                                        color = if (isMajor) MamoGlassColors.GoldGlow.a(0.75f * outerDialReveal)
+                                        else MamoGlassColors.Border.a(0.45f * outerDialReveal),
+                                        start = p1,
+                                        end = p2,
+                                        strokeWidth = if (isMajor) 1.8.dp.toPx() else 1.dp.toPx(),
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+                        }
+
+                        // حلقة ذهبية متوهجة دوارة عكس عقارب الساعة مع نقطة بريق
+                        if (ringSweep > 0f) {
+                            val ringR = maxR * 0.79f
+                            val startDeg = -90f - p * 64f
+                            val sweepDeg = 360f * ringSweep
+                            drawArc(
+                                brush = Brush.sweepGradient(
+                                    listOf(
+                                        MamoGlassColors.OrangeDark.a(0.28f),
+                                        MamoGlassColors.GoldGlow.a(0.95f),
+                                        MamoGlassColors.GoldSoft.a(0.90f),
+                                        MamoGlassColors.Orange.a(0.35f)
+                                    ),
+                                    center = c
+                                ),
+                                startAngle = startDeg,
+                                sweepAngle = sweepDeg,
+                                useCenter = false,
+                                topLeft = Offset(c.x - ringR, c.y - ringR),
+                                size = Size(ringR * 2f, ringR * 2f),
+                                style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+                            )
+
+                            val tipRad = (startDeg + sweepDeg) * (PI.toFloat() / 180f)
+                            val tipPos = Offset(c.x + cos(tipRad) * ringR, c.y + sin(tipRad) * ringR)
+                            drawCircle(
+                                color = Color(0xFFFFF8E1).a(0.92f * ringSweep),
+                                radius = 3.2.dp.toPx(),
+                                center = tipPos
+                            )
+                        }
+                    }
+
+                    // الأيقونة الدائرية بدون حواف بيضاء + حركة تدوير وارتداد ولمعة معدنية عابرة
                     Surface(
                         shape = CircleShape,
-                        color = MamoGlassColors.FieldSurface,
+                        color = MamoGlassColors.CanvasDaylight,
                         border = BorderStroke(
-                            width = 2.dp,
+                            width = 2.4.dp,
                             brush = Brush.linearGradient(
                                 listOf(
-                                    MamoGlassColors.GoldGlow.a(0.65f + 0.30f * glowPulse),
-                                    MamoGlassColors.Border.a(0.55f),
-                                    MamoGlassColors.Orange.a(0.85f)
+                                    MamoGlassColors.GoldSoft.a(0.78f + 0.22f * glowPulse),
+                                    MamoGlassColors.Border.a(0.65f),
+                                    MamoGlassColors.GoldGlow.a(0.90f)
                                 )
                             )
                         ),
-                        shadowElevation = 14.dp,
-                        modifier = Modifier.size(168.dp)
+                        shadowElevation = 18.dp,
+                        modifier = Modifier
+                            .size(162.dp)
+                            .graphicsLayer {
+                                val safeReveal = emblemReveal.coerceAtLeast(0.01f)
+                                alpha = emblemReveal.coerceIn(0f, 1f)
+                                val s = 0.48f + 0.52f * safeReveal
+                                scaleX = s
+                                scaleY = s
+                                rotationZ = emblemTwist
+                                translationY = emblemFloatY
+                            }
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(10.dp),
-                            contentAlignment = Alignment.Center
+                                .clip(CircleShape)
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.emblem_intro_tools),
@@ -478,48 +585,274 @@ fun MamoGlassSplashScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clip(CircleShape)
+                                    .graphicsLayer {
+                                        // تكبير طفيف لإزالة الهالة البيضاء الخارجية وإبراز المعدن الذهبي
+                                        scaleX = 1.24f
+                                        scaleY = 1.24f
+                                    }
                             )
+                            // دمج حواف الأيقونة بظل دائري دافئ مع الإطار الذهبي
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.radialGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to Color.Transparent,
+                                                0.72f to Color.Transparent,
+                                                0.90f to Color(0x8814100C),
+                                                1.0f to Color(0xEE14100C)
+                                            )
+                                        )
+                                    )
+                            )
+                            // لمعة معدنية قطرية تعبر الأيقونة بسلاسة
+                            val activeSheen = when {
+                                sheenOne in 0.01f..0.99f -> sheenOne
+                                sheenTwo in 0.01f..0.99f -> sheenTwo
+                                else -> null
+                            }
+                            if (activeSheen != null) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val sweepX = (-0.5f + activeSheen * 2.0f) * size.width
+                                    drawRect(
+                                        brush = Brush.linearGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to Color.Transparent,
+                                                0.45f to Color(0x44FFF4D4),
+                                                0.50f to Color(0x88FFF9E6),
+                                                0.55f to Color(0x44FFF4D4),
+                                                1.0f to Color.Transparent
+                                            ),
+                                            start = Offset(sweepX - size.width * 0.45f, 0f),
+                                            end = Offset(sweepX + size.width * 0.45f, size.height)
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
+                // كتلة اسم التطبيق والهوية مع إضاءة خلفية وفاصل ذهبي متحرك
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "متجر خردوات المامو",
-                        fontFamily = CairoFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 28.sp,
-                        color = MamoGlassColors.GoldSoft,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .graphicsLayer {
-                                alpha = titleReveal
-                                translationY = (1f - titleReveal) * 14f
-                            }
-                            .testTag("intro_store_title")
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val storeTitleText = "متجر خردوات المامو"
+                        var titleLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
+                        // وهج ذهبي خفيف خلف اسم المتجر يتمدد مع ظهور الحروف
+                        Box(
+                            modifier = Modifier
+                                .width(300.dp)
+                                .height(46.dp)
+                                .graphicsLayer {
+                                    alpha = titleReveal * (0.25f + 0.50f * titleTypeProgress)
+                                    scaleX = 0.35f + 0.65f * titleTypeProgress
+                                }
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(
+                                            MamoGlassColors.Orange.a(0.30f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
+
+                        Text(
+                            text = storeTitleText,
+                            maxLines = 1,
+                            onTextLayout = { titleLayoutResult = it },
+                            style = TextStyle(
+                                brush = titleMetallicBrush,
+                                fontFamily = CairoFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 31.sp,
+                                textAlign = TextAlign.Center,
+                                shadow = Shadow(
+                                    color = Color(0xCC0C0906),
+                                    offset = Offset(0f, 5f),
+                                    blurRadius = 14f
+                                )
+                            ),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    alpha = titleReveal
+                                    val s = 0.94f + 0.06f * titleScaleReveal.coerceAtLeast(0.01f)
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = (1f - titleReveal) * 14.dp.toPx()
+                                }
+                                .drawWithContent {
+                                    val layout = titleLayoutResult
+                                    val charCount = storeTitleText.length
+                                    val rawStep = (titleTypeProgress * charCount).coerceIn(0f, charCount.toFloat())
+                                    val revealLeftX: Float = if (titleTypeProgress >= 0.999f) {
+                                        -24f
+                                    } else if (layout != null && layout.layoutInput.text.length == charCount) {
+                                        val k = rawStep.toInt().coerceIn(0, charCount - 1)
+                                        val frac = MamoEase.OutCubic.transform((rawStep - k).coerceIn(0f, 1f))
+                                        val prevX = runCatching {
+                                            layout.getHorizontalPosition(k, usePrimaryDirection = true)
+                                        }.getOrDefault(size.width)
+                                        val nextX = runCatching {
+                                            layout.getHorizontalPosition(k + 1, usePrimaryDirection = true)
+                                        }.getOrDefault(0f)
+                                        (prevX + (nextX - prevX) * frac).coerceIn(0f, size.width)
+                                    } else {
+                                        size.width * (1f - titleTypeProgress)
+                                    }
+
+                                    clipRect(
+                                        left = revealLeftX,
+                                        top = -24f,
+                                        right = size.width + 24f,
+                                        bottom = size.height + 24f
+                                    ) {
+                                        this@drawWithContent.drawContent()
+                                    }
+
+                                    if (titleTypeProgress in 0.01f..0.985f) {
+                                        val sparkCenter = Offset(
+                                            x = revealLeftX.coerceIn(0f, size.width),
+                                            y = size.height * 0.52f
+                                        )
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                listOf(
+                                                    Color(0xFFFFFCEB).a(0.95f),
+                                                    MamoGlassColors.GoldGlow.a(0.60f),
+                                                    Color.Transparent
+                                                ),
+                                                center = sparkCenter,
+                                                radius = 16.dp.toPx()
+                                            ),
+                                            radius = 16.dp.toPx(),
+                                            center = sparkCenter
+                                        )
+                                        drawCircle(
+                                            color = Color(0xFFFFF8DC),
+                                            radius = 2.6.dp.toPx(),
+                                            center = sparkCenter
+                                        )
+                                    }
+                                }
+                                .testTag("intro_store_title")
+                        )
+                    }
+
+                    // فاصل ذهبي هندسي ينفتح من المنتصف بنقطة ألماسية
+                    Canvas(
+                        modifier = Modifier
+                            .width(210.dp)
+                            .height(12.dp)
+                            .graphicsLayer { alpha = dividerReveal }
+                    ) {
+                        val cy = size.height / 2f
+                        val cx = size.width / 2f
+                        val halfSpan = (size.width / 2f - 8.dp.toPx()) * dividerReveal
+                        if (halfSpan > 1f) {
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        MamoGlassColors.GoldGlow.a(0.90f)
+                                    ),
+                                    startX = cx - halfSpan,
+                                    endX = cx - 8.dp.toPx()
+                                ),
+                                start = Offset(cx - halfSpan, cy),
+                                end = Offset(cx - 8.dp.toPx(), cy),
+                                strokeWidth = 1.6.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    listOf(
+                                        MamoGlassColors.GoldGlow.a(0.90f),
+                                        Color.Transparent
+                                    ),
+                                    startX = cx + 8.dp.toPx(),
+                                    endX = cx + halfSpan
+                                ),
+                                start = Offset(cx + 8.dp.toPx(), cy),
+                                end = Offset(cx + halfSpan, cy),
+                                strokeWidth = 1.6.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        rotate(degrees = 45f, pivot = Offset(cx, cy)) {
+                            val d = 4.dp.toPx() * dividerReveal.coerceAtLeast(0.1f)
+                            drawRect(
+                                color = MamoGlassColors.GoldSoft,
+                                topLeft = Offset(cx - d, cy - d),
+                                size = Size(d * 2f, d * 2f)
+                            )
+                        }
+                    }
+
+                    // شارة الإدارة بتدرج زجاجي برونزي وترس دوار مصغر
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MamoGlassColors.FieldSurface.a(0.90f),
-                        border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.70f)),
+                        color = Color.Transparent,
+                        border = BorderStroke(
+                            width = 1.1.dp,
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    MamoGlassColors.Border.a(0.55f),
+                                    MamoGlassColors.GoldGlow.a(0.85f),
+                                    MamoGlassColors.Border.a(0.55f)
+                                )
+                            )
+                        ),
+                        shadowElevation = 6.dp,
                         modifier = Modifier.graphicsLayer {
-                            alpha = subtitleReveal
-                            translationY = (1f - subtitleReveal) * 10f
+                            val safe = badgeReveal.coerceIn(0f, 1.08f)
+                            alpha = badgeReveal.coerceIn(0f, 1f)
+                            val s = 0.88f + 0.12f * safe
+                            scaleX = s
+                            scaleY = s
+                            translationY = (1f - badgeReveal.coerceIn(0f, 1f)) * 16.dp.toPx()
                         }
                     ) {
-                        Text(
-                            text = "بإدارة أحمد نوار المامو",
-                            fontFamily = CairoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            color = MamoGlassColors.GoldGlow,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            Color(0xE6221A13),
+                                            Color(0xF02B2016),
+                                            Color(0xE6221A13)
+                                        )
+                                    )
+                                )
+                                .padding(horizontal = 18.dp, vertical = 8.dp)
+                        ) {
+                            GearMark(
+                                assemble = badgeReveal.coerceIn(0f, 1f),
+                                ring = ringSweep,
+                                letter = 0f,
+                                color = MamoGlassColors.GoldGlow,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = p * 220f }
+                            )
+                            Text(
+                                text = "بإدارة أحمد نوار المامو",
+                                fontFamily = CairoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                color = MamoGlassColors.GoldSoft
+                            )
+                        }
                     }
 
                     Text(
@@ -529,12 +862,15 @@ fun MamoGlassSplashScreen(
                         fontSize = 13.sp,
                         color = MamoGlassColors.Hint,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.graphicsLayer { alpha = subtitleReveal }
+                        modifier = Modifier.graphicsLayer {
+                            alpha = taglineReveal
+                            translationY = (1f - taglineReveal) * 10.dp.toPx()
+                        }
                     )
                 }
             }
 
-            // التذييل السفلي: شريط التقدم الذهبي المتناغم مع ألوان شاشة الدخول
+            // التذييل السفلي: شريط التقدم الذهبي مع نقطة بريق متحركة
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -547,14 +883,14 @@ fun MamoGlassSplashScreen(
                     fontFamily = CairoFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.5.sp,
-                    color = MamoGlassColors.GoldSoft.a(0.84f)
+                    color = MamoGlassColors.GoldSoft.a(0.86f)
                 )
                 Box(
                     modifier = Modifier
-                        .width(180.dp)
-                        .height(5.dp)
+                        .width(196.dp)
+                        .height(6.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(MamoGlassColors.Border.a(0.32f))
+                        .background(MamoGlassColors.Border.a(0.30f))
                 ) {
                     Box(
                         modifier = Modifier
@@ -566,7 +902,8 @@ fun MamoGlassSplashScreen(
                                     listOf(
                                         MamoGlassColors.OrangeDark,
                                         MamoGlassColors.Orange,
-                                        MamoGlassColors.GoldGlow
+                                        MamoGlassColors.GoldGlow,
+                                        MamoGlassColors.GoldSoft
                                     )
                                 )
                             )
@@ -650,73 +987,80 @@ fun MamoGlassLoginScreen(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // الرأس العلوي بصورة الورشة والشعار المعدني واسم متجر خردوات المامو كما في الصورة المرجعية
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(255.dp)
+            // الرأس العلوي بصورة الورشة والشعار المعدني واسم متجر خردوات المامو كاملاً بدون قص
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.bg_login_workshop_header),
-                    contentDescription = "واجهة متجر خردوات المامو",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-
+                val headerHeight = (maxWidth * (553f / 760f)).coerceIn(270.dp, 330.dp)
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(64.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, MamoGlassColors.CanvasDaylight)
-                            )
-                        )
-                )
-
-                // زر تبديل نمط الأرقام
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xCC1B1612),
-                    border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.65f)),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .statusBarsPadding()
-                        .padding(14.dp)
-                        .clickable(onClick = onToggleDigitStyle)
-                        .testTag("glass_login_locale_chip")
+                        .height(headerHeight)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (digitStyle == DigitStyle.ENGLISH) "123" else "١٢٣",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
-                            color = MamoGlassColors.GoldSoft
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.Filled.Language,
-                            contentDescription = "تبديل نمط الأرقام",
-                            tint = MamoGlassColors.GoldGlow,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
+                    Image(
+                        painter = painterResource(id = R.drawable.bg_login_workshop_header),
+                        contentDescription = "واجهة متجر خردوات المامو",
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.BottomCenter,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
-                val seasonalSpec = LocalSeasonalThemeSpec.current
-                if (seasonalSpec.isSeasonalActive) {
-                    SeasonalGreetingPill(
-                        seasonalSpec = seasonalSpec,
+                    // دمج حافة الصورة السفلية بنعومة دون تغطية اسم المتجر
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, MamoGlassColors.CanvasDaylight)
+                                )
+                            )
+                    )
+
+                    // زر تبديل نمط الأرقام
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0xCC1B1612),
+                        border = BorderStroke(1.dp, MamoGlassColors.Border.a(0.65f)),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
                             .statusBarsPadding()
                             .padding(14.dp)
-                    )
+                            .clickable(onClick = onToggleDigitStyle)
+                            .testTag("glass_login_locale_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (digitStyle == DigitStyle.ENGLISH) "123" else "١٢٣",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
+                                color = MamoGlassColors.GoldSoft
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                Icons.Filled.Language,
+                                contentDescription = "تبديل نمط الأرقام",
+                                tint = MamoGlassColors.GoldGlow,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    val seasonalSpec = LocalSeasonalThemeSpec.current
+                    if (seasonalSpec.isSeasonalActive) {
+                        SeasonalGreetingPill(
+                            seasonalSpec = seasonalSpec,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(14.dp)
+                        )
+                    }
                 }
             }
 
@@ -726,7 +1070,7 @@ fun MamoGlassLoginScreen(
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                    .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Stagger(t, 0.05f, 0.45f) {
