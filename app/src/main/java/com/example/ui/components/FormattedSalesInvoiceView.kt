@@ -13,18 +13,23 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.AssignmentReturn
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.CalendarToday
@@ -49,7 +54,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +80,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.core.printing.MamoInvoiceArtRenderer
+import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.local.entity.SalesInvoiceItemEntity
 import com.example.data.preferences.AppPreferences
@@ -82,6 +90,7 @@ import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.ui.theme.IbmPlexArabicFontFamily
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,74 +116,202 @@ fun FormattedSalesInvoiceDialog(
     onShareWhatsApp: (() -> Unit)? = null,
     onRequestReturn: (() -> Unit)? = null,
     onCancelInvoice: (() -> Unit)? = null,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    pagerInvoices: List<SalesInvoiceEntity> = emptyList(),
+    initialPageIndex: Int = 0,
+    allSalesItems: List<SalesInvoiceItemEntity> = emptyList(),
+    customersById: Map<String, CustomerEntity> = emptyMap(),
+    onPageChanged: (SalesInvoiceEntity) -> Unit = {},
+    onPrintThermalFor: ((SalesInvoiceEntity) -> Unit)? = null,
+    onPrintA4For: ((SalesInvoiceEntity) -> Unit)? = null,
+    onSharePdfFor: ((SalesInvoiceEntity) -> Unit)? = null,
+    onShareWhatsAppFor: ((SalesInvoiceEntity) -> Unit)? = null,
+    onRequestReturnFor: ((SalesInvoiceEntity) -> Unit)? = null,
+    onCancelInvoiceFor: ((SalesInvoiceEntity) -> Unit)? = null
 ) {
+    val pages = remember(pagerInvoices, invoice) {
+        if (pagerInvoices.isNotEmpty()) pagerInvoices else listOf(invoice)
+    }
+    val safeInitialPage = initialPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(initialPage = safeInitialPage, pageCount = { pages.size })
+    val coroutineScope = rememberCoroutineScope()
+    val activeInvoice = pages.getOrElse(pagerState.currentPage) { invoice }
+    val activeItems = remember(activeInvoice.id, allSalesItems, items, invoice.id) {
+        val fromAll = allSalesItems.filter { it.invoiceId == activeInvoice.id }
+        when {
+            fromAll.isNotEmpty() -> fromAll
+            activeInvoice.id == invoice.id -> items
+            else -> emptyList()
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, pages) {
+        if (pages.size > 1) {
+            onPageChanged(activeInvoice)
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(18.dp),
             color = Color(0xFFF1F5F9),
             tonalElevation = 6.dp,
             modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .widthIn(max = 640.dp)
-                .padding(vertical = 10.dp)
+                .fillMaxSize()
+                .padding(horizontal = 4.dp, vertical = 6.dp)
                 .testTag("formatted_sales_invoice_dialog")
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
+            Column(modifier = Modifier.fillMaxSize()) {
+                // شريط علوي واسع يعرض رقم الفاتورة ومؤشر التقليب بين الفواتير
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(InvoiceNavy)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "معاينة فاتورة المبيعات #${invoice.invoiceNumber}",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("formatted_invoice_close_icon")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "فاتورة #${activeInvoice.invoiceNumber}",
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (pages.size > 1) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color.White.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = "${pagerState.currentPage + 1} من ${pages.size}",
+                                        color = InvoiceSoftGold,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier
+                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                            .testTag("invoice_pager_counter")
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (pages.size > 1) {
+                                IconButton(
+                                    onClick = {
+                                        if (pagerState.currentPage > 0) {
+                                            coroutineScope.launch {
+                                                pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                                            }
+                                        }
+                                    },
+                                    enabled = pagerState.currentPage > 0,
+                                    modifier = Modifier.testTag("invoice_pager_prev_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "الفاتورة السابقة",
+                                        tint = if (pagerState.currentPage > 0) Color.White else Color.White.copy(alpha = 0.35f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (pagerState.currentPage < pages.lastIndex) {
+                                            coroutineScope.launch {
+                                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                            }
+                                        }
+                                    },
+                                    enabled = pagerState.currentPage < pages.lastIndex,
+                                    modifier = Modifier.testTag("invoice_pager_next_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = "الفاتورة التالية",
+                                        tint = if (pagerState.currentPage < pages.lastIndex) Color.White else Color.White.copy(alpha = 0.35f)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("formatted_invoice_close_icon")
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White)
+                            }
+                        }
+                    }
+
+                    if (pages.size > 1) {
+                        Text(
+                            text = "اسحب يميناً أو يساراً للتقليب السريع بين الفواتير",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp
+                        )
                     }
                 }
 
-                Column(
+                // مساحة المعاينة الكاملة مع تقليب أفقي سلس
+                HorizontalPager(
+                    state = pagerState,
                     modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FormattedSalesInvoiceSheet(
-                        invoice = invoice,
-                        items = items,
-                        prefs = prefs,
-                        customerPhone = customerPhone,
-                        customerAddress = customerAddress
-                    )
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("formatted_invoice_horizontal_pager")
+                ) { pageIdx ->
+                    val pageInvoice = pages[pageIdx]
+                    val pageItems = remember(pageInvoice.id, allSalesItems, items, invoice.id) {
+                        val fromAll = allSalesItems.filter { it.invoiceId == pageInvoice.id }
+                        when {
+                            fromAll.isNotEmpty() -> fromAll
+                            pageInvoice.id == invoice.id -> items
+                            else -> emptyList()
+                        }
+                    }
+                    val pageCustomer = pageInvoice.customerId?.let { customersById[it] }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FormattedSalesInvoiceSheet(
+                            invoice = pageInvoice,
+                            items = pageItems,
+                            prefs = prefs,
+                            customerPhone = pageCustomer?.phone ?: if (pageInvoice.id == invoice.id) customerPhone else null,
+                            customerAddress = pageCustomer?.address ?: if (pageInvoice.id == invoice.id) customerAddress else null
+                        )
+                    }
                 }
 
-                Surface(color = Color.White, tonalElevation = 2.dp) {
+                Surface(color = Color.White, tonalElevation = 3.dp) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
-                                onClick = onPrintThermal,
+                                onClick = { onPrintThermalFor?.invoke(activeInvoice) ?: onPrintThermal() },
                                 modifier = Modifier.weight(1f).testTag("invoice_print_thermal_btn")
                             ) {
                                 Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -182,7 +319,7 @@ fun FormattedSalesInvoiceDialog(
                                 Text("حراري", fontSize = 12.sp)
                             }
                             Button(
-                                onClick = onPrintA4,
+                                onClick = { onPrintA4For?.invoke(activeInvoice) ?: onPrintA4() },
                                 colors = ButtonDefaults.buttonColors(containerColor = InvoiceNavy),
                                 modifier = Modifier.weight(1f).testTag("invoice_print_a4_btn")
                             ) {
@@ -191,7 +328,7 @@ fun FormattedSalesInvoiceDialog(
                                 Text("طباعة A4", fontSize = 12.sp)
                             }
                             OutlinedButton(
-                                onClick = onSharePdf,
+                                onClick = { onSharePdfFor?.invoke(activeInvoice) ?: onSharePdf() },
                                 modifier = Modifier.weight(1f).testTag("invoice_share_pdf_btn")
                             ) {
                                 Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -200,9 +337,17 @@ fun FormattedSalesInvoiceDialog(
                             }
                         }
 
-                        if (onShareWhatsApp != null) {
+                        val activeCanReturn = if (pagerInvoices.isNotEmpty()) {
+                            !activeInvoice.isCancelled && activeItems.isNotEmpty()
+                        } else {
+                            canReturn && !activeInvoice.isCancelled && activeItems.isNotEmpty()
+                        }
+
+                        if (onShareWhatsAppFor != null || onShareWhatsApp != null) {
                             Button(
-                                onClick = onShareWhatsApp,
+                                onClick = {
+                                    onShareWhatsAppFor?.invoke(activeInvoice) ?: onShareWhatsApp?.invoke()
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
                                 modifier = Modifier.fillMaxWidth().testTag("invoice_share_whatsapp_btn")
                             ) {
@@ -212,16 +357,16 @@ fun FormattedSalesInvoiceDialog(
                             }
                         }
 
-                        if ((canReturn && !invoice.isCancelled && items.isNotEmpty() && onRequestReturn != null) ||
-                            (canCancel && !invoice.isCancelled && onCancelInvoice != null)
+                        if ((activeCanReturn && (onRequestReturnFor != null || onRequestReturn != null)) ||
+                            (canCancel && !activeInvoice.isCancelled && (onCancelInvoiceFor != null || onCancelInvoice != null))
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (canReturn && !invoice.isCancelled && items.isNotEmpty() && onRequestReturn != null) {
+                                if (activeCanReturn && (onRequestReturnFor != null || onRequestReturn != null)) {
                                     OutlinedButton(
-                                        onClick = onRequestReturn,
+                                        onClick = { onRequestReturnFor?.invoke(activeInvoice) ?: onRequestReturn?.invoke() },
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.AssignmentReturn, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -229,9 +374,9 @@ fun FormattedSalesInvoiceDialog(
                                         Text("تسجيل مرتجع", fontSize = 12.sp)
                                     }
                                 }
-                                if (canCancel && !invoice.isCancelled && onCancelInvoice != null) {
+                                if (canCancel && !activeInvoice.isCancelled && (onCancelInvoiceFor != null || onCancelInvoice != null)) {
                                     Button(
-                                        onClick = onCancelInvoice,
+                                        onClick = { onCancelInvoiceFor?.invoke(activeInvoice) ?: onCancelInvoice?.invoke() },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C)),
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -241,13 +386,6 @@ fun FormattedSalesInvoiceDialog(
                                     }
                                 }
                             }
-                        }
-
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.align(Alignment.End).testTag("formatted_invoice_close_btn")
-                        ) {
-                            Text("إغلاق", fontWeight = FontWeight.Bold)
                         }
                     }
                 }

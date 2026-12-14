@@ -3,7 +3,9 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -57,12 +61,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.backup.InvoicesOnlyImportMode
 import com.example.data.backup.JsonPortableDatabaseBundle
 import com.example.data.local.entity.ProductEntity
@@ -81,7 +88,9 @@ import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.UserRole
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FormattedSalesInvoiceDialog
+import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.BackofficeUiState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -335,7 +344,46 @@ fun InvoicesScreen(
         }
     }
 
+    val returnsList = remember(
+        uiState.returns,
+        normalizedQuery,
+        dateFilterMode,
+        selectedDateKey,
+        todayKey,
+        weekKeys
+    ) {
+        uiState.returns.filter { ret ->
+            val matchQ = normalizedQuery.isBlank() ||
+                ret.returnNumber.toString().contains(normalizedQuery) ||
+                NumberFormatter.normalizeArabicForSearch(ret.partyName).contains(normalizedQuery) ||
+                NumberFormatter.normalizeArabicForSearch(ret.productName).contains(normalizedQuery) ||
+                NumberFormatter.normalizeArabicForSearch(ret.userName).contains(normalizedQuery)
+            val matchDate = matchesInvoiceDate(
+                timestamp = ret.createdAt,
+                mode = dateFilterMode,
+                selectedDateKey = selectedDateKey,
+                todayKey = todayKey,
+                weekKeys = weekKeys
+            )
+            matchQ && matchDate
+        }
+    }
+
+    val unifiedEntries = remember(filteredSales, filteredPurchases) {
+        (filteredSales.map { UnifiedInvoiceEntry.Sale(it) } +
+            filteredPurchases.map { UnifiedInvoiceEntry.Purchase(it) })
+            .sortedByDescending { it.createdAt }
+    }
+
+    val activeSalesPagerList = remember(selectedTab, filteredSales, unifiedEntries) {
+        when (selectedTab) {
+            3 -> unifiedEntries.filterIsInstance<UnifiedInvoiceEntry.Sale>().map { it.invoice }
+            else -> filteredSales
+        }
+    }
+
     Scaffold(
+        containerColor = ext.softSheetBg,
         floatingActionButton = {
             if (selectedTab == 1 && session.role == UserRole.ADMIN) {
                 FloatingActionButton(
@@ -348,287 +396,362 @@ fun InvoicesScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .background(ext.softSheetBg)
+                .testTag(if (selectedTab == 3) "invoices_all_list" else "invoices_main_list"),
+            contentPadding = PaddingValues(bottom = 88.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top bar with selective export & invoices-only import actions
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "الفواتير",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "بيع • شراء • تقسيط • دين",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (canExport || canImportInvoices) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (canExport) {
-                            OutlinedButton(
-                                onClick = { showSelectiveExportDialog = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("invoices_export_only_btn")
-                            ) {
-                                Icon(Icons.Filled.FileUpload, contentDescription = "تصدير انتقائي", modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("تصدير", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        if (canImportInvoices) {
-                            FilledTonalButton(
-                                onClick = { safInvoicesOnlyImporter.launch(arrayOf("application/json", "text/*", "*/*")) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("invoices_import_only_btn")
-                            ) {
-                                Icon(Icons.Filled.Download, contentDescription = "استيراد فواتير فقط", modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("استيراد فواتير", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4 Color-Coded Category Tiles
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                InvoiceTypeFilter.entries.forEach { tile ->
-                    InvoiceColorCategoryTile(
-                        filter = tile,
-                        count = typeCounts[tile] ?: 0,
-                        selected = activeTypeFilter == tile,
-                        onClick = { selectColorTile(tile) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = {
-                        selectedTab = 0
-                        if (activeTypeFilter == InvoiceTypeFilter.PURCHASE) activeTypeFilter = null
-                    },
-                    text = { Text("المبيعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("invoices_tab_sales")
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = {
-                        selectedTab = 1
-                        if (activeTypeFilter == InvoiceTypeFilter.SALE) activeTypeFilter = null
-                    },
-                    text = { Text("المشتريات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("invoices_tab_purchases")
-                )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = {
-                        selectedTab = 2
-                        activeTypeFilter = null
-                    },
-                    text = { Text("المرتجعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("invoices_tab_returns")
-                )
-                Tab(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    text = { Text("الكل", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    modifier = Modifier.testTag("invoices_tab_all")
-                )
-            }
-
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = {
-                        Text(
-                            when (selectedTab) {
-                                0 -> "ابحث باسم الزبون أو رقم الفاتورة أو البائع..."
-                                1 -> "ابحث باسم المورّد أو رقم الفاتورة..."
-                                2 -> "ابحث باسم الزبون/المورّد أو الصنف..."
-                                else -> "ابحث في جميع الفواتير بالاسم أو الرقم..."
-                            }
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث") },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { searchQuery = "" },
-                                modifier = Modifier.testTag("invoices_search_clear_btn")
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
-                            }
-                        }
-                    },
-                    singleLine = true,
+            // 1) الرأس الداكن الموحّد القابل للتمرير (العنوان + أزرار التصدير/الاستيراد + المربعات اللونية + شريط البحث)
+            item(key = "invoices_dark_header") {
+                Surface(
+                    shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp),
+                    color = Color.Transparent,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("invoices_search_input")
-                )
-
-                // Quick party chips (customers on Sales tab, suppliers on Purchases tab)
-                if (selectedTab == 0 && uiState.customers.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(uiState.customers.take(10), key = { it.id }) { cust ->
-                            val isSelected = normalizedQuery.isNotBlank() &&
-                                NumberFormatter.normalizeArabicForSearch(cust.name) == normalizedQuery
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { searchQuery = if (isSelected) "" else cust.name },
-                                label = { Text(cust.name) }
-                            )
-                        }
-                    }
-                } else if (selectedTab == 1 && uiState.suppliers.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(uiState.suppliers.take(10), key = { it.id }) { sup ->
-                            val isSelected = normalizedQuery.isNotBlank() &&
-                                NumberFormatter.normalizeArabicForSearch(sup.name) == normalizedQuery
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { searchQuery = if (isSelected) "" else sup.name },
-                                label = { Text(sup.name) }
-                            )
-                        }
-                    }
-                }
-
-                // Date filters ("من تاريخ محدد" / "اليوم" / "آخر 7 أيام")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item {
-                        FilterChip(
-                            selected = dateFilterMode == InvoiceDateFilterMode.ALL,
-                            onClick = {
-                                dateFilterMode = InvoiceDateFilterMode.ALL
-                                selectedDateKey = null
-                            },
-                            label = { Text("كل التواريخ") },
-                            modifier = Modifier.testTag("invoices_date_all_chip")
+                        .background(
+                            brush = Brush.verticalGradient(
+                                listOf(ext.darkCanvasStart, ext.darkCanvasEnd)
+                            ),
+                            shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
                         )
-                    }
-                    item {
-                        FilterChip(
-                            selected = dateFilterMode == InvoiceDateFilterMode.TODAY,
-                            onClick = {
-                                dateFilterMode = InvoiceDateFilterMode.TODAY
-                                selectedDateKey = todayKey
-                            },
-                            label = { Text("اليوم") },
-                            modifier = Modifier.testTag("invoices_date_today_chip")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = dateFilterMode == InvoiceDateFilterMode.WEEK,
-                            onClick = {
-                                dateFilterMode = InvoiceDateFilterMode.WEEK
-                                selectedDateKey = null
-                            },
-                            label = { Text("آخر 7 أيام") },
-                            modifier = Modifier.testTag("invoices_date_week_chip")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM ||
-                                dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT,
-                            onClick = { showDatePicker = true },
-                            leadingIcon = {
-                                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = {
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (selectedDateKey != null && (dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM || dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT)) {
-                                        "تاريخ: $selectedDateKey"
-                                    } else {
-                                        "من تاريخ محدد"
+                                    text = "الفواتير",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "بيع • شراء • تقسيط • دين",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VibrantEmerald,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (canExport || canImportInvoices) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (canExport) {
+                                        OutlinedButton(
+                                            onClick = { showSelectiveExportDialog = true },
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = ext.darkElevated,
+                                                contentColor = Color.White
+                                            ),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, ext.darkBorder),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("invoices_export_only_btn")
+                                        ) {
+                                            Icon(Icons.Filled.FileUpload, contentDescription = "تصدير انتقائي", modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("تصدير", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        }
                                     }
+                                    if (canImportInvoices) {
+                                        FilledTonalButton(
+                                            onClick = { safInvoicesOnlyImporter.launch(arrayOf("application/json", "text/*", "*/*")) },
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = HeroOrangeCta,
+                                                contentColor = Color.White
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("invoices_import_only_btn")
+                                        ) {
+                                            Icon(Icons.Filled.Download, contentDescription = "استيراد فواتير فقط", modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("استيراد فواتير", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 4 Color-Coded Category Tiles
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            InvoiceTypeFilter.entries.forEach { tile ->
+                                InvoiceColorCategoryTile(
+                                    filter = tile,
+                                    count = typeCounts[tile] ?: 0,
+                                    selected = activeTypeFilter == tile,
+                                    onClick = { selectColorTile(tile) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        // شريط البحث الأبيض المدمج داخل الرأس الداكن مثل واجهة المخزون
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = {
+                                Text(
+                                    when (selectedTab) {
+                                        0 -> "ابحث باسم الزبون أو رقم الفاتورة أو البائع..."
+                                        1 -> "ابحث باسم المورّد أو رقم الفاتورة..."
+                                        2 -> "ابحث باسم الزبون/المورّد أو الصنف..."
+                                        else -> "ابحث في جميع الفواتير بالاسم أو الرقم..."
+                                    },
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF6B7F78)
                                 )
                             },
-                            modifier = Modifier.testTag("invoices_date_filter_btn")
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Search,
+                                    contentDescription = "بحث",
+                                    tint = Color(0xFF0F241E)
+                                )
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.testTag("invoices_search_clear_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "مسح البحث",
+                                            tint = Color(0xFF0F241E)
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White,
+                                focusedBorderColor = VibrantEmerald,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedTextColor = Color(0xFF0F241E),
+                                unfocusedTextColor = Color(0xFF0F241E)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("invoices_search_input")
                         )
                     }
                 }
+            }
 
-                if (selectedDateKey != null &&
-                    (dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM || dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT)
+            // 2) التبويبات والفلاتر السريعة القابلة للتمرير مع القائمة (تترك مساحة الشاشة كلها للفواتير)
+            item(key = "invoices_tabs_and_filters") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            FilterChip(
-                                selected = dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM,
-                                onClick = { dateFilterMode = InvoiceDateFilterMode.CUSTOM_FROM },
-                                label = { Text("من $selectedDateKey فصاعداً") },
-                                modifier = Modifier.testTag("invoices_date_mode_from")
-                            )
+                    TabRow(
+                        selectedTabIndex = selectedTab,
+                        containerColor = ext.softSheetBg
+                    ) {
+                        Tab(
+                            selected = selectedTab == 0,
+                            onClick = {
+                                selectedTab = 0
+                                if (activeTypeFilter == InvoiceTypeFilter.PURCHASE) activeTypeFilter = null
+                            },
+                            text = { Text("المبيعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("invoices_tab_sales")
+                        )
+                        Tab(
+                            selected = selectedTab == 1,
+                            onClick = {
+                                selectedTab = 1
+                                if (activeTypeFilter == InvoiceTypeFilter.SALE) activeTypeFilter = null
+                            },
+                            text = { Text("المشتريات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("invoices_tab_purchases")
+                        )
+                        Tab(
+                            selected = selectedTab == 2,
+                            onClick = {
+                                selectedTab = 2
+                                activeTypeFilter = null
+                            },
+                            text = { Text("المرتجعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("invoices_tab_returns")
+                        )
+                        Tab(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
+                            text = { Text("الكل", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            modifier = Modifier.testTag("invoices_tab_all")
+                        )
+                    }
+
+                    // شريط الفلاتر المدمج (الأطراف + التواريخ + الحالة)
+                    if (selectedTab == 0 && uiState.customers.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(uiState.customers.take(10), key = { it.id }) { cust ->
+                                val isSelected = normalizedQuery.isNotBlank() &&
+                                    NumberFormatter.normalizeArabicForSearch(cust.name) == normalizedQuery
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { searchQuery = if (isSelected) "" else cust.name },
+                                    label = { Text(cust.name) }
+                                )
+                            }
+                        }
+                    } else if (selectedTab == 1 && uiState.suppliers.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(uiState.suppliers.take(10), key = { it.id }) { sup ->
+                                val isSelected = normalizedQuery.isNotBlank() &&
+                                    NumberFormatter.normalizeArabicForSearch(sup.name) == normalizedQuery
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { searchQuery = if (isSelected) "" else sup.name },
+                                    label = { Text(sup.name) }
+                                )
+                            }
+                        }
+                    }
+
+                    // فلاتر التاريخ + فلاتر الحالة في شريط تمرير أفقي موحد لتوفير مساحة الرأس
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (selectedTab != 2) {
+                            item {
+                                FilterChip(selected = statusFilter == "ALL", onClick = { statusFilter = "ALL" }, label = { Text("كل الحالات") })
+                            }
+                            item {
+                                FilterChip(selected = statusFilter == "PAID", onClick = { statusFilter = "PAID" }, label = { Text("مدفوعة") })
+                            }
+                            item {
+                                FilterChip(selected = statusFilter == "DEBT", onClick = { statusFilter = "DEBT" }, label = { Text("دين وتقسيط") })
+                            }
                         }
                         item {
                             FilterChip(
-                                selected = dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT,
-                                onClick = { dateFilterMode = InvoiceDateFilterMode.CUSTOM_EXACT },
-                                label = { Text("يوم $selectedDateKey فقط") },
-                                modifier = Modifier.testTag("invoices_date_mode_exact")
-                            )
-                        }
-                        item {
-                            TextButton(
+                                selected = dateFilterMode == InvoiceDateFilterMode.ALL,
                                 onClick = {
                                     dateFilterMode = InvoiceDateFilterMode.ALL
                                     selectedDateKey = null
                                 },
-                                modifier = Modifier.testTag("invoices_date_clear_btn")
-                            ) {
-                                Text("مسح التاريخ")
+                                label = { Text("كل التواريخ") },
+                                modifier = Modifier.testTag("invoices_date_all_chip")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = dateFilterMode == InvoiceDateFilterMode.TODAY,
+                                onClick = {
+                                    dateFilterMode = InvoiceDateFilterMode.TODAY
+                                    selectedDateKey = todayKey
+                                },
+                                label = { Text("اليوم") },
+                                modifier = Modifier.testTag("invoices_date_today_chip")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = dateFilterMode == InvoiceDateFilterMode.WEEK,
+                                onClick = {
+                                    dateFilterMode = InvoiceDateFilterMode.WEEK
+                                    selectedDateKey = null
+                                },
+                                label = { Text("آخر 7 أيام") },
+                                modifier = Modifier.testTag("invoices_date_week_chip")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM ||
+                                    dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT,
+                                onClick = { showDatePicker = true },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = {
+                                    Text(
+                                        if (selectedDateKey != null && (dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM || dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT)) {
+                                            "تاريخ: $selectedDateKey"
+                                        } else {
+                                            "من تاريخ محدد"
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.testTag("invoices_date_filter_btn")
+                            )
+                        }
+                    }
+
+                    if (selectedDateKey != null &&
+                        (dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM || dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT)
+                    ) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item {
+                                FilterChip(
+                                    selected = dateFilterMode == InvoiceDateFilterMode.CUSTOM_FROM,
+                                    onClick = { dateFilterMode = InvoiceDateFilterMode.CUSTOM_FROM },
+                                    label = { Text("من $selectedDateKey فصاعداً") },
+                                    modifier = Modifier.testTag("invoices_date_mode_from")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = dateFilterMode == InvoiceDateFilterMode.CUSTOM_EXACT,
+                                    onClick = { dateFilterMode = InvoiceDateFilterMode.CUSTOM_EXACT },
+                                    label = { Text("يوم $selectedDateKey فقط") },
+                                    modifier = Modifier.testTag("invoices_date_mode_exact")
+                                )
+                            }
+                            item {
+                                TextButton(
+                                    onClick = {
+                                        dateFilterMode = InvoiceDateFilterMode.ALL
+                                        selectedDateKey = null
+                                    },
+                                    modifier = Modifier.testTag("invoices_date_clear_btn")
+                                ) {
+                                    Text("مسح التاريخ")
+                                }
                             }
                         }
                     }
                 }
-
-                if (selectedTab != 2) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = statusFilter == "ALL", onClick = { statusFilter = "ALL" }, label = { Text("الكل") })
-                        FilterChip(selected = statusFilter == "PAID", onClick = { statusFilter = "PAID" }, label = { Text("مدفوعة") })
-                        FilterChip(selected = statusFilter == "DEBT", onClick = { statusFilter = "DEBT" }, label = { Text("دين وتقسيط") })
-                    }
-                }
             }
 
+            // 3) محتوى الفواتير بعرض كامل الشاشة وارتفاع مريح داخل نفس القائمة الموحدة
             when (selectedTab) {
                 0 -> {
                     val activeFiltered = filteredSales.filter { !it.isCancelled }
@@ -654,43 +777,45 @@ fun InvoicesScreen(
                     }
 
                     if (filteredSales.isEmpty()) {
-                        EmptyStateView(
-                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                            title = "لا توجد فواتير مبيع مطابقة",
-                            subtitle = "جرّب تغيير نوع الفاتورة أو اسم الزبون أو مسح فلتر التاريخ."
-                        )
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .testTag("sales_filter_summary_bar")
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(
-                                    text = "عدد الفواتير: ${filteredSales.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(sumUsd, sumSyp, prefs.digitStyle)} • المحصل: ${NumberFormatter.formatCurrency(collectedUsd, CurrencyCode.USD, prefs.digitStyle)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
+                        item(key = "empty_sales") {
+                            Box(modifier = Modifier.fillParentMaxHeight(0.55f).fillMaxWidth()) {
+                                EmptyStateView(
+                                    icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                                    title = "لا توجد فواتير مبيع مطابقة",
+                                    subtitle = "جرّب تغيير نوع الفاتورة أو اسم الزبون أو مسح فلتر التاريخ."
                                 )
-                                if (canSeeProfit && activeFiltered.isNotEmpty()) {
+                            }
+                        }
+                    } else {
+                        item(key = "sales_summary_bar") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .testTag("sales_filter_summary_bar")
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     Text(
-                                        text = "الربح النقدي المحقق: ${NumberFormatter.formatDualCurrencyExact(realizedProfitUsd, realizedProfitSyp, prefs.digitStyle)}" +
-                                            if (expectedProfitUsd > 0.01) " • متوقع من الديون: ${NumberFormatter.formatCurrency(expectedProfitUsd, CurrencyCode.USD, prefs.digitStyle)}" else "",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ext.profit,
+                                        text = "عدد الفواتير: ${filteredSales.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(sumUsd, sumSyp, prefs.digitStyle)} • المحصل: ${NumberFormatter.formatCurrency(collectedUsd, CurrencyCode.USD, prefs.digitStyle)}",
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold
                                     )
+                                    if (canSeeProfit && activeFiltered.isNotEmpty()) {
+                                        Text(
+                                            text = "الربح النقدي المحقق: ${NumberFormatter.formatDualCurrencyExact(realizedProfitUsd, realizedProfitSyp, prefs.digitStyle)}" +
+                                                if (expectedProfitUsd > 0.01) " • متوقع من الديون: ${NumberFormatter.formatCurrency(expectedProfitUsd, CurrencyCode.USD, prefs.digitStyle)}" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.profit,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(filteredSales, key = { it.id }) { inv ->
+                        items(filteredSales, key = { it.id }) { inv ->
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                                 ColorCodedSaleInvoiceCard(
                                     inv = inv,
                                     ledgerStatus = cashLedger.invoiceStatuses[inv.id],
@@ -707,37 +832,39 @@ fun InvoicesScreen(
                 }
                 1 -> {
                     if (filteredPurchases.isEmpty()) {
-                        EmptyStateView(
-                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                            title = "لا توجد فواتير شراء مطابقة",
-                            subtitle = "سجّل فواتير الشراء من الموردين أو عدّل معايير البحث والتاريخ.",
-                            actionLabel = if (session.role == UserRole.ADMIN) "إنشاء فاتورة شراء" else null,
-                            onAction = if (session.role == UserRole.ADMIN) { { showNewPurchase = true } } else null
-                        )
+                        item(key = "empty_purchases") {
+                            Box(modifier = Modifier.fillParentMaxHeight(0.55f).fillMaxWidth()) {
+                                EmptyStateView(
+                                    icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                                    title = "لا توجد فواتير شراء مطابقة",
+                                    subtitle = "سجّل فواتير الشراء من الموردين أو عدّل معايير البحث والتاريخ.",
+                                    actionLabel = if (session.role == UserRole.ADMIN) "إنشاء فاتورة شراء" else null,
+                                    onAction = if (session.role == UserRole.ADMIN) { { showNewPurchase = true } } else null
+                                )
+                            }
+                        }
                     } else {
                         val totalPurUsd = filteredPurchases.sumOf { it.totalUsd }
                         val totalPurSyp = filteredPurchases.sumOf { it.totalUsd * it.exchangeRateAtCreation }
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .testTag("purchases_filter_summary_bar")
-                        ) {
-                            Text(
-                                text = "فواتير الشراء: ${filteredPurchases.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(totalPurUsd, totalPurSyp, prefs.digitStyle)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                        item(key = "purchases_summary_bar") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .testTag("purchases_filter_summary_bar")
+                            ) {
+                                Text(
+                                    text = "فواتير الشراء: ${filteredPurchases.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(totalPurUsd, totalPurSyp, prefs.digitStyle)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(filteredPurchases, key = { it.id }) { inv ->
+                        items(filteredPurchases, key = { it.id }) { inv ->
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                                 ColorCodedPurchaseInvoiceCard(
                                     inv = inv,
                                     prefs = prefs,
@@ -748,75 +875,57 @@ fun InvoicesScreen(
                     }
                 }
                 2 -> {
-                    val list = uiState.returns.filter { ret ->
-                        val matchQ = normalizedQuery.isBlank() ||
-                            ret.returnNumber.toString().contains(normalizedQuery) ||
-                            NumberFormatter.normalizeArabicForSearch(ret.partyName).contains(normalizedQuery) ||
-                            NumberFormatter.normalizeArabicForSearch(ret.productName).contains(normalizedQuery) ||
-                            NumberFormatter.normalizeArabicForSearch(ret.userName).contains(normalizedQuery)
-                        val matchDate = matchesInvoiceDate(
-                            timestamp = ret.createdAt,
-                            mode = dateFilterMode,
-                            selectedDateKey = selectedDateKey,
-                            todayKey = todayKey,
-                            weekKeys = weekKeys
-                        )
-                        matchQ && matchDate
-                    }
-                    if (list.isEmpty()) {
-                        EmptyStateView(
-                            icon = Icons.AutoMirrored.Filled.AssignmentReturn,
-                            title = "لا توجد مرتجعات مطابقة",
-                            subtitle = "يمكنك تسجيل مرتجع من تفاصيل أي فاتورة مبيع."
-                        )
+                    if (returnsList.isEmpty()) {
+                        item(key = "empty_returns") {
+                            Box(modifier = Modifier.fillParentMaxHeight(0.55f).fillMaxWidth()) {
+                                EmptyStateView(
+                                    icon = Icons.AutoMirrored.Filled.AssignmentReturn,
+                                    title = "لا توجد مرتجعات مطابقة",
+                                    subtitle = "يمكنك تسجيل مرتجع من تفاصيل أي فاتورة مبيع."
+                                )
+                            }
+                        }
                     } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(list, key = { it.id }) { ret ->
+                        items(returnsList, key = { it.id }) { ret ->
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                                 ColorCodedReturnCard(ret = ret, prefs = prefs)
                             }
                         }
                     }
                 }
                 3 -> {
-                    val unifiedEntries = remember(filteredSales, filteredPurchases) {
-                        (filteredSales.map { UnifiedInvoiceEntry.Sale(it) } +
-                            filteredPurchases.map { UnifiedInvoiceEntry.Purchase(it) })
-                            .sortedByDescending { it.createdAt }
-                    }
                     if (unifiedEntries.isEmpty()) {
-                        EmptyStateView(
-                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                            title = "لا توجد فواتير مطابقة",
-                            subtitle = "جرّب تغيير الفلتر أو البحث لعرض فواتير البيع والشراء والتقسيط والدين."
-                        )
+                        item(key = "empty_all") {
+                            Box(modifier = Modifier.fillParentMaxHeight(0.55f).fillMaxWidth()) {
+                                EmptyStateView(
+                                    icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                                    title = "لا توجد فواتير مطابقة",
+                                    subtitle = "جرّب تغيير الفلتر أو البحث لعرض فواتير البيع والشراء والتقسيط والدين."
+                                )
+                            }
+                        }
                     } else {
                         val salesCount = unifiedEntries.count { it is UnifiedInvoiceEntry.Sale }
                         val purCount = unifiedEntries.count { it is UnifiedInvoiceEntry.Purchase }
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .testTag("all_invoices_summary_bar")
-                        ) {
-                            Text(
-                                text = "الإجمالي: ${unifiedEntries.size} فاتورة ($salesCount بيع • $purCount شراء)",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                        item(key = "all_summary_bar") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .testTag("all_invoices_summary_bar")
+                            ) {
+                                Text(
+                                    text = "الإجمالي: ${unifiedEntries.size} فاتورة ($salesCount بيع • $purCount شراء)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        LazyColumn(
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.testTag("invoices_all_list")
-                        ) {
-                            items(unifiedEntries, key = { it.stableKey }) { entry ->
+                        items(unifiedEntries, key = { it.stableKey }) { entry ->
+                            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                                 when (entry) {
                                     is UnifiedInvoiceEntry.Sale -> ColorCodedSaleInvoiceCard(
                                         inv = entry.invoice,
@@ -894,6 +1003,9 @@ fun InvoicesScreen(
         val matchedCustomer = remember(inv.customerId, uiState.customers) {
             inv.customerId?.let { cid -> uiState.customers.firstOrNull { it.id == cid } }
         }
+        val initialIdx = remember(inv.id, activeSalesPagerList) {
+            activeSalesPagerList.indexOfFirst { it.id == inv.id }.coerceAtLeast(0)
+        }
         FormattedSalesInvoiceDialog(
             invoice = inv,
             items = selectedSaleItems,
@@ -911,7 +1023,25 @@ fun InvoicesScreen(
                 inspectingSale = null
                 cancelConfirmSale = inv
             },
-            onDismiss = { inspectingSale = null }
+            onDismiss = { inspectingSale = null },
+            pagerInvoices = activeSalesPagerList,
+            initialPageIndex = initialIdx,
+            allSalesItems = uiState.salesItems,
+            customersById = customerById,
+            onPageChanged = { pagedInv -> onLoadSaleItems(pagedInv.id) },
+            onPrintThermalFor = { pagedInv -> onPrintThermalSale(pagedInv) },
+            onPrintA4For = { pagedInv -> onPrintA4Sale(context, pagedInv) },
+            onSharePdfFor = { pagedInv -> onShareSalePdf(pagedInv) },
+            onShareWhatsAppFor = onShareSaleWhatsApp?.let { cb -> { pagedInv -> cb(pagedInv) } },
+            onRequestReturnFor = { pagedInv ->
+                onLoadSaleItems(pagedInv.id)
+                returnTargetSale = pagedInv
+                inspectingSale = null
+            },
+            onCancelInvoiceFor = { pagedInv ->
+                inspectingSale = null
+                cancelConfirmSale = pagedInv
+            }
         )
     }
 

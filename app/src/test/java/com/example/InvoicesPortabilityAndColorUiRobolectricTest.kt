@@ -2,9 +2,11 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
@@ -463,12 +465,92 @@ class InvoicesPortabilityAndColorUiRobolectricTest {
             .performScrollToNode(hasTestTag("purchase_invoice_4001"))
         composeRule.onNodeWithTag("purchase_invoice_4001").assertExists()
 
-        // Open selective export dialog from InvoicesScreen
+        // Scroll back up to the unified header and open selective export dialog from InvoicesScreen
+        composeRule.onNodeWithTag("invoices_all_list")
+            .performScrollToNode(hasTestTag("invoices_export_only_btn"))
         composeRule.onNodeWithTag("invoices_export_only_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("invoices_export_dialog").assertExists()
         composeRule.onNodeWithTag("invoices_dialog_export_invoices_saf_btn").assertExists()
         composeRule.onNodeWithTag("invoices_dialog_export_catalog_saf_btn").assertExists()
+    }
+
+    @Test
+    fun `invoices screen opens spacious horizontal pager viewer and flips between sales invoices`() {
+        val now = System.currentTimeMillis()
+        val inv1 = SalesInvoiceEntity(
+            id = "s-1", invoiceNumber = 5001, customerId = null, customerName = "زبون أول",
+            userId = "a1", userName = "أحمد", subtotalUsd = 20.0, discountUsd = 0.0, totalUsd = 20.0,
+            paidUsd = 20.0, remainingUsd = 0.0, totalCostUsd = 12.0, totalProfitUsd = 8.0,
+            paymentMethod = "CASH", paymentStatus = "PAID", displayCurrency = "USD",
+            exchangeRateAtCreation = 15000.0, createdAt = now, notes = null, createdBy = "a1"
+        )
+        val inv2 = SalesInvoiceEntity(
+            id = "s-2", invoiceNumber = 5002, customerId = null, customerName = "زبون ثاني",
+            userId = "a1", userName = "أحمد", subtotalUsd = 35.0, discountUsd = 0.0, totalUsd = 35.0,
+            paidUsd = 35.0, remainingUsd = 0.0, totalCostUsd = 20.0, totalProfitUsd = 15.0,
+            paymentMethod = "CASH", paymentStatus = "PAID", displayCurrency = "USD",
+            exchangeRateAtCreation = 15000.0, createdAt = now - 5000L, notes = null, createdBy = "a1"
+        )
+        val items = listOf(
+            SalesInvoiceItemEntity("i-1", "s-1", "p1", "مفتاح ربط", "قطعة", 1.0, 20.0, "USD", 20.0, 12.0, 0.0, 20.0, 8.0, now, now, "a1"),
+            SalesInvoiceItemEntity("i-2", "s-2", "p2", "مطرقة", "قطعة", 1.0, 35.0, "USD", 35.0, 20.0, 0.0, 35.0, 15.0, now, now, "a1")
+        )
+        val loadedIds = mutableListOf<String>()
+        val adminSession = ActiveSession(
+            user = UserEntity("a1", "أحمد نوار المامو", UserRole.ADMIN.name, "s", "h", "{}"),
+            role = UserRole.ADMIN,
+            permissions = WorkerPermissions.ADMIN_ALL
+        )
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                InvoicesScreen(
+                    uiState = BackofficeUiState(
+                        salesInvoices = listOf(inv1, inv2),
+                        salesItems = items
+                    ),
+                    selectedSaleItems = items.filter { it.invoiceId == "s-1" },
+                    session = adminSession,
+                    prefs = AppPreferences(),
+                    onLoadSaleItems = { loadedIds.add(it) },
+                    onPrintThermalSale = {},
+                    onPrintA4Sale = { _, _ -> },
+                    onShareSalePdf = {},
+                    onSharePurchasePdf = {},
+                    onCancelSaleInvoice = {},
+                    onCreatePurchase = { _, _, _, _, _, _, _, _ -> },
+                    onProcessReturn = { _, _, _, _, _ -> }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Scroll to and tap first sale invoice inside unified full-screen LazyColumn
+        composeRule.onNodeWithTag("invoices_main_list")
+            .performScrollToNode(hasTestTag("sale_invoice_5001"))
+        composeRule.onNodeWithTag("sale_invoice_5001").performClick()
+        composeRule.waitForIdle()
+
+        // Spacious horizontal pager viewer opens at page 1 of 2
+        composeRule.onNodeWithTag("formatted_sales_invoice_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("formatted_invoice_horizontal_pager").assertIsDisplayed()
+        composeRule.onNodeWithTag("invoice_pager_counter").assertIsDisplayed()
+        composeRule.onNodeWithText("1 من 2").assertIsDisplayed()
+
+        // Flip to next invoice via next button
+        composeRule.onNodeWithTag("invoice_pager_next_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2 من 2").assertIsDisplayed()
+        composeRule.onNodeWithText("فاتورة #5002").assertIsDisplayed()
+        assertTrue(loadedIds.contains("s-2"))
+
+        // Verify bundled splash intro MP4 resource exists
+        context.resources.openRawResource(R.raw.mamo_splash_intro).use { stream ->
+            val buf = ByteArray(16)
+            val read = stream.read(buf)
+            assertTrue(read >= 8)
+        }
     }
 
     @Test
