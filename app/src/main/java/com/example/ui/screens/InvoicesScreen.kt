@@ -611,7 +611,7 @@ fun InvoicesScreen(
                                 Icon(
                                     Icons.Filled.Search,
                                     contentDescription = "بحث",
-                                    tint = Color(0xFF0F241E)
+                                    tint = Color(0xFF12183A)
                                 )
                             },
                             trailingIcon = {
@@ -623,7 +623,7 @@ fun InvoicesScreen(
                                         Icon(
                                             Icons.Filled.Close,
                                             contentDescription = "مسح البحث",
-                                            tint = Color(0xFF0F241E)
+                                            tint = Color(0xFF12183A)
                                         )
                                     }
                                 }
@@ -635,8 +635,8 @@ fun InvoicesScreen(
                                 unfocusedContainerColor = Color.White,
                                 focusedBorderColor = VibrantEmerald,
                                 unfocusedBorderColor = Color.Transparent,
-                                focusedTextColor = Color(0xFF0F241E),
-                                unfocusedTextColor = Color(0xFF0F241E)
+                                focusedTextColor = Color(0xFF12183A),
+                                unfocusedTextColor = Color(0xFF12183A)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()

@@ -236,7 +236,8 @@ class AuthRepository @Inject constructor(
 
     suspend fun loginWithPin(
         userId: String,
-        pin: String
+        pin: String,
+        onSecurityAlertCapture: (suspend () -> String?)? = null
     ): Result<ActiveSession> = runCatching {
 
         val user = userDao.getUserById(userId)
@@ -255,6 +256,12 @@ class AuthRepository @Inject constructor(
         if (!ok) {
             consecutiveFailedPinAttempts++
             val isUnusual = consecutiveFailedPinAttempts >= UnusualActivityDetector.FAILED_PIN_ALERT_THRESHOLD
+            val capturedPhotoPath = if (isUnusual) {
+                runCatching { onSecurityAlertCapture?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val photoSuffix = if (capturedPhotoPath != null) " — تم التقاط صورة بالكاميرا الأمامية" else ""
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = user.id,
@@ -262,22 +269,24 @@ class AuthRepository @Inject constructor(
                     actionType = "FAILED_PIN_LOGIN",
                     entityType = "users",
                     entityId = user.id,
-                    details = "محاولة دخول فاشلة برمز PIN للمستخدم: ${user.name} (محاولة #$consecutiveFailedPinAttempts)",
+                    details = "محاولة دخول فاشلة برمز PIN للمستخدم: ${user.name} (محاولة #$consecutiveFailedPinAttempts)$photoSuffix",
                     severity = if (isUnusual) "CRITICAL" else "WARNING",
                     isUnusual = isUnusual,
-                    createdBy = user.id
+                    createdBy = user.id,
+                    attachmentPath = capturedPhotoPath
                 )
             )
             if (isUnusual) {
                 val title = "تنبيه أمني: محاولات PIN متكررة فاشلة"
-                val message = "تم تسجيل $consecutiveFailedPinAttempts محاولات دخول فاشلة للحساب (${user.name})."
+                val message = "تم تسجيل $consecutiveFailedPinAttempts محاولات دخول فاشلة للحساب (${user.name})$photoSuffix."
                 systemDao.insertNotification(
                     NotificationEntity(
                         title = title,
                         message = message,
                         type = "SECURITY_ALERT",
                         referenceId = user.id,
-                        createdBy = user.id
+                        createdBy = user.id,
+                        attachmentPath = capturedPhotoPath
                     )
                 )
                 localAlertNotifier.notifyUnusualActivity(title, message, isCritical = true)
@@ -492,7 +501,8 @@ class AuthRepository @Inject constructor(
      */
     suspend fun verifyAdminPin(
         pin: String,
-        actionLabel: String
+        actionLabel: String,
+        onSecurityAlertCapture: (suspend () -> String?)? = null
     ): Result<Boolean> = runCatching {
         val admin = userDao.getAdminUser()
             ?: error("حساب المدير غير مهيأ")
@@ -520,6 +530,12 @@ class AuthRepository @Inject constructor(
         } else {
             consecutiveFailedPinAttempts++
             val unusual = consecutiveFailedPinAttempts >= UnusualActivityDetector.FAILED_PIN_ALERT_THRESHOLD
+            val capturedPhotoPath = if (unusual) {
+                runCatching { onSecurityAlertCapture?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val photoSuffix = if (capturedPhotoPath != null) " — تم التقاط صورة بالكاميرا الأمامية" else ""
             systemDao.insertAuditLog(
                 AuditLogEntity(
                     userId = actorId,
@@ -527,22 +543,24 @@ class AuthRepository @Inject constructor(
                     actionType = "FAILED_ADMIN_PIN",
                     entityType = "security",
                     entityId = admin.id,
-                    details = "فشل التحقق من رمز PIN المدير لعملية: $actionLabel (محاولة #$consecutiveFailedPinAttempts)",
+                    details = "فشل التحقق من رمز PIN المدير لعملية: $actionLabel (محاولة #$consecutiveFailedPinAttempts)$photoSuffix",
                     severity = if (unusual) "CRITICAL" else "WARNING",
                     isUnusual = unusual,
-                    createdBy = actorId
+                    createdBy = actorId,
+                    attachmentPath = capturedPhotoPath
                 )
             )
             if (unusual) {
                 val title = "تنبيه: محاولات متكررة لرمز المدير"
-                val message = "فشل إدخال رمز PIN المدير $consecutiveFailedPinAttempts مرات أثناء ($actionLabel) بواسطة $actorName."
+                val message = "فشل إدخال رمز PIN المدير $consecutiveFailedPinAttempts مرات أثناء ($actionLabel) بواسطة $actorName$photoSuffix."
                 systemDao.insertNotification(
                     NotificationEntity(
                         title = title,
                         message = message,
                         type = "SECURITY_ALERT",
                         referenceId = actorId,
-                        createdBy = actorId
+                        createdBy = actorId,
+                        attachmentPath = capturedPhotoPath
                     )
                 )
                 localAlertNotifier.notifyUnusualActivity(title, message, isCritical = true)

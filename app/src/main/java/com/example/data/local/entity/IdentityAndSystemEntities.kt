@@ -66,7 +66,8 @@ data class AuditLogEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val createdBy: String,
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val attachmentPath: String? = null
 )
 
 @Entity(
@@ -83,7 +84,8 @@ data class NotificationEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val createdBy: String = "SYSTEM",
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val attachmentPath: String? = null
 )
 
 @Entity(

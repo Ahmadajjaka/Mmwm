@@ -8,13 +8,14 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -41,16 +42,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,25 +69,137 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import com.example.R
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.ui.theme.LocalMamoColors
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun MamoBrandLogo(
     modifier: Modifier = Modifier,
     size: Dp = 72.dp
 ) {
-    Image(
-        painter = painterResource(id = R.drawable.app_icon_mamo_1795931426913),
-        contentDescription = "شعار متجر المامو",
+    val gearPath = remember {
+        val teeth = 18
+        val ro = 97f
+        val ri = 85f
+        val tw = 0.085f
+        val bw = 0.125f
+        val step = (2.0 * PI / teeth).toFloat()
+        Path().apply {
+            for (i in 0 until teeth) {
+                val a = i * step - (PI / 2.0).toFloat()
+                fun px(r: Float, ang: Float) = 100f + r * cos(ang)
+                fun py(r: Float, ang: Float) = 100f + r * sin(ang)
+                if (i == 0) moveTo(px(ri, a - bw), py(ri, a - bw))
+                else lineTo(px(ri, a - bw), py(ri, a - bw))
+                lineTo(px(ro, a - tw), py(ro, a - tw))
+                lineTo(px(ro, a + tw), py(ro, a + tw))
+                lineTo(px(ri, a + bw), py(ri, a + bw))
+                val nextA = a + step - bw
+                val midA = (a + bw + nextA) * 0.5f
+                quadraticTo(px(ri * 1.003f, midA), py(ri * 1.003f, midA), px(ri, nextA), py(ri, nextA))
+            }
+            close()
+        }
+    }
+    val hexVerts = remember {
+        (0 until 6).map { k ->
+            val rad = ((-90f + 60f * k) * PI / 180.0).toFloat()
+            Offset(100f + 45.5f * cos(rad), 100f + 45.5f * sin(rad))
+        }
+    }
+    val hexPath = remember(hexVerts) {
+        Path().apply {
+            hexVerts.forEachIndexed { idx, pt -> if (idx == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y) }
+            close()
+        }
+    }
+    val innerMPath = remember {
+        Path().apply {
+            moveTo(73f, 122f)
+            lineTo(73f, 79f)
+            lineTo(100f, 107f)
+            lineTo(127f, 79f)
+            lineTo(127f, 122f)
+        }
+    }
+    val cornerRadius = (size * 0.25f).coerceAtLeast(8.dp)
+    Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(18.dp)),
-        contentScale = ContentScale.Crop
-    )
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF2257FF),
+                        Color(0xFF0A35E8),
+                        Color(0xFF0622A6)
+                    )
+                )
+            )
+            .semantics { contentDescription = "شعار متجر المامو" }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val emblemScale = 0.80f
+            val target = size.toPx() * emblemScale
+            val sc = target / 200f
+            val offset = (size.toPx() - target) / 2f
+            val royalBlue = Color(0xFF0A35E8)
+            val orange = Color(0xFFFF6A1A)
+
+            translate(left = offset, top = offset) {
+                scale(scaleX = sc, scaleY = sc, pivot = Offset.Zero) {
+                    drawPath(path = gearPath, color = Color.White)
+                    drawCircle(color = Color.White, radius = 80f, center = Offset(100f, 100f))
+                    drawCircle(
+                        color = royalBlue,
+                        radius = 76f,
+                        center = Offset(100f, 100f),
+                        style = Stroke(width = 1.8f)
+                    )
+                    drawCircle(color = royalBlue, radius = 73.5f, center = Offset(100f, 100f))
+                    drawCircle(color = Color.White, radius = 61.5f, center = Offset(100f, 100f))
+
+                    for (i in 0 until 60) {
+                        val rad = (i * 6f * PI / 180.0).toFloat()
+                        drawCircle(
+                            color = orange,
+                            radius = 1.85f,
+                            center = Offset(100f + 67.5f * cos(rad), 100f + 67.5f * sin(rad))
+                        )
+                    }
+
+                    drawPath(
+                        path = hexPath,
+                        color = royalBlue,
+                        style = Stroke(width = 2.8f, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        path = innerMPath,
+                        color = royalBlue,
+                        style = Stroke(width = 10.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    hexVerts.forEach { v ->
+                        drawCircle(color = orange, radius = 4.2f, center = v)
+                    }
+                    listOf(0f, 90f, 180f, 270f).forEach { deg ->
+                        val rad = (deg * PI / 180.0).toFloat()
+                        val cx = 100f + 75.5f * cos(rad)
+                        val cy = 100f + 75.5f * sin(rad)
+                        rotate(degrees = 45f, pivot = Offset(cx, cy)) {
+                            drawRect(color = Color.White, topLeft = Offset(cx - 5.9f, cy - 5.9f), size = Size(11.8f, 11.8f))
+                            drawRect(color = royalBlue, topLeft = Offset(cx - 4.6f, cy - 4.6f), size = Size(9.2f, 9.2f))
+                            drawRect(color = orange, topLeft = Offset(cx - 3.0f, cy - 3.0f), size = Size(6.0f, 6.0f))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -24,6 +24,12 @@ val IbmPlexArabicFontFamily = FontFamily(
     Font(R.font.ibm_plex_sans_arabic, FontWeight.ExtraBold)
 )
 
+val InterFontFamily = FontFamily(
+    Font(R.font.inter, FontWeight.Medium),
+    Font(R.font.inter, FontWeight.Bold),
+    Font(R.font.inter, FontWeight.ExtraBold)
+)
+
 val MamoTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = CairoFontFamily,

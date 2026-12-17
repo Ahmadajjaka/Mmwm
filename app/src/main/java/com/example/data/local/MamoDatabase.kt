@@ -76,7 +76,7 @@ import com.example.data.local.entity.UserEntity
         MonthlyReportArchiveEntity::class,
         AdvisorMessageEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class MamoDatabase : RoomDatabase() {
@@ -307,6 +307,13 @@ abstract class MamoDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE cash_closings ADD COLUMN outflowsAndExpensesUsd REAL NOT NULL DEFAULT 0.0")
                 db.execSQL("ALTER TABLE cash_closings ADD COLUMN ownerWithdrawalsUsd REAL NOT NULL DEFAULT 0.0")
                 db.execSQL("ALTER TABLE cash_closings ADD COLUMN isLocked INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE audit_log ADD COLUMN attachmentPath TEXT")
+                db.execSQL("ALTER TABLE notifications ADD COLUMN attachmentPath TEXT")
             }
         }
     }

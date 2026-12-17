@@ -149,11 +149,15 @@ class SessionViewModel @Inject constructor(
         }
     }
 
-    fun loginWithPin(userId: String, pin: String) {
+    fun loginWithPin(
+        userId: String,
+        pin: String,
+        onSecurityAlertCapture: (suspend () -> String?)? = null
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            authRepository.loginWithPin(userId, pin)
+            authRepository.loginWithPin(userId, pin, onSecurityAlertCapture)
                 .onSuccess { session ->
                     _gateState.value = AuthGateState.Authenticated(session)
                 }
@@ -184,9 +188,13 @@ class SessionViewModel @Inject constructor(
         _gateState.value = AuthGateState.PinLogin
     }
 
-    suspend fun verifyAdminPin(pin: String, actionLabel: String): Boolean {
+    suspend fun verifyAdminPin(
+        pin: String,
+        actionLabel: String,
+        onSecurityAlertCapture: (suspend () -> String?)? = null
+    ): Boolean {
         return withContext(Dispatchers.IO) {
-            authRepository.verifyAdminPin(pin, actionLabel).getOrDefault(false)
+            authRepository.verifyAdminPin(pin, actionLabel, onSecurityAlertCapture).getOrDefault(false)
         }
     }
 
@@ -194,4 +202,7 @@ class SessionViewModel @Inject constructor(
     fun setDigitStyle(style: DigitStyle) = viewModelScope.launch { preferencesRepository.setDigitStyle(style) }
     fun setProfitFormulaMode(mode: ProfitFormulaMode) = viewModelScope.launch { preferencesRepository.setProfitFormulaMode(mode) }
     fun setDisplayCurrency(currency: CurrencyCode) = viewModelScope.launch { preferencesRepository.setDisplayCurrency(currency) }
+    fun setSecurityCaptureOnFailedPin(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setSecurityCaptureOnFailedPin(enabled)
+    }
 }

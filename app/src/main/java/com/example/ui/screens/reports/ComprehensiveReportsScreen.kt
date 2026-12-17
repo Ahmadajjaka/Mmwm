@@ -188,7 +188,7 @@ fun ComprehensiveReportsScreen(
                         Text(
                             "نظرة شاملة على الأداء المالي والمبيعات",
                             fontSize = 10.5.sp,
-                            color = Color(0xFF9ED4BF)
+                            color = Color(0xFFB3C0EB)
                         )
                     }
                 },
@@ -403,7 +403,7 @@ fun ComprehensiveReportsScreen(
                                 label,
                                 fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (selected) Color.White else Color(0xFF9ED4BF)
+                                color = if (selected) Color.White else Color(0xFFB3C0EB)
                             )
                         },
                         modifier = Modifier.testTag("reports_tab_$idx")

@@ -158,7 +158,7 @@ fun DashboardScreen(
                         Icon(
                             imageVector = Icons.Filled.Search,
                             contentDescription = "بحث",
-                            tint = Color(0xFF0F241E)
+                            tint = Color(0xFF12183A)
                         )
                     },
                     trailingIcon = {
@@ -177,8 +177,8 @@ fun DashboardScreen(
                         unfocusedContainerColor = Color.White,
                         focusedBorderColor = VibrantEmerald,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = Color(0xFF0F241E),
-                        unfocusedTextColor = Color(0xFF0F241E)
+                        focusedTextColor = Color(0xFF12183A),
+                        unfocusedTextColor = Color(0xFF12183A)
                     ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
@@ -240,12 +240,12 @@ fun DashboardScreen(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = Color(0xAA082831),
-                                    border = BorderStroke(1.dp, VibrantEmerald.copy(alpha = 0.4f))
+                                    color = Color(0xAA0C2275),
+                                    border = BorderStroke(1.dp, VibrantEmerald.copy(alpha = 0.5f))
                                 ) {
                                     Text(
                                         text = "مبيعات اليوم: ${NumberFormatter.formatCurrency(heroSalesDisplay, prefs.displayCurrency, prefs.digitStyle)}",
-                                        color = Color(0xFFDCFCE7),
+                                        color = Color(0xFFEAF0FF),
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -253,7 +253,7 @@ fun DashboardScreen(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = Color(0xCC0B333E),
+                                    color = Color(0xCC112980),
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                                     modifier = Modifier
                                         .clickable(onClick = onToggleDisplayCurrency)
@@ -527,7 +527,7 @@ fun DashboardScreen(
                                 text = "الأكثر مبيعاً",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Black,
-                                color = Color(0xFF0F241E)
+                                color = Color(0xFF12183A)
                             )
                         }
                         Row(
@@ -588,7 +588,7 @@ fun DashboardScreen(
                                 Text(
                                     "ابدأ بإضافة منتجات متجرك لتظهر هنا",
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF0F241E)
+                                    color = Color(0xFF12183A)
                                 )
                                 Button(
                                     onClick = onNavigateToInventory,
@@ -603,7 +603,7 @@ fun DashboardScreen(
                     // Bottom Dark Safety Helmet Promotional Card ("كل ما تحتاجه في مكان واحد" matching Screenshot #4)
                     Card(
                         shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF062027)),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF081B66)),
                         elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -626,9 +626,9 @@ fun DashboardScreen(
                                     .fillMaxSize()
                                     .background(
                                         Brush.horizontalGradient(
-                                            0.0f to Color(0xFF062027),
-                                            0.48f to Color(0xE8062027),
-                                            0.80f to Color(0x40062027),
+                                            0.0f to Color(0xFF081B66),
+                                            0.48f to Color(0xE8081B66),
+                                            0.80f to Color(0x40081B66),
                                             1.0f to Color.Transparent
                                         )
                                     )
@@ -647,7 +647,7 @@ fun DashboardScreen(
                                 )
                                 Text(
                                     text = "في مكان واحد",
-                                    color = VibrantEmerald,
+                                    color = Color(0xFFFF8642),
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 16.sp
                                 )
@@ -665,7 +665,7 @@ fun DashboardScreen(
                         HomeMiniPillAction(
                             label = "الفواتير",
                             container = Color.White,
-                            accent = Color(0xFF062027),
+                            accent = Color(0xFF0A35E8),
                             onClick = onNavigateToInvoices,
                             modifier = Modifier.weight(1f).testTag("dashboard_purchase_btn")
                         )
@@ -718,7 +718,7 @@ fun DashboardScreen(
                                     text = "مرحباً ${session.user.name}",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF0F241E)
+                                    color = Color(0xFF12183A)
                                 )
                                 Button(
                                     onClick = onNavigateToPos,
@@ -886,7 +886,7 @@ private fun DashboardBestSellerCard(
                         Icon(
                             imageVector = Icons.Filled.Build,
                             contentDescription = product.name,
-                            tint = Color(0xFF0A2922).copy(alpha = 0.42f),
+                            tint = Color(0xFF0A35E8).copy(alpha = 0.42f),
                             modifier = Modifier.size(34.dp)
                         )
                     }
@@ -913,7 +913,7 @@ private fun DashboardBestSellerCard(
                 text = product.name,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F241E),
+                color = Color(0xFF12183A),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

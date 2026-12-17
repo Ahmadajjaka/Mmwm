@@ -18,7 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.ai.AiGroundingDepth
+import com.example.core.ai.AiTaskPreset
 import com.example.core.ai.LocalAdvisorCoordinator
+import com.example.core.ai.LocalAiGenerationConfig
 import com.example.core.ai.LocalLlmCatalog
 import com.example.core.ai.LocalLlmManager
 import com.example.core.ai.LocalLlmRuntimeState
@@ -518,5 +521,199 @@ class AiAdvisorAndModelsRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("llm_download_${LocalLlmCatalog.MODEL_ID_BALANCED}").performClick()
         assertEquals(LocalLlmCatalog.MODEL_ID_BALANCED, requestedDownloadId)
+    }
+
+    @Test
+    fun `LocalLlmManager engine params use Double scalars and respect full AI generation config`() {
+        val initParams = LocalLlmManager.buildEngineInitParams(
+            modelUri = "file:///models/qwen.gguf",
+            fd = 77,
+            contextSize = 3072,
+            batchSize = 256,
+            threads = 6
+        )
+        assertTrue(initParams["lora_scaled"] is Double)
+        assertTrue(initParams["rope_freq_base"] is Double)
+        assertTrue(initParams["rope_freq_scale"] is Double)
+        assertEquals(3072, initParams["n_ctx"])
+        assertEquals(256, initParams["n_batch"])
+        assertEquals(6, initParams["n_threads"])
+        assertEquals(77, initParams["model_fd"])
+
+        val cfg = LocalAiGenerationConfig(
+            taskPreset = AiTaskPreset.FINANCIAL_ACCOUNTANT,
+            customSystemPrompt = "ركّز على صافي الربح النقدي",
+            maxTokens = 640,
+            contextSize = 4096,
+            batchSize = 512,
+            temperature = 0.15,
+            topP = 0.85,
+            topK = 25,
+            minP = 0.08,
+            repeatPenalty = 1.20,
+            threads = 6,
+            groundingDepth = AiGroundingDepth.DEEP
+        )
+        val completionParams = LocalLlmManager.buildCompletionParams(
+            prompt = "<|im_start|>user\nمرحباً<|im_end|>\n<|im_start|>assistant\n",
+            maxTokens = 640,
+            config = cfg
+        )
+        assertEquals(640, completionParams["n_predict"])
+        assertEquals(6, completionParams["n_threads"])
+        assertEquals(0.15, completionParams["temperature"] as Double, 0.0001)
+        assertEquals(0.85, completionParams["top_p"] as Double, 0.0001)
+        assertEquals(25, completionParams["top_k"])
+        assertEquals(0.08, completionParams["min_p"] as Double, 0.0001)
+        assertEquals(1.20, completionParams["penalty_repeat"] as Double, 0.0001)
+        assertEquals(-1, completionParams["seed"])
+        assertEquals(LocalLlmManager.DEFAULT_STOP_WORDS, completionParams["stop"])
+
+        val compactCap = LocalLlmManager.computePromptCharBudget(2000, AiGroundingDepth.COMPACT)
+        val balancedCap = LocalLlmManager.computePromptCharBudget(2000, AiGroundingDepth.BALANCED)
+        val deepCap = LocalLlmManager.computePromptCharBudget(2000, AiGroundingDepth.DEEP)
+        assertTrue(compactCap in 280..balancedCap && balancedCap <= deepCap && deepCap <= 4600)
+
+        val workerPrompt = LocalLlmManager.buildSystemPromptText(
+            config = cfg,
+            groundingContext = "مبيعات اليوم: 500$",
+            canViewProfits = false,
+            canViewCostPrice = false,
+            maxContextChars = 500
+        )
+        assertTrue(workerPrompt.contains(AiTaskPreset.FINANCIAL_ACCOUNTANT.systemInstructionAr))
+        assertTrue(workerPrompt.contains("ركّز على صافي الربح النقدي"))
+        assertTrue(workerPrompt.contains("لا يملك صلاحية رؤية أسعار الشراء"))
+    }
+
+    @Test
+    fun `PreferencesRepository persists and resets full AI settings and security capture flag`() = runTest {
+        prefsRepo.updateLocalAiConfig(
+            taskPresetId = AiTaskPreset.INVENTORY_PRICING.id,
+            customSystemPrompt = "رتّب النواقص حسب الأهمية",
+            maxTokens = 768,
+            contextSize = 4096,
+            batchSize = 512,
+            temperature = 0.25,
+            topP = 0.88,
+            topK = 30,
+            minP = 0.10,
+            repeatPenalty = 1.22,
+            threads = 6,
+            groundingDepthId = AiGroundingDepth.DEEP.id
+        )
+        prefsRepo.setSecurityCaptureOnFailedPin(false)
+
+        val updated = prefsRepo.preferences.first()
+        assertEquals(AiTaskPreset.INVENTORY_PRICING.id, updated.aiTaskPresetId)
+        assertEquals("رتّب النواقص حسب الأهمية", updated.aiCustomSystemPrompt)
+        assertEquals(768, updated.localLlmMaxTokens)
+        assertEquals(4096, updated.localLlmContextSize)
+        assertEquals(512, updated.localLlmBatchSize)
+        assertEquals(0.25, updated.localLlmTemperature, 0.001)
+        assertEquals(0.88, updated.localLlmTopP, 0.001)
+        assertEquals(30, updated.localLlmTopK)
+        assertEquals(0.10, updated.localLlmMinP, 0.001)
+        assertEquals(1.22, updated.localLlmRepeatPenalty, 0.001)
+        assertEquals(6, updated.localLlmThreads)
+        assertEquals(AiGroundingDepth.DEEP.id, updated.localLlmGroundingDepthId)
+        assertFalse(updated.securityCaptureOnFailedPin)
+
+        prefsRepo.resetLocalAiConfigToDefaults()
+        val reset = prefsRepo.preferences.first()
+        assertEquals(AiTaskPreset.GENERAL_ADVISOR.id, reset.aiTaskPresetId)
+        assertEquals("", reset.aiCustomSystemPrompt)
+        assertEquals(512, reset.localLlmMaxTokens)
+        assertEquals(3072, reset.localLlmContextSize)
+        assertEquals(256, reset.localLlmBatchSize)
+        assertEquals(0.30, reset.localLlmTemperature, 0.001)
+        assertEquals(AiGroundingDepth.BALANCED.id, reset.localLlmGroundingDepthId)
+    }
+
+    @Test
+    fun `Compose UI opens full AI controls in LocalAiAdvisorScreen and saves configuration`() {
+        var savedConfig: LocalAiGenerationConfig? = null
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                LocalAiAdvisorScreen(
+                    uiState = LocalSmartAdvisorUiState(
+                        runtime = LocalLlmRuntimeState(
+                            activeModelId = LocalLlmCatalog.MODEL_ID_LITE,
+                            activeModelName = LocalLlmCatalog.builtInModels[0].name,
+                            lastError = "تشخيص اختباري"
+                        )
+                    ),
+                    onBack = {},
+                    onSendQuestion = {},
+                    onStopGeneration = {},
+                    onClearChat = {},
+                    onDownloadModel = {},
+                    onCancelDownload = {},
+                    onActivateModel = {},
+                    onUnloadModel = {},
+                    onDeleteModel = {},
+                    onSetThreads = {},
+                    onImportCustomGguf = {},
+                    onClearStatusMessage = {},
+                    onSaveAiConfig = { savedConfig = it },
+                    onResetAiConfig = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("advisor_banner_last_error").assertIsDisplayed()
+        composeRule.onNodeWithTag("advisor_open_ai_controls_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_preset_chip_${AiTaskPreset.FINANCIAL_ACCOUNTANT.id}")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag("ai_custom_prompt_input")
+            .performScrollTo()
+            .performTextInput("ملخص مالي صارم")
+        composeRule.onNodeWithTag("ai_controls_save_btn")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(AiTaskPreset.FINANCIAL_ACCOUNTANT, savedConfig?.taskPreset)
+        assertEquals("ملخص مالي صارم", savedConfig?.customSystemPrompt)
+    }
+
+    @Test
+    fun `Compose UI expands AI control panel and renders security capture toggle in SettingsScreen`() {
+        var savedInSettings: LocalAiGenerationConfig? = null
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                SettingsScreen(
+                    prefs = AppPreferences(),
+                    firebaseUser = null,
+                    onBack = {},
+                    onThemeChange = {},
+                    onDigitStyleChange = {},
+                    onProfitModeChange = {},
+                    onSaveStoreProfile = { _, _, _, _, _ -> },
+                    onSavePrinter = { _, _, _, _ -> },
+                    onTestPrinter = {},
+                    onLinkGoogle = {},
+                    onUpdateAdminPin = { _, _ -> },
+                    onSaveAiConfig = { savedInSettings = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_ai_controls_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_ai_controls_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_preset_chip_${AiTaskPreset.EXECUTIVE_BRIEF.id}")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag("ai_controls_save_btn")
+            .performScrollTo()
+            .performClick()
+        assertEquals(AiTaskPreset.EXECUTIVE_BRIEF, savedInSettings?.taskPreset)
+
+        composeRule.onNodeWithTag("settings_security_cam_switch").performScrollTo().assertIsDisplayed()
     }
 }

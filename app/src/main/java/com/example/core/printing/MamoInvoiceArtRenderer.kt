@@ -11,12 +11,13 @@ import android.text.TextPaint
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.toColorInt
 import androidx.core.graphics.withRotation
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * رسّام مشترك لشعار متجر خردوات المامو، الختم الدائري الأزرق بنص مقوّس، وتوقيع البائع الحبري
- * لضمان تطابق الفاتورة داخل التطبيق وفي ملفات PDF وطباعة A4 مع النموذج المعتمد تماماً.
+ * رسّام مشترك لشعار متجر خردوات المامو (الترس الميكانيكي الأزرق والبرتقالي ذو 18 سناً وحرف M)،
+ * والختم الدائري الرسمي، وتوقيع البائع الحبري لضمان التطابق الكامل بين المعاينة وملفات PDF وطباعة A4.
  */
 object MamoInvoiceArtRenderer {
 
@@ -25,111 +26,143 @@ object MamoInvoiceArtRenderer {
         left: Float,
         top: Float,
         size: Float,
-        navyColor: Int = "#1A334D".toColorInt(),
-        goldColor: Int = "#C89B4B".toColorInt()
+        navyColor: Int = "#0A35E8".toColorInt(),
+        goldColor: Int = "#FF6A1A".toColorInt()
     ) {
-        val navyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val gearBoxSize = size * 0.78f
+        val gearLeft = left + (size - gearBoxSize) * 0.5f
+        val gearTop = top + size * 0.02f
+        val scale = gearBoxSize / 200f
+
+        fun gx(v: Float) = gearLeft + v * scale
+        fun gy(v: Float) = gearTop + v * scale
+        fun gr(v: Float) = v * scale
+
+        val paperColor = "#FCFCFD".toColorInt()
+        val bluePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = navyColor
             style = Paint.Style.FILL
         }
-        val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val orangePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = goldColor
             style = Paint.Style.FILL
         }
-        val cx = left + size * 0.5f
-        val roofPeakY = top + size * 0.04f
-        val roofEaveY = top + size * 0.42f
-
-        // Left gold vertical pillar + left angled gold roof slope
-        val goldPath = Path().apply {
-            moveTo(cx, roofPeakY)
-            lineTo(left + size * 0.06f, roofEaveY)
-            lineTo(left + size * 0.16f, roofEaveY)
-            lineTo(left + size * 0.16f, top + size * 0.72f)
-            lineTo(left + size * 0.25f, top + size * 0.72f)
-            lineTo(left + size * 0.25f, top + size * 0.37f)
-            lineTo(cx, roofPeakY + size * 0.09f)
-            close()
-        }
-        canvas.drawPath(goldPath, goldPaint)
-
-        // Right navy pitched roof + chimney
-        val navyRoof = Path().apply {
-            moveTo(cx, roofPeakY)
-            lineTo(left + size * 0.94f, roofEaveY)
-            lineTo(left + size * 0.83f, roofEaveY)
-            lineTo(cx, roofPeakY + size * 0.10f)
-            close()
-        }
-        canvas.drawPath(navyRoof, navyPaint)
-        canvas.drawRect(
-            left + size * 0.69f,
-            top + size * 0.12f,
-            left + size * 0.78f,
-            top + size * 0.30f,
-            navyPaint
-        )
-
-        // 4-pane small square window under the peak
-        val winSize = size * 0.042f
-        val winGap = size * 0.015f
-        val winTop = top + size * 0.17f
-        canvas.drawRect(cx - winGap * 0.5f - winSize, winTop, cx - winGap * 0.5f, winTop + winSize, navyPaint)
-        canvas.drawRect(cx + winGap * 0.5f, winTop, cx + winGap * 0.5f + winSize, winTop + winSize, navyPaint)
-        canvas.drawRect(cx - winGap * 0.5f - winSize, winTop + winSize + winGap, cx - winGap * 0.5f, winTop + winSize * 2f + winGap, navyPaint)
-        canvas.drawRect(cx + winGap * 0.5f, winTop + winSize + winGap, cx + winGap * 0.5f + winSize, winTop + winSize * 2f + winGap, navyPaint)
-
-        // Crossed detailed wrench (top-left jaw -> bottom-right) & claw hammer (bottom-left -> top-right)
-        val toolShaftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = navyColor
-            style = Paint.Style.STROKE
-            strokeWidth = size * 0.068f
-            strokeCap = Paint.Cap.ROUND
-        }
-        // Wrench shaft
-        val wStartX = cx - size * 0.15f
-        val wStartY = top + size * 0.35f
-        val wEndX = cx + size * 0.17f
-        val wEndY = top + size * 0.64f
-        canvas.drawLine(wStartX, wStartY, wEndX, wEndY, toolShaftPaint)
-        // Wrench open C-jaw head
-        val jawCenterX = wStartX - size * 0.02f
-        val jawCenterY = wStartY - size * 0.015f
-        canvas.drawCircle(jawCenterX, jawCenterY, size * 0.078f, navyPaint)
-        val cutoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = "#FAFBFD".toColorInt()
+        val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = paperColor
             style = Paint.Style.FILL
         }
-        val jawCut = Path().apply {
-            moveTo(jawCenterX - size * 0.09f, jawCenterY - size * 0.04f)
-            lineTo(jawCenterX - size * 0.01f, jawCenterY - size * 0.01f)
-            lineTo(jawCenterX - size * 0.04f, jawCenterY + size * 0.05f)
-            lineTo(jawCenterX - size * 0.10f, jawCenterY + size * 0.02f)
+
+        // 1) 18-tooth outer gear in Royal Blue
+        val teeth = 18
+        val ro = 97f
+        val ri = 85f
+        val tw = 0.085f
+        val bw = 0.125f
+        val step = (2.0 * PI / teeth).toFloat()
+        val gearPath = Path().apply {
+            for (i in 0 until teeth) {
+                val a = i * step - (PI / 2.0).toFloat()
+                fun px(r: Float, ang: Float) = gx(100f + r * cos(ang))
+                fun py(r: Float, ang: Float) = gy(100f + r * sin(ang))
+                if (i == 0) moveTo(px(ri, a - bw), py(ri, a - bw))
+                else lineTo(px(ri, a - bw), py(ri, a - bw))
+                lineTo(px(ro, a - tw), py(ro, a - tw))
+                lineTo(px(ro, a + tw), py(ro, a + tw))
+                lineTo(px(ri, a + bw), py(ri, a + bw))
+                val nextA = a + step - bw
+                val midA = (a + bw + nextA) * 0.5f
+                quadTo(px(ri * 1.003f, midA), py(ri * 1.003f, midA), px(ri, nextA), py(ri, nextA))
+            }
             close()
         }
-        canvas.drawPath(jawCut, cutoutPaint)
+        canvas.drawPath(gearPath, bluePaint)
 
-        // Hammer shaft
-        val hStartX = cx - size * 0.16f
-        val hStartY = top + size * 0.64f
-        val hEndX = cx + size * 0.12f
-        val hEndY = top + size * 0.34f
-        canvas.drawLine(hStartX, hStartY, hEndX, hEndY, toolShaftPaint)
-        // Hammer head (angled block + claw)
-        canvas.withRotation(42f, hEndX, hEndY) {
-            val headRect = RectF(hEndX - size * 0.04f, hEndY - size * 0.07f, hEndX + size * 0.13f, hEndY + size * 0.03f)
-            drawRoundRect(headRect, size * 0.02f, size * 0.02f, navyPaint)
+        // 2) Crisp paper rim + hairline blue ring + blue band + white center disc
+        canvas.drawCircle(gx(100f), gy(100f), gr(80f), paperPaint)
+        val rimStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = navyColor
+            style = Paint.Style.STROKE
+            strokeWidth = (1.8f * scale).coerceAtLeast(1f)
+        }
+        canvas.drawCircle(gx(100f), gy(100f), gr(76f), rimStroke)
+        canvas.drawCircle(gx(100f), gy(100f), gr(73.5f), bluePaint)
+        canvas.drawCircle(gx(100f), gy(100f), gr(61.5f), paperPaint)
+
+        // 3) 60 Vibrant Orange dots inside the blue ring
+        for (i in 0 until 60) {
+            val rad = (i * 6f * PI / 180.0).toFloat()
+            canvas.drawCircle(
+                gx(100f + 67.5f * cos(rad)),
+                gy(100f + 67.5f * sin(rad)),
+                gr(1.85f).coerceAtLeast(0.8f),
+                orangePaint
+            )
         }
 
-        // Bold "MAMO" wordmark below house
+        // 4) Inner bolted Royal Blue hexagon + bold M
+        val hexPts = (0 until 6).map { k ->
+            val rad = ((-90f + 60f * k) * PI / 180.0).toFloat()
+            gx(100f + 45.5f * cos(rad)) to gy(100f + 45.5f * sin(rad))
+        }
+        val hexPath = Path().apply {
+            hexPts.forEachIndexed { idx, (hx, hy) ->
+                if (idx == 0) moveTo(hx, hy) else lineTo(hx, hy)
+            }
+            close()
+        }
+        val hexStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = navyColor
+            style = Paint.Style.STROKE
+            strokeWidth = (2.8f * scale).coerceAtLeast(1f)
+            strokeJoin = Paint.Join.ROUND
+        }
+        canvas.drawPath(hexPath, hexStroke)
+
+        val mPath = Path().apply {
+            moveTo(gx(73f), gy(122f))
+            lineTo(gx(73f), gy(79f))
+            lineTo(gx(100f), gy(107f))
+            lineTo(gx(127f), gy(79f))
+            lineTo(gx(127f), gy(122f))
+        }
+        val mStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = navyColor
+            style = Paint.Style.STROKE
+            strokeWidth = (10.5f * scale).coerceAtLeast(2.5f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        canvas.drawPath(mPath, mStroke)
+
+        // 5) 6 Orange vertex bolts
+        hexPts.forEach { (hx, hy) ->
+            canvas.drawCircle(hx, hy, gr(4.2f).coerceAtLeast(1.4f), orangePaint)
+        }
+
+        // 6) 4 Compass diamonds at 0, 90, 180, 270 degrees
+        listOf(0f, 90f, 180f, 270f).forEach { deg ->
+            val rad = (deg * PI / 180.0).toFloat()
+            val dcx = gx(100f + 75.5f * cos(rad))
+            val dcy = gy(100f + 75.5f * sin(rad))
+            canvas.withRotation(45f, dcx, dcy) {
+                val wH = gr(5.6f)
+                val bH = gr(4.4f)
+                val oH = gr(2.9f)
+                drawRect(dcx - wH, dcy - wH, dcx + wH, dcy + wH, paperPaint)
+                drawRect(dcx - bH, dcy - bH, dcx + bH, dcy + bH, bluePaint)
+                drawRect(dcx - oH, dcy - oH, dcx + oH, dcy + oH, orangePaint)
+            }
+        }
+
+        // 7) Bold "MAMO" wordmark below gear emblem
         val wordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = size * 0.21f
+            textSize = size * 0.175f
             color = navyColor
             textAlign = Paint.Align.CENTER
-            letterSpacing = 0.04f
+            letterSpacing = 0.08f
         }
-        canvas.drawText("MAMO", cx, top + size * 0.93f, wordPaint)
+        canvas.drawText("MAMO", left + size * 0.5f, top + size * 0.96f, wordPaint)
     }
 
     fun drawCurvedOfficialBlueStamp(
@@ -141,7 +174,7 @@ object MamoInvoiceArtRenderer {
         subtitle: String,
         address: String,
         cairoTypeface: Typeface,
-        stampColor: Int = "#1E40AF".toColorInt()
+        stampColor: Int = "#0A35E8".toColorInt()
     ) {
         val ringOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = stampColor
@@ -195,21 +228,27 @@ object MamoInvoiceArtRenderer {
         drawFivePointStar(canvas, cx - radius * 0.76f, cy + radius * 0.02f, radius * 0.105f, stampColor)
         drawFivePointStar(canvas, cx + radius * 0.76f, cy + radius * 0.02f, radius * 0.105f, stampColor)
 
-        // Mini house + tools emblem inside top half of inner circle
+        // Mini gear + hexagon emblem inside top half of inner circle
         val miniPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = stampColor
             style = Paint.Style.STROKE
-            strokeWidth = radius * 0.032f
+            strokeWidth = radius * 0.028f
             strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
-        val roofP = Path().apply {
-            moveTo(cx - radius * 0.22f, cy - radius * 0.28f)
-            lineTo(cx, cy - radius * 0.44f)
-            lineTo(cx + radius * 0.22f, cy - radius * 0.28f)
+        val gearCy = cy - radius * 0.34f
+        val hexR = radius * 0.13f
+        val hexMini = Path().apply {
+            for (k in 0 until 6) {
+                val rad = ((-90f + 60f * k) * PI / 180.0).toDouble()
+                val hx = cx + (hexR * cos(rad)).toFloat()
+                val hy = gearCy + (hexR * sin(rad)).toFloat()
+                if (k == 0) moveTo(hx, hy) else lineTo(hx, hy)
+            }
+            close()
         }
-        canvas.drawPath(roofP, miniPaint)
-        canvas.drawLine(cx - radius * 0.08f, cy - radius * 0.22f, cx + radius * 0.08f, cy - radius * 0.34f, miniPaint)
-        canvas.drawLine(cx + radius * 0.08f, cy - radius * 0.22f, cx - radius * 0.08f, cy - radius * 0.34f, miniPaint)
+        canvas.drawPath(hexMini, miniPaint)
+        canvas.drawCircle(cx, gearCy, radius * 0.045f, miniPaint)
 
         // Horizontal framing bars & bold MAMO center text
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -241,7 +280,7 @@ object MamoInvoiceArtRenderer {
         canvas.drawText(subtitle, cx, cy + radius * 0.32f, subPaint)
     }
 
-    fun drawInkSignature(canvas: Canvas, left: Float, top: Float, width: Float, height: Float, inkColor: Int = "#1D4ED8".toColorInt()) {
+    fun drawInkSignature(canvas: Canvas, left: Float, top: Float, width: Float, height: Float, inkColor: Int = "#0A35E8".toColorInt()) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = inkColor
             style = Paint.Style.STROKE

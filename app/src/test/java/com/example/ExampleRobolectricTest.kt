@@ -1301,19 +1301,24 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("workers_audit_tab").performClick()
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("audit_logs_list").performScrollToNode(hasTestTag("audit_log_item_log-1"))
         composeRule.onNodeWithTag("audit_log_item_log-1").assertExists()
+        composeRule.onNodeWithTag("audit_logs_list").performScrollToNode(hasTestTag("audit_log_item_log-2"))
         composeRule.onNodeWithTag("audit_log_item_log-2").assertExists()
 
         // Filter by worker
         composeRule.onNodeWithTag("audit_filter_user_u-worker").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("audit_logs_list").performScrollToNode(hasTestTag("audit_log_item_log-2"))
         composeRule.onNodeWithTag("audit_log_item_log-2").assertExists()
         composeRule.onNodeWithTag("audit_log_item_log-1").assertDoesNotExist()
 
         // Reset to all employees
         composeRule.onNodeWithTag("audit_filter_all").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("audit_logs_list").performScrollToNode(hasTestTag("audit_log_item_log-1"))
         composeRule.onNodeWithTag("audit_log_item_log-1").assertExists()
+        composeRule.onNodeWithTag("audit_logs_list").performScrollToNode(hasTestTag("audit_log_item_log-2"))
         composeRule.onNodeWithTag("audit_log_item_log-2").assertExists()
     }
 

@@ -60,7 +60,7 @@ fun seasonalTopBarIconBadgeColor(occasion: SeasonalOccasion): Color = when (occa
     SeasonalOccasion.RAMADAN -> Color(0xFF2B4162)
     SeasonalOccasion.EID_AL_FITR,
     SeasonalOccasion.EID_AL_ADHA -> Color(0xFF10B981)
-    SeasonalOccasion.NONE -> Color(0xFF0D343E)
+    SeasonalOccasion.NONE -> Color(0xFF112980)
 }
 
 @Composable

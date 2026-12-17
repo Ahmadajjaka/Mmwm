@@ -95,11 +95,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val InvoiceNavy = Color(0xFF1A334D)
-private val InvoiceGold = Color(0xFFC89B4B)
-private val InvoiceSoftGold = Color(0xFFE8C973)
-private val InvoiceSlatePill = Color(0xFFDDE3EC)
-private val InvoicePaperBg = Color(0xFFFAFBFD)
+private val InvoiceNavy = Color(0xFF0A35E8)
+private val InvoiceGold = Color(0xFFFF6A1A)
+private val InvoiceSoftGold = Color(0xFFFFE7D9)
+private val InvoiceSlatePill = Color(0xFFEEF2FF)
+private val InvoicePaperBg = Color(0xFFFCFCFD)
 
 @Composable
 fun FormattedSalesInvoiceDialog(
@@ -1030,7 +1030,7 @@ private fun InvoiceTotalRow(label: String, value: String, highlight: Boolean) {
         ) {
             Text(
                 text = label,
-                color = if (highlight) InvoiceSoftGold else Color.White,
+                color = if (highlight) Color(0xFFFFD8C2) else Color.White,
                 fontWeight = FontWeight.Bold,
                 fontSize = 10.5.sp,
                 lineHeight = 15.sp,

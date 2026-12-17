@@ -148,7 +148,7 @@ fun CategoriesScreen(
                             }
                         }
                         IconButton(onClick = { showScanner = true }) {
-                            Icon(Icons.Filled.QrCodeScanner, contentDescription = "باركود", tint = Color(0xFF062027))
+                            Icon(Icons.Filled.QrCodeScanner, contentDescription = "باركود", tint = Color(0xFF0A35E8))
                         }
                     }
                 },
@@ -159,8 +159,8 @@ fun CategoriesScreen(
                     unfocusedContainerColor = Color.White,
                     focusedBorderColor = VibrantEmerald,
                     unfocusedBorderColor = Color.Transparent,
-                    focusedTextColor = Color(0xFF0B2228),
-                    unfocusedTextColor = Color(0xFF0B2228)
+                    focusedTextColor = Color(0xFF12183A),
+                    unfocusedTextColor = Color(0xFF12183A)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -209,7 +209,7 @@ fun CategoriesScreen(
                 ) {
                     Text(
                         text = "${NumberFormatter.formatNumber(displayedCategories.size.toDouble(), 0, prefs.digitStyle)} قسم",
-                        color = Color(0xFFA7F3D0),
+                        color = Color(0xFFDCE5FF),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -317,14 +317,14 @@ private fun CategoryImageTileCard(
                             Brush.verticalGradient(
                                 listOf(
                                     Color.Transparent,
-                                    Color(0xFF062027).copy(alpha = 0.55f)
+                                    Color(0xFF081B66).copy(alpha = 0.58f)
                                 )
                             )
                         )
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0xFF062027).copy(alpha = 0.82f),
+                    color = Color(0xFF081B66).copy(alpha = 0.86f),
                     border = BorderStroke(0.8.dp, VibrantEmerald.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -332,7 +332,7 @@ private fun CategoryImageTileCard(
                 ) {
                     Text(
                         text = "${NumberFormatter.formatNumber(itemCount.toDouble(), 0, digitStyle)} صنف",
-                        color = Color(0xFFA7F3D0),
+                        color = Color(0xFFDCE5FF),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -343,7 +343,7 @@ private fun CategoryImageTileCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF082730))
+                    .background(Color(0xFF081B66))
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -494,7 +494,7 @@ private fun CategoryProductsStoreView(
                     )
                     Text(
                         text = "${NumberFormatter.formatNumber(products.size.toDouble(), 0, prefs.digitStyle)} منتج متاح",
-                        color = Color(0xFF9FB9B0),
+                        color = Color(0xFF9AAAD8),
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
@@ -536,7 +536,7 @@ private fun CategoryProductsStoreView(
                         onClick = onOpenScanner,
                         modifier = Modifier.testTag("category_store_barcode_btn")
                     ) {
-                        Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود", tint = Color(0xFF062027))
+                        Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود", tint = Color(0xFF0A35E8))
                     }
                 }
             },
@@ -547,8 +547,8 @@ private fun CategoryProductsStoreView(
                 unfocusedContainerColor = Color.White,
                 focusedBorderColor = VibrantEmerald,
                 unfocusedBorderColor = Color.Transparent,
-                focusedTextColor = Color(0xFF0B2228),
-                unfocusedTextColor = Color(0xFF0B2228)
+                focusedTextColor = Color(0xFF12183A),
+                unfocusedTextColor = Color(0xFF12183A)
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -570,7 +570,7 @@ private fun CategoryProductsStoreView(
             item(span = { GridItemSpan(2) }, key = "cat_hero_banner") {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF092831),
+                    color = Color(0xFF081B66),
                     border = BorderStroke(1.dp, ext.darkBorder),
                     shadowElevation = 6.dp,
                     modifier = Modifier
@@ -590,8 +590,8 @@ private fun CategoryProductsStoreView(
                                 .background(
                                     Brush.horizontalGradient(
                                         listOf(
-                                            Color(0xFF062027).copy(alpha = 0.90f),
-                                            Color(0xFF062027).copy(alpha = 0.60f),
+                                            Color(0xFF081B66).copy(alpha = 0.90f),
+                                            Color(0xFF081B66).copy(alpha = 0.60f),
                                             Color.Transparent
                                         )
                                     )
@@ -613,7 +613,7 @@ private fun CategoryProductsStoreView(
                             )
                             Text(
                                 text = visual.bannerSubtitle,
-                                color = Color(0xFFCFFAFE),
+                                color = Color(0xFFDCE5FF),
                                 fontSize = 12.sp,
                                 maxLines = 2
                             )
@@ -661,12 +661,12 @@ private fun CategoryProductsStoreView(
                                 Icon(
                                     imageVector = if (idx == 0) visual.icon else Icons.Filled.Build,
                                     contentDescription = null,
-                                    tint = if (active) Color(0xFF042013) else Color.White,
+                                    tint = Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = chipLabel,
-                                    color = if (active) Color(0xFF042013) else Color.White,
+                                    color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp,
                                     maxLines = 1
@@ -877,7 +877,7 @@ private fun StoreProductGridCard(
                     Icon(
                         imageVector = Icons.Filled.Build,
                         contentDescription = product.name,
-                        tint = Color(0xFF0A2922).copy(alpha = 0.4f),
+                        tint = Color(0xFF0A35E8).copy(alpha = 0.42f),
                         modifier = Modifier.size(40.dp)
                     )
                 }
@@ -922,7 +922,7 @@ private fun StoreProductGridCard(
                 text = product.name,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFF0B2228),
+                color = Color(0xFF12183A),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 minLines = 2
@@ -983,7 +983,7 @@ private fun StoreProductGridCard(
                             text = NumberFormatter.formatNumber(qtyWanted.toDouble(), 0, digitStyle),
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
-                            color = Color(0xFF0B2228),
+                            color = Color(0xFF12183A),
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                         Box(
@@ -1033,17 +1033,18 @@ private fun CurrencyPillChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val ext = LocalMamoColors.current
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) VibrantEmerald else Color(0xFF0D343E),
-        border = BorderStroke(1.dp, if (selected) VibrantEmerald else Color(0xFF184D5B)),
+        color = if (selected) VibrantEmerald else ext.darkElevated,
+        border = BorderStroke(1.dp, if (selected) VibrantEmerald else ext.darkBorder),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
     ) {
         Text(
             text = label,
-            color = if (selected) Color(0xFF042013) else Color.White,
+            color = Color.White,
             fontWeight = FontWeight.ExtraBold,
             fontSize = 12.sp,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

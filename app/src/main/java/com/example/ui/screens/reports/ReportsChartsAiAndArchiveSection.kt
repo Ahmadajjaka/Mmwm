@@ -882,7 +882,7 @@ fun OfficialArchivedReportViewerDialog(
                                 )
                                 Text(
                                     prefs.storeSubtitle.ifBlank { "إدارة أحمد نوار المامو" },
-                                    color = Color(0xFFC89B4B),
+                                    color = Color(0xFFFF6A1A),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp
                                 )
@@ -906,16 +906,16 @@ fun OfficialArchivedReportViewerDialog(
                             )
                         }
 
-                        // Sweeping Gold & Navy Wave Divider
+                        // Sweeping Orange & Royal Blue Wave Divider
                         Canvas(modifier = Modifier.fillMaxWidth().height(18.dp)) {
-                            val goldPath = Path().apply {
+                            val orangePath = Path().apply {
                                 moveTo(0f, 2f)
                                 quadraticTo(size.width * 0.5f, 16f, size.width, 2f)
                                 lineTo(size.width, 9f)
                                 quadraticTo(size.width * 0.5f, 20f, 0f, 9f)
                                 close()
                             }
-                            drawPath(goldPath, Color(0xFFC89B4B))
+                            drawPath(orangePath, Color(0xFFFF6A1A))
                             val navyPath = Path().apply {
                                 moveTo(0f, 7f)
                                 quadraticTo(size.width * 0.5f, 20f, size.width, 7f)

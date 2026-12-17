@@ -290,7 +290,7 @@ fun InventoryScreen(
                         Text(
                             text = "تابع كميات المنتجات ومخزونك بسهولة",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF9FB9B0)
+                            color = Color(0xFF9AAAD8)
                         )
                     }
                 }
@@ -322,7 +322,7 @@ fun InventoryScreen(
                             Icon(
                                 imageVector = if (showCategoryGrid) Icons.Filled.Inventory2 else Icons.Filled.GridView,
                                 contentDescription = if (showCategoryGrid) "عرض المنتجات" else "عرض شبكة الأقسام",
-                                tint = if (showCategoryGrid) Color(0xFF042013) else Color.White,
+                                tint = Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -390,8 +390,8 @@ fun InventoryScreen(
                         unfocusedContainerColor = Color.White,
                         focusedBorderColor = VibrantEmerald,
                         unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = Color(0xFF0B2228),
-                        unfocusedTextColor = Color(0xFF0B2228)
+                        focusedTextColor = Color(0xFF12183A),
+                        unfocusedTextColor = Color(0xFF12183A)
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -817,7 +817,7 @@ fun InventoryScreen(
                                         )
                                         Text(
                                             text = "• ${pageProducts.size} صنف",
-                                            color = Color(0xFF86EFAC),
+                                            color = Color(0xFFDCE5FF),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -825,7 +825,7 @@ fun InventoryScreen(
                                     if (pagerCategoryIds.size > 1) {
                                         Text(
                                             text = "اسحب للتقليب (${page + 1}/${pagerCategoryIds.size})",
-                                            color = Color(0xFFA7F3D0),
+                                            color = Color(0xFFAABCF8),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -898,7 +898,7 @@ fun InventoryScreen(
                                     Text(
                                         text = "عرض ${uiState.filteredProducts.size} من أصل ${uiState.filteredTotalCount} صنف",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFA7F3D0)
+                                        color = Color(0xFFDCE5FF)
                                     )
                                     if (uiState.hasMoreProducts) {
                                         OutlinedButton(
@@ -1230,7 +1230,7 @@ private fun ProductInventoryCard(
                         text = product.name,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF0B2228),
+                        color = Color(0xFF12183A),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1268,7 +1268,7 @@ private fun ProductInventoryCard(
                         text = NumberFormatter.formatNumber(product.quantity, 0, prefs.digitStyle),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (product.quantity <= 0.0) Color(0xFFDC2626) else Color(0xFF0B2228)
+                        color = if (product.quantity <= 0.0) Color(0xFFDC2626) else Color(0xFF12183A)
                     )
                     Text(
                         text = product.retailUnit,
@@ -1312,7 +1312,7 @@ private fun ProductInventoryCard(
                         onClick = onPrintQr,
                         modifier = Modifier.size(36.dp).testTag("product_qr_btn_${product.id}")
                     ) {
-                        Icon(Icons.Filled.QrCode2, contentDescription = "طباعة ملصق QR", tint = Color(0xFF0B2228), modifier = Modifier.size(19.dp))
+                        Icon(Icons.Filled.QrCode2, contentDescription = "طباعة ملصق QR", tint = Color(0xFF12183A), modifier = Modifier.size(19.dp))
                     }
                 }
                 if (canEdit) {
@@ -1524,7 +1524,7 @@ internal fun ProductEditorDialog(
                     ) {
                         Text(
                             text = prefs.storeName.ifBlank { "خردوات المامو" },
-                            color = Color(0xFFA7F3D0),
+                            color = Color(0xFFDCE5FF),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1571,7 +1571,7 @@ internal fun ProductEditorDialog(
                                         else -> Icon(
                                             imageVector = Icons.Filled.Build,
                                             contentDescription = null,
-                                            tint = Color(0xFF0A2922).copy(alpha = 0.35f),
+                                            tint = Color(0xFF0A35E8).copy(alpha = 0.38f),
                                             modifier = Modifier.size(46.dp)
                                         )
                                     }
@@ -1645,7 +1645,7 @@ internal fun ProductEditorDialog(
                                 )
                                 Text(
                                     text = "أو اختر من معرض الصور",
-                                    color = Color(0xFF9FB9B0),
+                                    color = Color(0xFF9AAAD8),
                                     fontSize = 11.sp,
                                     textAlign = TextAlign.Center
                                 )
@@ -1687,7 +1687,7 @@ internal fun ProductEditorDialog(
                                         Text(
                                             "إزالة الخلفية وضغط WebP تلقائياً",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF9FB9B0)
+                                            color = Color(0xFF9AAAD8)
                                         )
                                     }
                                 }
@@ -1752,7 +1752,7 @@ internal fun ProductEditorDialog(
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Filled.LocalOffer, contentDescription = null, tint = DeepEmeraldAction, modifier = Modifier.size(18.dp))
-                                Text("اسم المنتج *", fontWeight = FontWeight.ExtraBold, color = Color(0xFF0B2228), style = MaterialTheme.typography.titleSmall)
+                                Text("اسم المنتج *", fontWeight = FontWeight.ExtraBold, color = Color(0xFF12183A), style = MaterialTheme.typography.titleSmall)
                             }
                             OutlinedTextField(
                                 value = name,
@@ -1774,7 +1774,7 @@ internal fun ProductEditorDialog(
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Filled.GridView, contentDescription = null, tint = DeepEmeraldAction, modifier = Modifier.size(18.dp))
-                                Text("القسم", fontWeight = FontWeight.ExtraBold, color = Color(0xFF0B2228), style = MaterialTheme.typography.titleSmall)
+                                Text("القسم", fontWeight = FontWeight.ExtraBold, color = Color(0xFF12183A), style = MaterialTheme.typography.titleSmall)
                             }
                             ExposedDropdownMenuBox(
                                 expanded = catExpanded,
@@ -2026,7 +2026,7 @@ internal fun ProductEditorDialog(
 
                         Text(
                             text = "${prefs.storeName.ifBlank { "خردوات المامو" }} • كل ما تحتاجه لأعمالك",
-                            color = Color(0xFF9FB9B0),
+                            color = Color(0xFF9AAAD8),
                             style = MaterialTheme.typography.labelSmall
                         )
                     }

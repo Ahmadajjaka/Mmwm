@@ -355,16 +355,15 @@ class BackgroundDownloadAndSeasonalThemeRobolectricTest {
     }
 
     @Test
-    fun `MamoGlassSplashScreen bundles intro assets and completes 6_8s animated intro cleanly`() {
-        // Verify raw synchronized SFX audio & photorealistic reference drawable layers exist
+    fun `MamoGlassSplashScreen runs full 9s MAMO HARDWARE choreography without skip button and settles into login card`() {
+        // Verify synchronized SFX audio & bundled Inter + IBM Plex Sans Arabic fonts exist
         context.resources.openRawResource(R.raw.intro_sfx).use { stream ->
             val header = ByteArray(4)
             assertEquals(4, stream.read(header))
             assertEquals("RIFF", String(header, Charsets.US_ASCII))
         }
-        assertTrue(context.resources.getDrawable(R.drawable.bg_intro_store_clean, null) != null)
-        assertTrue(context.resources.getDrawable(R.drawable.emblem_intro_tools, null) != null)
-        assertTrue(context.resources.getDrawable(R.drawable.bg_login_workshop_header, null) != null)
+        assertTrue(context.resources.openRawResource(R.font.inter).use { it.read() != -1 })
+        assertTrue(context.resources.openRawResource(R.font.ibm_plex_sans_arabic).use { it.read() != -1 })
 
         var finished = false
         composeRule.mainClock.autoAdvance = false
@@ -374,31 +373,26 @@ class BackgroundDownloadAndSeasonalThemeRobolectricTest {
             }
         }
 
-        composeRule.mainClock.advanceTimeBy(3600L)
+        // At 1500ms (writing dot stage), no skip button and login card is not shown yet
+        composeRule.mainClock.advanceTimeBy(1500L)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("mamo_intro_root").assertIsDisplayed()
-        composeRule.onNodeWithTag("intro_store_title").assertIsDisplayed()
-        composeRule.onNodeWithTag("splash_skip_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("splash_skip_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("glass_login_pin_input").assertDoesNotExist()
         assertFalse(finished)
 
-        composeRule.mainClock.advanceTimeBy(3500L)
+        // At 8700ms (final white paper reveal + Arabic tagline + 3-dot loader), tagline is visible
+        composeRule.mainClock.advanceTimeBy(7200L)
         composeRule.waitForIdle()
-        assertTrue("Intro should finish automatically after 6.8 seconds", finished)
-    }
+        composeRule.onNodeWithTag("intro_store_title").assertIsDisplayed()
+        assertFalse(finished)
 
-    @Test
-    fun `MamoGlassSplashScreen skip button finishes intro immediately`() {
-        var finished = false
-        composeRule.mainClock.autoAdvance = false
-        composeRule.setContent {
-            MamoAccountingTheme(seasonalThemeSpec = SeasonalThemeSpec.None) {
-                MamoGlassSplashScreen(onFinished = { finished = true })
-            }
-        }
-
-        composeRule.mainClock.advanceTimeBy(2000L)
+        // Advance past 9750ms -> splash finished and connected blue & orange white login card settled
+        composeRule.mainClock.advanceTimeBy(1250L)
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("splash_skip_btn").performClick()
-        assertTrue(finished)
+        assertTrue("Intro should finish automatically after 9 seconds", finished)
+        composeRule.onNodeWithTag("glass_login_pin_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("pin_submit_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("glass_login_locale_chip").assertIsDisplayed()
     }
 }

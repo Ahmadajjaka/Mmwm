@@ -398,7 +398,7 @@ fun PosScreen(
                     Text(
                         text = "${uiState.cart.size} أصناف جاهزة للدفع",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF9FB9B0)
+                        color = Color(0xFF9AAAD8)
                     )
                 }
             }
@@ -475,8 +475,8 @@ fun PosScreen(
                     unfocusedContainerColor = Color.White,
                     focusedBorderColor = VibrantEmerald,
                     unfocusedBorderColor = Color.Transparent,
-                    focusedTextColor = Color(0xFF0B2228),
-                    unfocusedTextColor = Color(0xFF0B2228)
+                    focusedTextColor = Color(0xFF12183A),
+                    unfocusedTextColor = Color(0xFF12183A)
                 ),
                 singleLine = true,
                 modifier = Modifier.weight(1f).testTag("pos_product_search_input")
@@ -555,7 +555,7 @@ fun PosScreen(
                                                 text = item.productName,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                color = Color(0xFF0B2228),
+                                                color = Color(0xFF12183A),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -604,7 +604,7 @@ fun PosScreen(
                                                     Text(
                                                         text = NumberFormatter.formatNumber(item.quantity, 0, prefs.digitStyle),
                                                         fontWeight = FontWeight.ExtraBold,
-                                                        color = Color(0xFF0B2228),
+                                                        color = Color(0xFF12183A),
                                                         modifier = Modifier.padding(horizontal = 8.dp)
                                                     )
                                                     Surface(
@@ -799,7 +799,7 @@ fun PosScreen(
                             ) {
                                 PosProductWhiteBgThumb(imageUri = prod.imageUri, name = prod.name, sizeDp = 54)
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(prod.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF0B2228), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(prod.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF12183A), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         text = if (outOfStock) "نفد من المخزون" else "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 1, prefs.digitStyle)} ${prod.retailUnit}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -845,7 +845,7 @@ fun PosScreen(
                         border = BorderStroke(1.dp, Color(0xFFE2E8F0))
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("الزبون وطريقة الدفع", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0B2228))
+                            Text("الزبون وطريقة الدفع", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = Color(0xFF12183A))
 
                             OutlinedTextField(
                                 value = customCustomerName,
@@ -1381,7 +1381,7 @@ private fun PosProductWhiteBgThumb(
                 Icon(
                     imageVector = Icons.Filled.Build,
                     contentDescription = null,
-                    tint = Color(0xFF0A2922).copy(alpha = 0.45f),
+                    tint = Color(0xFF0A35E8).copy(alpha = 0.45f),
                     modifier = Modifier.size((sizeDp * 0.44f).dp)
                 )
             }

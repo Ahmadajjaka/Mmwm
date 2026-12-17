@@ -161,6 +161,7 @@ class SecurityAuditAndBugFixRobolectricTest {
         backupManager.backupDirectory().deleteRecursively()
         File(context.cacheDir, "exports").deleteRecursively()
         File(context.cacheDir, "json_exports").deleteRecursively()
+        File(context.filesDir, "security_captures").deleteRecursively()
         context.cacheDir.listFiles { f ->
             f.name.startsWith("inspect_gz_") || f.name.startsWith("stage_") || f.name.startsWith("bomb_")
         }?.forEach { it.delete() }
@@ -533,5 +534,46 @@ class SecurityAuditAndBugFixRobolectricTest {
         )
         assertTrue(generatedPdf.exists() && generatedPdf.length() > 0L)
         generatedPdf.delete()
+    }
+
+    @Test
+    fun `loginWithPin triggers security photo capture only on 3rd failed attempt and attaches path to audit and notifications`() = runBlocking<Unit> {
+        val adminId = setupAdminAndSeedProduct()
+        val capDir = File(context.filesDir, "security_captures").apply { mkdirs() }
+        val mockPhoto = File(capDir, "pin_alert_test.jpg").apply {
+            writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+        }
+
+        var captureInvokeCount = 0
+        val captureCallback: suspend () -> String? = {
+            captureInvokeCount++
+            mockPhoto.absolutePath
+        }
+
+        // Attempts 1 and 2 must NOT trigger front-camera capture
+        assertTrue(authRepo.loginWithPin(adminId, "0000", captureCallback).isFailure)
+        assertEquals(0, captureInvokeCount)
+        assertTrue(authRepo.loginWithPin(adminId, "1111", captureCallback).isFailure)
+        assertEquals(0, captureInvokeCount)
+
+        // Attempt 3 triggers capture and attaches path to CRITICAL audit log & SECURITY_ALERT notification
+        assertTrue(authRepo.loginWithPin(adminId, "2222", captureCallback).isFailure)
+        assertEquals(1, captureInvokeCount)
+
+        val logs = db.systemDao().observeAuditLogs().first()
+        val alertLog = logs.firstOrNull { it.actionType == "FAILED_PIN_LOGIN" && it.isUnusual }
+        assertNotNull(alertLog)
+        assertEquals("CRITICAL", alertLog?.severity)
+        assertEquals(mockPhoto.absolutePath, alertLog?.attachmentPath)
+
+        val notifications = db.systemDao().observeNotifications().first()
+        val secNotif = notifications.firstOrNull { it.type == "SECURITY_ALERT" }
+        assertNotNull(secNotif)
+        assertEquals(mockPhoto.absolutePath, secNotif?.attachmentPath)
+
+        // Successful PIN resets consecutive failure counter
+        assertTrue(authRepo.loginWithPin(adminId, "1234", captureCallback).isSuccess)
+        assertTrue(authRepo.loginWithPin(adminId, "9999", captureCallback).isFailure)
+        assertEquals(1, captureInvokeCount)
     }
 }

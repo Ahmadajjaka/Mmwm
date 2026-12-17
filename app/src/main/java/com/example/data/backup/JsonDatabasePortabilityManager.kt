@@ -1050,7 +1050,8 @@ data class MonthlySummaryRowDto(
 @Serializable
 data class NotificationRowDto(
     val id: String, val title: String, val message: String, val type: String, val referenceId: String? = null,
-    val isRead: Boolean = false, val createdAt: Long, val updatedAt: Long, val createdBy: String = "SYSTEM", val isDeleted: Boolean = false
+    val isRead: Boolean = false, val createdAt: Long, val updatedAt: Long, val createdBy: String = "SYSTEM", val isDeleted: Boolean = false,
+    val attachmentPath: String? = null
 )
 @Serializable
 data class AuditLogRowDto(
@@ -1058,7 +1059,8 @@ data class AuditLogRowDto(
     val entityId: String? = null, val details: String,
     val referenceCode: String? = null, val oldValue: String? = null, val newValue: String? = null,
     val severity: String = "INFO", val isUnusual: Boolean = false,
-    val createdAt: Long, val updatedAt: Long, val createdBy: String, val isDeleted: Boolean = false
+    val createdAt: Long, val updatedAt: Long, val createdBy: String, val isDeleted: Boolean = false,
+    val attachmentPath: String? = null
 )
 @Serializable
 data class BackupLogRowDto(
@@ -1119,9 +1121,9 @@ private fun DailySummaryEntity.toDto() = DailySummaryRowDto(id, dateKey, totalSa
 private fun DailySummaryRowDto.toEntity() = DailySummaryEntity(id, dateKey, totalSalesUsd, totalCostUsd, grossProfitUsd, totalExpensesUsd, netProfitUsd, withdrawalsUsd, exchangeRate, createdAt, updatedAt, createdBy, isDeleted)
 private fun MonthlySummaryEntity.toDto() = MonthlySummaryRowDto(id, monthKey, totalSalesUsd, totalCostUsd, grossProfitUsd, totalExpensesUsd, netProfitUsd, withdrawalsUsd, createdAt, updatedAt, createdBy, isDeleted)
 private fun MonthlySummaryRowDto.toEntity() = MonthlySummaryEntity(id, monthKey, totalSalesUsd, totalCostUsd, grossProfitUsd, totalExpensesUsd, netProfitUsd, withdrawalsUsd, createdAt, updatedAt, createdBy, isDeleted)
-private fun NotificationEntity.toDto() = NotificationRowDto(id, title, message, type, referenceId, isRead, createdAt, updatedAt, createdBy, isDeleted)
-private fun NotificationRowDto.toEntity() = NotificationEntity(id, title, message, type, referenceId, isRead, createdAt, updatedAt, createdBy, isDeleted)
-private fun AuditLogEntity.toDto() = AuditLogRowDto(id, userId, userName, actionType, entityType, entityId, details, referenceCode, oldValue, newValue, severity, isUnusual, createdAt, updatedAt, createdBy, isDeleted)
-private fun AuditLogRowDto.toEntity() = AuditLogEntity(id, userId, userName, actionType, entityType, entityId, details, referenceCode, oldValue, newValue, severity, isUnusual, createdAt, updatedAt, createdBy, isDeleted)
+private fun NotificationEntity.toDto() = NotificationRowDto(id, title, message, type, referenceId, isRead, createdAt, updatedAt, createdBy, isDeleted, attachmentPath)
+private fun NotificationRowDto.toEntity() = NotificationEntity(id, title, message, type, referenceId, isRead, createdAt, updatedAt, createdBy, isDeleted, attachmentPath)
+private fun AuditLogEntity.toDto() = AuditLogRowDto(id, userId, userName, actionType, entityType, entityId, details, referenceCode, oldValue, newValue, severity, isUnusual, createdAt, updatedAt, createdBy, isDeleted, attachmentPath)
+private fun AuditLogRowDto.toEntity() = AuditLogEntity(id, userId, userName, actionType, entityType, entityId, details, referenceCode, oldValue, newValue, severity, isUnusual, createdAt, updatedAt, createdBy, isDeleted, attachmentPath)
 private fun BackupLogEntity.toDto() = BackupLogRowDto(id, backupType, fileName, filePathOrUri, sizeBytes, recordCount, integrityPassed, status, errorMessage, createdAt, updatedAt, createdBy, isDeleted)
 private fun BackupLogRowDto.toEntity() = BackupLogEntity(id, backupType, fileName, filePathOrUri, sizeBytes, recordCount, integrityPassed, status, errorMessage, createdAt, updatedAt, createdBy, isDeleted)

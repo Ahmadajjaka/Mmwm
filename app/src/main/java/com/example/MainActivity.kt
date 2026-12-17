@@ -89,6 +89,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.export.WhatsAppShareHelper
 import com.example.core.printing.PdfInvoiceGenerator
+import com.example.core.security.SecurityCameraCaptureManager
 import com.example.data.backup.BackupManager
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
@@ -110,8 +111,7 @@ import com.example.ui.screens.FirstRunSetupScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.InvoicesScreen
 import com.example.ui.screens.LocalAiAdvisorScreen
-import com.example.ui.screens.MamoGlassLoginScreen
-import com.example.ui.screens.MamoGlassSplashScreen
+import com.example.ui.screens.MamoConnectedSplashAndLoginScreen
 import com.example.ui.screens.MamoWelcomeScreen
 import com.example.ui.screens.MoreMenuScreen
 import com.example.ui.screens.MoreSubScreen
@@ -125,6 +125,7 @@ import com.example.ui.screens.StockMovementsScreen
 import com.example.ui.screens.StorageCompressionScreen
 import com.example.ui.screens.WorkersAndAuditScreen
 import com.example.ui.screens.reports.ComprehensiveReportsScreen
+import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.theme.LocalSeasonalThemeSpec
 import com.example.ui.theme.MamoAccountingTheme
@@ -210,13 +211,16 @@ class MainActivity : FragmentActivity() {
             LaunchedEffect(gateState, seasonalSpec.occasion) {
                 val isRamadan = seasonalSpec.occasion == SeasonalOccasion.RAMADAN
                 when (gateState) {
-                    AuthGateState.Splash -> enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                    )
+                    AuthGateState.Splash,
                     AuthGateState.PinLogin -> enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-                        navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                        statusBarStyle = SystemBarStyle.light(
+                            AndroidColor.TRANSPARENT,
+                            AndroidColor.TRANSPARENT
+                        ),
+                        navigationBarStyle = SystemBarStyle.light(
+                            AndroidColor.TRANSPARENT,
+                            AndroidColor.TRANSPARENT
+                        )
                     )
                     is AuthGateState.Authenticated -> enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -246,62 +250,79 @@ class MainActivity : FragmentActivity() {
                 seasonalThemeSpec = seasonalSpec
             ) {
                 val context = LocalContext.current
+                val gateTarget = when (gateState) {
+                    AuthGateState.Splash,
+                    AuthGateState.PinLogin -> GateCrossfadeTarget.ConnectedEntrance
+                    else -> GateCrossfadeTarget.Other(gateState)
+                }
                 Crossfade(
-                    targetState = gateState,
+                    targetState = gateTarget,
                     animationSpec = tween(500),
                     label = "auth_gate_crossfade"
-                ) { gate ->
-                    when (gate) {
-                        AuthGateState.Splash -> {
-                            MamoGlassSplashScreen(
-                                onFinished = { sessionViewModel.onSplashFinished() }
-                            )
-                        }
-                        is AuthGateState.Welcome -> {
-                            MamoWelcomeScreen(
-                                hasAdmin = gate.hasAdmin,
-                                storeName = prefs.storeName,
-                                storeSubtitle = prefs.storeSubtitle,
-                                onContinueClick = { sessionViewModel.proceedFromWelcome() }
-                            )
-                        }
-                        AuthGateState.FirstRunSetup -> {
-                            BackHandler { sessionViewModel.backToLogin() }
-                            FirstRunSetupScreen(
-                                isBusy = isBusy,
-                                errorMessage = errorMessage,
-                                onCompleteSetup = { name, pin, rate, biometric ->
-                                    sessionViewModel.completeFirstRunSetup(name, pin, rate, biometric)
-                                },
-                                onBackToWelcome = { sessionViewModel.backToLogin() }
-                            )
-                        }
-                        AuthGateState.PinLogin -> {
-                            MamoGlassLoginScreen(
+                ) { target ->
+                    when (target) {
+                        GateCrossfadeTarget.ConnectedEntrance -> {
+                            val startSettled = remember { gateState != AuthGateState.Splash }
+                            MamoConnectedSplashAndLoginScreen(
                                 hasAdmin = hasAdmin,
                                 users = users,
                                 digitStyle = prefs.digitStyle,
                                 storePhone = prefs.storePhone,
                                 isBusy = isBusy,
                                 errorMessage = errorMessage,
+                                startSettled = startSettled,
+                                onIntroFinished = { sessionViewModel.onSplashFinished() },
                                 onToggleDigitStyle = {
                                     sessionViewModel.setDigitStyle(
                                         if (prefs.digitStyle == DigitStyle.ENGLISH) DigitStyle.ARABIC else DigitStyle.ENGLISH
                                     )
                                 },
-                                onPinLogin = { uid, pin -> sessionViewModel.loginWithPin(uid, pin) },
+                                onPinLogin = { uid, pin ->
+                                    sessionViewModel.loginWithPin(uid, pin) {
+                                        if (prefs.securityCaptureOnFailedPin &&
+                                            SecurityCameraCaptureManager.hasCameraPermission(context)
+                                        ) {
+                                            SecurityCameraCaptureManager.captureFrontPhotoOnce(context, lifecycleOwner)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                },
                                 onBiometricUnlock = { sessionViewModel.unlockAdminWithBiometric() },
                                 onOpenFirstRunSetup = { sessionViewModel.openFirstRunSetup() }
                             )
                         }
-                        is AuthGateState.Authenticated -> {
-                            MainAppShell(
-                                session = gate.session,
-                                prefs = prefs,
-                                pdfGenerator = pdfGenerator,
-                                backupManager = backupManager,
-                                sessionViewModel = sessionViewModel
-                            )
+                        is GateCrossfadeTarget.Other -> when (val gate = target.state) {
+                            AuthGateState.Splash,
+                            AuthGateState.PinLogin -> Unit
+                            is AuthGateState.Welcome -> {
+                                MamoWelcomeScreen(
+                                    hasAdmin = gate.hasAdmin,
+                                    storeName = prefs.storeName,
+                                    storeSubtitle = prefs.storeSubtitle,
+                                    onContinueClick = { sessionViewModel.proceedFromWelcome() }
+                                )
+                            }
+                            AuthGateState.FirstRunSetup -> {
+                                BackHandler { sessionViewModel.backToLogin() }
+                                FirstRunSetupScreen(
+                                    isBusy = isBusy,
+                                    errorMessage = errorMessage,
+                                    onCompleteSetup = { name, pin, rate, biometric ->
+                                        sessionViewModel.completeFirstRunSetup(name, pin, rate, biometric)
+                                    },
+                                    onBackToWelcome = { sessionViewModel.backToLogin() }
+                                )
+                            }
+                            is AuthGateState.Authenticated -> {
+                                MainAppShell(
+                                    session = gate.session,
+                                    prefs = prefs,
+                                    pdfGenerator = pdfGenerator,
+                                    backupManager = backupManager,
+                                    sessionViewModel = sessionViewModel
+                                )
+                            }
                         }
                     }
                 }
@@ -315,6 +336,11 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+private sealed interface GateCrossfadeTarget {
+    data object ConnectedEntrance : GateCrossfadeTarget
+    data class Other(val state: AuthGateState) : GateCrossfadeTarget
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainAppShell(
@@ -325,6 +351,7 @@ private fun MainAppShell(
     sessionViewModel: SessionViewModel
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val dashVm: DashboardViewModel = hiltViewModel()
     val invVm: InventoryViewModel = hiltViewModel()
     val bulkImportVm: BulkImportViewModel = hiltViewModel()
@@ -561,7 +588,15 @@ private fun MainAppShell(
     var showQuickSaleDialog by rememberSaveable { mutableStateOf(false) }
     var pendingAdminGate by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
     val verifyAdminPinFn: suspend (String, String) -> Boolean = { pin, action ->
-        sessionViewModel.verifyAdminPin(pin, action)
+        sessionViewModel.verifyAdminPin(pin, action) {
+            if (prefs.securityCaptureOnFailedPin &&
+                SecurityCameraCaptureManager.hasCameraPermission(context)
+            ) {
+                SecurityCameraCaptureManager.captureFrontPhotoOnce(context, lifecycleOwner)
+            } else {
+                null
+            }
+        }
     }
     fun openWithAdminPinGate(title: String, description: String, onUnlocked: () -> Unit) {
         pendingAdminGate = Triple(title, description, onUnlocked)
@@ -743,7 +778,9 @@ private fun MainAppShell(
                         onDeleteModel = { advisorVm.deleteModel(it) },
                         onSetThreads = { advisorVm.setThreads(it) },
                         onImportCustomGguf = { advisorVm.importCustomGguf(it) },
-                        onClearStatusMessage = { advisorVm.clearStatusMessage() }
+                        onClearStatusMessage = { advisorVm.clearStatusMessage() },
+                        onSaveAiConfig = { advisorVm.updateAiConfig(it) },
+                        onResetAiConfig = { advisorVm.resetAiConfigDefaults() }
                     )
                 }
                 MoreSubScreen.PARTIES_DEBTS -> PartiesAndDebtsScreen(
@@ -912,98 +949,105 @@ private fun MainAppShell(
                     onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },
                     onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) }
                 )
-                MoreSubScreen.SETTINGS -> SettingsScreen(
-                    prefs = prefs,
-                    firebaseUser = null,
-                    onBack = {
-                        backofficeVm.stopBluetoothPrinterScan()
-                        moreSubScreen = MoreSubScreen.MENU
-                    },
-                    onThemeChange = { sessionViewModel.setThemeMode(it) },
-                    onDigitStyleChange = { sessionViewModel.setDigitStyle(it) },
-                    onProfitModeChange = { sessionViewModel.setProfitFormulaMode(it) },
-                    onSaveStoreProfile = { n, sub, ph, addr, f ->
-                        backofficeVm.updateStoreProfile(n, sub, ph, addr, f)
-                    },
-                    onSavePrinter = { type, addr, name, width ->
-                        backofficeVm.updatePrinterConfig(type, addr, name, width)
-                    },
-                    onTestPrinter = { backofficeVm.testThermalPrinter() },
-                    onLinkGoogle = {
-                        generalSubScreenReturn = MoreSubScreen.SETTINGS
-                        moreSubScreen = MoreSubScreen.BACKUP_RESTORE
-                    },
-                    onUpdateAdminPin = { pin, bio ->
-                        backofficeVm.updateAdminSecurity(pin.takeIf { it.isNotBlank() }, bio, null)
-                    },
-                    onToggleLowStockAlerts = { backofficeVm.setLowStockNotificationsEnabled(it) },
-                    onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },
-                    onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) },
-                    pairedPrinters = pairedBluetoothPrinters,
-                    discoveredPrinters = discoveredBluetoothPrinters,
-                    isScanningBluetooth = isScanningBluetooth,
-                    bluetoothAvailability = backofficeVm.getBluetoothAvailability(),
-                    requiredBluetoothPermissions = backofficeVm.requiredBluetoothPermissions(),
-                    onRefreshPairedPrinters = { backofficeVm.loadPairedBluetoothPrinters() },
-                    onStartBluetoothScan = { backofficeVm.startBluetoothPrinterScan() },
-                    onStopBluetoothScan = { backofficeVm.stopBluetoothPrinterScan() },
-                    onSelectBluetoothPrinter = { dev, width -> backofficeVm.selectBluetoothPrinter(dev, width) },
-                    onSaveLowStockThreshold = { threshold, applyGlobally, applyAll ->
-                        backofficeVm.updateLowStockThreshold(threshold, applyGlobally, applyAll)
-                    },
-                    onSaveCurrencySymbols = { usdSym, localSym ->
-                        backofficeVm.updateCurrencySymbols(usdSym, localSym)
-                    },
-                    onResetCurrencySymbols = {
-                        backofficeVm.updateCurrencySymbols("$", "ل.س")
-                    },
-                    onOpenSubScreen = { target ->
-                        when (target) {
-                            MoreSubScreen.STOCK_MOVEMENTS -> {
-                                stockMovementsOriginTab = MainTab.MORE
-                                stockMovementsOriginSubScreen = MoreSubScreen.SETTINGS
-                                moreSubScreen = MoreSubScreen.STOCK_MOVEMENTS
+                MoreSubScreen.SETTINGS -> {
+                    val advisorState by advisorVm.uiState.collectAsStateWithLifecycle()
+                    SettingsScreen(
+                        prefs = prefs,
+                        firebaseUser = null,
+                        onBack = {
+                            backofficeVm.stopBluetoothPrinterScan()
+                            moreSubScreen = MoreSubScreen.MENU
+                        },
+                        onThemeChange = { sessionViewModel.setThemeMode(it) },
+                        onDigitStyleChange = { sessionViewModel.setDigitStyle(it) },
+                        onProfitModeChange = { sessionViewModel.setProfitFormulaMode(it) },
+                        onSaveStoreProfile = { n, sub, ph, addr, f ->
+                            backofficeVm.updateStoreProfile(n, sub, ph, addr, f)
+                        },
+                        onSavePrinter = { type, addr, name, width ->
+                            backofficeVm.updatePrinterConfig(type, addr, name, width)
+                        },
+                        onTestPrinter = { backofficeVm.testThermalPrinter() },
+                        onLinkGoogle = {
+                            generalSubScreenReturn = MoreSubScreen.SETTINGS
+                            moreSubScreen = MoreSubScreen.BACKUP_RESTORE
+                        },
+                        onUpdateAdminPin = { pin, bio ->
+                            backofficeVm.updateAdminSecurity(pin.takeIf { it.isNotBlank() }, bio, null)
+                        },
+                        onToggleLowStockAlerts = { backofficeVm.setLowStockNotificationsEnabled(it) },
+                        onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },
+                        onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) },
+                        pairedPrinters = pairedBluetoothPrinters,
+                        discoveredPrinters = discoveredBluetoothPrinters,
+                        isScanningBluetooth = isScanningBluetooth,
+                        bluetoothAvailability = backofficeVm.getBluetoothAvailability(),
+                        requiredBluetoothPermissions = backofficeVm.requiredBluetoothPermissions(),
+                        onRefreshPairedPrinters = { backofficeVm.loadPairedBluetoothPrinters() },
+                        onStartBluetoothScan = { backofficeVm.startBluetoothPrinterScan() },
+                        onStopBluetoothScan = { backofficeVm.stopBluetoothPrinterScan() },
+                        onSelectBluetoothPrinter = { dev, width -> backofficeVm.selectBluetoothPrinter(dev, width) },
+                        onSaveLowStockThreshold = { threshold, applyGlobally, applyAll ->
+                            backofficeVm.updateLowStockThreshold(threshold, applyGlobally, applyAll)
+                        },
+                        onSaveCurrencySymbols = { usdSym, localSym ->
+                            backofficeVm.updateCurrencySymbols(usdSym, localSym)
+                        },
+                        onResetCurrencySymbols = {
+                            backofficeVm.updateCurrencySymbols("$", "ل.س")
+                        },
+                        onOpenSubScreen = { target ->
+                            when (target) {
+                                MoreSubScreen.STOCK_MOVEMENTS -> {
+                                    stockMovementsOriginTab = MainTab.MORE
+                                    stockMovementsOriginSubScreen = MoreSubScreen.SETTINGS
+                                    moreSubScreen = MoreSubScreen.STOCK_MOVEMENTS
+                                }
+                                MoreSubScreen.STORAGE_COMPRESSION -> {
+                                    storageOriginSubScreen = MoreSubScreen.SETTINGS
+                                    moreSubScreen = MoreSubScreen.STORAGE_COMPRESSION
+                                }
+                                MoreSubScreen.COMPREHENSIVE_REPORTS -> {
+                                    reportsOriginTab = MainTab.MORE
+                                    reportsOriginSubScreen = MoreSubScreen.SETTINGS
+                                    moreSubScreen = MoreSubScreen.COMPREHENSIVE_REPORTS
+                                }
+                                MoreSubScreen.AI_ADVISOR -> {
+                                    advisorOriginTab = MainTab.MORE
+                                    advisorOriginSubScreen = MoreSubScreen.SETTINGS
+                                    openAdvisorModelManager = false
+                                    moreSubScreen = MoreSubScreen.AI_ADVISOR
+                                }
+                                MoreSubScreen.RESTORE_AND_IMPORT -> {
+                                    restoreImportOriginTab = MainTab.MORE
+                                    restoreImportOriginSubScreen = MoreSubScreen.SETTINGS
+                                    restoreImportInitialTab = 0
+                                    moreSubScreen = MoreSubScreen.RESTORE_AND_IMPORT
+                                }
+                                else -> {
+                                    generalSubScreenReturn = MoreSubScreen.SETTINGS
+                                    moreSubScreen = target
+                                }
                             }
-                            MoreSubScreen.STORAGE_COMPRESSION -> {
-                                storageOriginSubScreen = MoreSubScreen.SETTINGS
-                                moreSubScreen = MoreSubScreen.STORAGE_COMPRESSION
-                            }
-                            MoreSubScreen.COMPREHENSIVE_REPORTS -> {
-                                reportsOriginTab = MainTab.MORE
-                                reportsOriginSubScreen = MoreSubScreen.SETTINGS
-                                moreSubScreen = MoreSubScreen.COMPREHENSIVE_REPORTS
-                            }
-                            MoreSubScreen.AI_ADVISOR -> {
-                                advisorOriginTab = MainTab.MORE
-                                advisorOriginSubScreen = MoreSubScreen.SETTINGS
-                                openAdvisorModelManager = false
-                                moreSubScreen = MoreSubScreen.AI_ADVISOR
-                            }
-                            MoreSubScreen.RESTORE_AND_IMPORT -> {
-                                restoreImportOriginTab = MainTab.MORE
-                                restoreImportOriginSubScreen = MoreSubScreen.SETTINGS
-                                restoreImportInitialTab = 0
-                                moreSubScreen = MoreSubScreen.RESTORE_AND_IMPORT
-                            }
-                            else -> {
-                                generalSubScreenReturn = MoreSubScreen.SETTINGS
-                                moreSubScreen = target
-                            }
-                        }
-                    },
-                    onOpenAiModelManager = {
-                        advisorOriginTab = MainTab.MORE
-                        advisorOriginSubScreen = MoreSubScreen.SETTINGS
-                        openAdvisorModelManager = true
-                        moreSubScreen = MoreSubScreen.AI_ADVISOR
-                    },
-                    onToggleGzipBackupCompression = { dashVm.setCompressLocalBackups(it) },
-                    highAccuracyOcrState = highAccuracyOcrState,
-                    onDownloadHighAccuracyOcr = { ocrModelManager.startDownload() },
-                    onCancelHighAccuracyOcrDownload = { ocrModelManager.cancelDownload() },
-                    onToggleHighAccuracyOcr = { enabled -> ocrModelManager.setEnabled(enabled) },
-                    onDeleteHighAccuracyOcr = { ocrModelManager.deleteDownloadedModels() }
-                )
+                        },
+                        onOpenAiModelManager = {
+                            advisorOriginTab = MainTab.MORE
+                            advisorOriginSubScreen = MoreSubScreen.SETTINGS
+                            openAdvisorModelManager = true
+                            moreSubScreen = MoreSubScreen.AI_ADVISOR
+                        },
+                        onToggleGzipBackupCompression = { dashVm.setCompressLocalBackups(it) },
+                        highAccuracyOcrState = highAccuracyOcrState,
+                        onDownloadHighAccuracyOcr = { ocrModelManager.startDownload() },
+                        onCancelHighAccuracyOcrDownload = { ocrModelManager.cancelDownload() },
+                        onToggleHighAccuracyOcr = { enabled -> ocrModelManager.setEnabled(enabled) },
+                        onDeleteHighAccuracyOcr = { ocrModelManager.deleteDownloadedModels() },
+                        aiRuntimeState = advisorState.runtime,
+                        onSaveAiConfig = { advisorVm.updateAiConfig(it) },
+                        onResetAiConfig = { advisorVm.resetAiConfigDefaults() },
+                        onToggleSecurityCapture = { sessionViewModel.setSecurityCaptureOnFailedPin(it) }
+                    )
+                }
                 MoreSubScreen.MENU -> Unit
             }
             SnackbarHost(
@@ -1097,7 +1141,7 @@ private fun MainAppShell(
                             BadgedBox(
                                 badge = {
                                     if (posState.cart.isNotEmpty()) {
-                                        Badge(containerColor = VibrantEmerald, contentColor = Color(0xFF042013)) {
+                                        Badge(containerColor = HeroOrangeCta, contentColor = Color.White) {
                                             Text(posState.cart.size.toString(), fontWeight = FontWeight.ExtraBold)
                                         }
                                     }
@@ -1195,20 +1239,22 @@ private fun MainAppShell(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Top
                                 ) {
+                                    val activeNavTint = Color(0xFF7EA2FF)
+                                    val inactiveNavTint = Color(0xFF9AAAD8)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth(0.55f)
                                             .height(3.dp)
                                             .clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp))
-                                            .background(if (isSelected) VibrantEmerald else Color.Transparent)
+                                            .background(if (isSelected) HeroOrangeCta else Color.Transparent)
                                     )
                                     Spacer(Modifier.weight(1f))
                                     BadgedBox(
                                         badge = {
                                             if (tab == MainTab.POS && posState.cart.isNotEmpty()) {
                                                 Badge(
-                                                    containerColor = VibrantEmerald,
-                                                    contentColor = Color(0xFF042013)
+                                                    containerColor = HeroOrangeCta,
+                                                    contentColor = Color.White
                                                 ) {
                                                     Text(posState.cart.size.toString(), fontWeight = FontWeight.ExtraBold)
                                                 }
@@ -1218,7 +1264,7 @@ private fun MainAppShell(
                                         Icon(
                                             imageVector = tab.icon,
                                             contentDescription = tab.label,
-                                            tint = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0),
+                                            tint = if (isSelected) activeNavTint else inactiveNavTint,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -1227,7 +1273,7 @@ private fun MainAppShell(
                                         text = tab.label,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
-                                        color = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0),
+                                        color = if (isSelected) activeNavTint else inactiveNavTint,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1251,7 +1297,9 @@ private fun MainAppShell(
                     ) {
                         MainTab.entries.filter { it.inBottomBar }.forEach { tab ->
                             val isSelected = selectedTab == tab
-                            NavigationRailItem(
+                                val activeRailTint = Color(0xFF7EA2FF)
+                                val inactiveRailTint = Color(0xFF9AAAD8)
+                                NavigationRailItem(
                                 selected = isSelected,
                                 onClick = {
                                     if (tab == MainTab.CATEGORIES) {
@@ -1265,7 +1313,7 @@ private fun MainAppShell(
                                     BadgedBox(
                                         badge = {
                                             if (tab == MainTab.POS && posState.cart.isNotEmpty()) {
-                                                Badge(containerColor = VibrantEmerald, contentColor = Color(0xFF042013)) {
+                                                Badge(containerColor = HeroOrangeCta, contentColor = Color.White) {
                                                     Text(posState.cart.size.toString())
                                                 }
                                             }
@@ -1274,14 +1322,14 @@ private fun MainAppShell(
                                         Icon(
                                             tab.icon,
                                             contentDescription = tab.label,
-                                            tint = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0)
+                                            tint = if (isSelected) activeRailTint else inactiveRailTint
                                         )
                                     }
                                 },
                                 label = {
                                     Text(
                                         tab.label,
-                                        color = if (isSelected) VibrantEmerald else Color(0xFF9FB9B0)
+                                        color = if (isSelected) activeRailTint else inactiveRailTint
                                     )
                                 },
                                 modifier = Modifier.testTag(tab.tag)

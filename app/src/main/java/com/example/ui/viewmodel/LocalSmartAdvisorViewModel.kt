@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.ai.LocalAdvisorCoordinator
+import com.example.core.ai.LocalAiGenerationConfig
 import com.example.core.ai.LocalLlmRuntimeState
 import com.example.core.ai.ManagedLlmModelItem
 import com.example.data.local.entity.AdvisorMessageEntity
@@ -133,6 +134,21 @@ class LocalSmartAdvisorViewModel @Inject constructor(
     fun importCustomGguf(uri: Uri) {
         viewModelScope.launch {
             coordinator.importCustomGguf(uri)
+        }
+    }
+
+    fun updateAiConfig(config: LocalAiGenerationConfig) {
+        viewModelScope.launch {
+            coordinator.updateAiConfig(config)
+                .onSuccess { localStatus.value = "تم حفظ وتطبيق إعدادات الذكاء الاصطناعي ✓" }
+                .onFailure { localStatus.value = it.localizedMessage ?: "تعذر حفظ إعدادات الذكاء الاصطناعي" }
+        }
+    }
+
+    fun resetAiConfigDefaults() {
+        viewModelScope.launch {
+            coordinator.resetAiConfigDefaults()
+            localStatus.value = "تمت استعادة الإعدادات الافتراضية للذكاء الاصطناعي"
         }
     }
 

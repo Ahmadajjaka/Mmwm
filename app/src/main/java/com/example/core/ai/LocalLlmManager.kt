@@ -16,6 +16,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.example.data.local.entity.AdvisorMessageEntity
+import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.PreferencesRepository
 import com.example.domain.engine.DatabaseGroundingContext
 import com.example.workers.ModelDownloadWorker
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -125,10 +127,19 @@ class LocalLlmManager @Inject constructor(
     private var loadedThreads: Int = 4
 
     @Volatile
+    private var loadedContextSize: Int = 0
+
+    @Volatile
+    private var loadedBatchSize: Int = 0
+
+    @Volatile
     private var cachedSelectedModelId: String = ""
 
     @Volatile
     private var cachedThreads: Int = 4
+
+    @Volatile
+    private var cachedGenerationConfig: LocalAiGenerationConfig = LocalAiGenerationConfig()
 
     init {
         customEntries.value = readCustomEntriesFromDisk()
@@ -136,7 +147,9 @@ class LocalLlmManager @Inject constructor(
         scope.launch {
             preferencesRepository.preferences.collect { prefs ->
                 cachedSelectedModelId = prefs.activeLocalLlmModelId
-                cachedThreads = prefs.localLlmThreads.coerceIn(1, 8)
+                val cfg = buildGenerationConfig(prefs)
+                cachedGenerationConfig = cfg
+                cachedThreads = cfg.threads
                 _runtimeState.update { it.copy(threads = cachedThreads) }
                 refreshCatalogState(selectedIdOverride = cachedSelectedModelId)
             }
@@ -738,9 +751,20 @@ class LocalLlmManager @Inject constructor(
 
     suspend fun ensureModelLoaded(modelId: String): Result<Unit> = engineMutex.withLock {
         withContext(Dispatchers.IO) {
-            val desiredThreads = preferencesRepository.preferences.first().localLlmThreads.coerceIn(1, 8)
-            cachedThreads = desiredThreads
-            if (loadedContextId != null && loadedModelId == modelId && loadedThreads == desiredThreads) {
+            val prefs = preferencesRepository.preferences.first()
+            val config = buildGenerationConfig(prefs)
+            cachedGenerationConfig = config
+            cachedThreads = config.threads
+
+            val desiredCtx = config.contextSize.coerceIn(1024, 8192)
+            val desiredBatch = config.batchSize.coerceIn(64, desiredCtx.coerceAtMost(512))
+
+            if (loadedContextId != null &&
+                loadedModelId == modelId &&
+                loadedThreads == config.threads &&
+                loadedContextSize == desiredCtx &&
+                loadedBatchSize == desiredBatch
+            ) {
                 return@withContext Result.success(Unit)
             }
             if (!is64BitDevice()) {
@@ -753,7 +777,9 @@ class LocalLlmManager @Inject constructor(
                 ?: return@withContext Result.failure(IllegalStateException("النموذج المحدد غير متوفر"))
             val file = File(modelsDir, spec.fileName)
             if (!file.exists() || !isValidGgufFile(file)) {
-                return@withContext Result.failure(IllegalStateException("ملف النموذج مفقود أو تالف"))
+                val err = IllegalStateException("ملف النموذج مفقود أو لا يطابق صيغة GGUF الصالحة")
+                _runtimeState.update { it.copy(lastError = err.message) }
+                return@withContext Result.failure(err)
             }
 
             _runtimeState.update {
@@ -764,53 +790,79 @@ class LocalLlmManager @Inject constructor(
                 releaseLoadedContextInternal()
                 val llama = getOrCreateLlamaAndroid()
                 val uri = Uri.fromFile(file)
-                val pfd = context.contentResolver.openFileDescriptor(uri, "r")
-                    ?: throw IllegalStateException("تعذر فتح ملف النموذج للقراءة")
-                val fd = pfd.detachFd()
 
-                val params = mapOf<String, Any>(
-                    "model" to uri.toString(),
-                    "model_fd" to fd,
-                    "use_mmap" to true,
-                    "use_mlock" to false,
-                    "n_ctx" to 2048,
-                    "n_batch" to 512,
-                    "n_threads" to desiredThreads,
-                    "n_gpu_layers" to 0,
-                    "embedding" to false,
-                    "vocab_only" to false,
-                    "lora" to "",
-                    "lora_scaled" to 1.0f,
-                    "rope_freq_base" to 0.0f,
-                    "rope_freq_scale" to 0.0f
-                )
-
-                val result = llama.startEngine(params) { tokenChunk ->
-                    val currentLen: Int
-                    val snapshot: String
-                    synchronized(tokenLock) {
-                        tokenBuffer.append(tokenChunk)
-                        snapshot = tokenBuffer.toString()
-                        currentLen = (_runtimeState.value.generatedTokensCount + 1)
+                val candidateProfiles = buildList {
+                    add(desiredCtx to desiredBatch)
+                    if (desiredCtx > 2048 || desiredBatch > 256) {
+                        add(2048 to desiredBatch.coerceAtMost(256))
                     }
-                    _runtimeState.update {
-                        it.copy(
-                            streamingText = sanitizeLlmOutput(snapshot),
-                            generatedTokensCount = currentLen
-                        )
+                    if (desiredCtx > 1024) {
+                        add(1024 to 128)
+                    }
+                }.distinct()
+
+                var startedCtxId: Int? = null
+                var actualCtx = desiredCtx
+                var actualBatch = desiredBatch
+
+                for ((tryCtx, tryBatch) in candidateProfiles) {
+                    val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                        ?: throw IllegalStateException("تعذر فتح ملف النموذج للقراءة")
+                    val fd = pfd.detachFd()
+                    val params = buildEngineInitParams(
+                        modelUri = uri.toString(),
+                        fd = fd,
+                        contextSize = tryCtx,
+                        batchSize = tryBatch,
+                        threads = config.threads
+                    )
+                    val result = runCatching {
+                        llama.startEngine(params) { tokenChunk ->
+                            val currentLen: Int
+                            val snapshot: String
+                            synchronized(tokenLock) {
+                                tokenBuffer.append(tokenChunk)
+                                snapshot = tokenBuffer.toString()
+                                currentLen = (_runtimeState.value.generatedTokensCount + 1)
+                            }
+                            _runtimeState.update {
+                                it.copy(
+                                    streamingText = sanitizeLlmOutput(snapshot),
+                                    generatedTokensCount = currentLen
+                                )
+                            }
+                        }
+                    }.getOrNull()
+                    val candidateId = (result?.get("contextId") as? Number)?.toInt()
+                    if (candidateId != null) {
+                        startedCtxId = candidateId
+                        actualCtx = tryCtx
+                        actualBatch = tryBatch
+                        break
                     }
                 }
-                val ctxId = (result?.get("contextId") as? Number)?.toInt()
-                    ?: throw IllegalStateException("تعذر إنشاء سياق المحرك المحلي")
+
+                val ctxId = startedCtxId ?: throw IllegalStateException(
+                    "تعذر تهيئة سياق النموذج في الذاكرة (الرام المتاح ${String.format(java.util.Locale.US, "%.1f", readDeviceRamGb())} GB قد لا يكفي لهذا الحجم — جرّب النموذج الخفيف أو خفّض Context)"
+                )
 
                 loadedContextId = ctxId
                 loadedModelId = modelId
-                loadedThreads = desiredThreads
+                loadedThreads = config.threads
+                loadedContextSize = actualCtx
+                loadedBatchSize = actualBatch
+
+                if (actualCtx < desiredCtx) {
+                    _statusMessage.value = "تم تشغيل النموذج بسياق آمن ($actualCtx رمز) لتوافق ذاكرة الجهاز"
+                }
+
                 _runtimeState.update {
                     it.copy(
                         isLoadingModel = false,
                         activeModelId = modelId,
                         activeModelName = spec.name,
+                        loadedContextSize = actualCtx,
+                        loadedBatchSize = actualBatch,
                         lastError = null
                     )
                 }
@@ -847,10 +899,19 @@ class LocalLlmManager @Inject constructor(
             ?: return@withContext Result.failure(IllegalStateException("محرك Llama غير مهيأ"))
 
         engineMutex.withLock {
+            val genStartMs = System.currentTimeMillis()
             try {
                 synchronized(tokenLock) {
                     tokenBuffer.setLength(0)
                 }
+                val prefs = preferencesRepository.preferences.first()
+                val config = buildGenerationConfig(prefs)
+                cachedGenerationConfig = config
+
+                val effectiveCtx = loadedContextSize.takeIf { it > 0 } ?: config.contextSize
+                val effectiveMaxTokens = config.maxTokens.coerceIn(96, (effectiveCtx / 2).coerceAtLeast(128))
+                val maxPromptTokens = (effectiveCtx - effectiveMaxTokens - 48).coerceAtLeast(256)
+
                 _runtimeState.update {
                     it.copy(
                         isGenerating = true,
@@ -860,68 +921,96 @@ class LocalLlmManager @Inject constructor(
                     )
                 }
 
-                val permissionPolicy = if (canViewProfits && canViewCostPrice) {
-                    "المستخدم يملك صلاحية المدير للاطلاع على التكاليف والأرباح."
-                } else {
-                    "تنبيه أمني صارم: المستخدم لا يملك صلاحية رؤية أسعار الشراء أو التكلفة أو صافي الربح؛ امتنع عن ذكر أي تكلفة أو هامش ربح."
-                }
+                // Budget Arabic text safely under the active context window and verify via tokenize()
+                var contextCharCap = computePromptCharBudget(
+                    maxPromptTokens = maxPromptTokens,
+                    groundingDepth = config.groundingDepth
+                )
+                var historyLimit = config.groundingDepth.maxHistoryTurns
+                val usableHistory = recentHistory.filter { it.messageText.isNotBlank() && it.id != "welcome" }
 
-                val systemPrompt = buildString {
-                    appendLine("أنت المستشار الذكي الرسمي لمتجر «خردوات المامو». أجب بالعربية الفصحى الواضحة والعملية وبإيجاز منظم.")
-                    appendLine("اعتمد حصراً على البيانات الحية التالية المستخرجة الآن من قاعدة بيانات SQLite الخاصة بالمتجر؛ لا تخترع أرقاماً غير موجودة.")
-                    appendLine(permissionPolicy)
-                    appendLine()
-                    appendLine(grounding.structuredPromptContext)
-                }.take(5200)
+                var formattedPrompt = ""
+                var measuredPromptTokens = 0
 
-                val chatMessages = buildList {
-                    add(mapOf("role" to "system", "content" to systemPrompt))
-                    recentHistory
-                        .filter { it.messageText.isNotBlank() && it.id != "welcome" }
-                        .takeLast(4)
-                        .forEach { msg ->
+                for (attempt in 0 until 5) {
+                    val systemPrompt = buildSystemPromptText(
+                        config = config,
+                        groundingContext = grounding.structuredPromptContext,
+                        canViewProfits = canViewProfits,
+                        canViewCostPrice = canViewCostPrice,
+                        maxContextChars = contextCharCap
+                    )
+                    val trimmedHistory = if (historyLimit > 0) usableHistory.takeLast(historyLimit) else emptyList()
+                    val perMsgCap = if (contextCharCap < 1000) 220 else 360
+                    val chatMessages = buildList {
+                        add(mapOf("role" to "system", "content" to systemPrompt))
+                        trimmedHistory.forEach { msg ->
                             add(
                                 mapOf(
                                     "role" to if (msg.isUser) "user" else "assistant",
-                                    "content" to msg.messageText.take(600)
+                                    "content" to msg.messageText.take(perMsgCap)
                                 )
                             )
                         }
-                    add(mapOf("role" to "user", "content" to question))
+                        add(mapOf("role" to "user", "content" to question.take(900)))
+                    }
+
+                    formattedPrompt = runCatching {
+                        llama.getFormattedChat(ctxId, chatMessages, "").firstOrNull().orEmpty()
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: buildFallbackChatMlPrompt(chatMessages)
+
+                    measuredPromptTokens = runCatching {
+                        val tokMap = llama.tokenize(ctxId, formattedPrompt).firstOrNull()
+                        (tokMap?.get("tokens") as? List<*>)?.size ?: estimateTokenCount(formattedPrompt)
+                    }.getOrElse {
+                        estimateTokenCount(formattedPrompt)
+                    }
+
+                    if (measuredPromptTokens <= maxPromptTokens) {
+                        break
+                    }
+                    // Shrink context & history proportionally to fit inside n_ctx without overflow
+                    val overflowRatio = maxPromptTokens.toDouble() / measuredPromptTokens.coerceAtLeast(1).toDouble()
+                    contextCharCap = (contextCharCap * overflowRatio * 0.78).toInt().coerceAtLeast(240)
+                    historyLimit = (historyLimit - 1).coerceAtLeast(0)
                 }
 
-                val formattedPrompt = runCatching {
-                    llama.getFormattedChat(ctxId, chatMessages, "").first()
-                }.getOrElse {
-                    buildFallbackChatMlPrompt(chatMessages)
-                }
+                _runtimeState.update { it.copy(lastPromptTokens = measuredPromptTokens) }
 
-                val completionResult = llama.launchCompletion(
-                    ctxId,
-                    mapOf(
-                        "prompt" to formattedPrompt,
-                        "emit_partial_completion" to true,
-                        "n_predict" to 512,
-                        "temperature" to 0.25,
-                        "top_p" to 0.9,
-                        "top_k" to 40,
-                        "penalty_repeat" to 1.12
-                    )
+                val completionParams = buildCompletionParams(
+                    prompt = formattedPrompt,
+                    maxTokens = effectiveMaxTokens,
+                    config = config.copy(threads = loadedThreads.coerceIn(1, 8))
                 )
+                val completionResult = llama.launchCompletion(ctxId, completionParams)
 
                 val streamedText = synchronized(tokenLock) { tokenBuffer.toString() }
                 val rawResultText = (completionResult?.get("text") as? String).orEmpty()
                 val chosen = sanitizeLlmOutput(if (streamedText.isNotBlank()) streamedText else rawResultText)
+
                 if (chosen.isBlank()) {
-                    throw IllegalStateException("لم يصدر النموذج نصاً مكتوباً لهذا الاستفسار")
+                    val diagnosticDetail = when {
+                        completionResult == null ->
+                            "فشل التوليد في المحرك الأصلي (السياق $effectiveCtx رمز / البرومبت $measuredPromptTokens رمز) — جرّب رفع Context أو خفض عمق البيانات"
+                        else ->
+                            "لم يصدر النموذج نصاً مكتوباً (تمت قراءة $measuredPromptTokens رمزاً من أصل $effectiveCtx)"
+                    }
+                    throw IllegalStateException(diagnosticDetail)
                 }
+                val duration = (System.currentTimeMillis() - genStartMs).coerceAtLeast(0L)
+                _runtimeState.update { it.copy(lastDurationMs = duration, lastError = null) }
                 Result.success(chosen)
             } catch (ce: CancellationException) {
                 runCatching { llama.stopCompletion(ctxId) }
                 throw ce
             } catch (t: Throwable) {
                 val errMsg = t.localizedMessage ?: "تعذر إتمام التوليد المحلي"
-                _runtimeState.update { it.copy(lastError = errMsg) }
+                _runtimeState.update {
+                    it.copy(
+                        lastError = errMsg,
+                        lastDurationMs = (System.currentTimeMillis() - genStartMs).coerceAtLeast(0L)
+                    )
+                }
                 Result.failure(t)
             } finally {
                 _runtimeState.update {
@@ -947,8 +1036,16 @@ class LocalLlmManager @Inject constructor(
         }
         loadedContextId = null
         loadedModelId = null
+        loadedContextSize = 0
+        loadedBatchSize = 0
         _runtimeState.update {
-            it.copy(isLoadingModel = false, isGenerating = false, streamingText = "")
+            it.copy(
+                isLoadingModel = false,
+                isGenerating = false,
+                streamingText = "",
+                loadedContextSize = 0,
+                loadedBatchSize = 0
+            )
         }
     }
 
@@ -1083,6 +1180,117 @@ class LocalLlmManager @Inject constructor(
     companion object {
         const val TAG_LLM_DOWNLOAD = "mamo_llm_download"
         private const val MODEL_TAG_PREFIX = "mamo_llm_download_"
+
+        val DEFAULT_STOP_WORDS = listOf(
+            "<|im_end|>",
+            "<|endoftext|>",
+            "<|eot_id|>",
+            "</s>",
+            "<|end|>",
+            "<|user|>"
+        )
+
+        fun buildGenerationConfig(prefs: AppPreferences): LocalAiGenerationConfig {
+            val ctx = prefs.localLlmContextSize.coerceIn(1024, 8192)
+            return LocalAiGenerationConfig(
+                taskPreset = AiTaskPreset.fromId(prefs.aiTaskPresetId),
+                customSystemPrompt = prefs.aiCustomSystemPrompt.trim(),
+                maxTokens = prefs.localLlmMaxTokens.coerceIn(128, 2048),
+                contextSize = ctx,
+                batchSize = prefs.localLlmBatchSize.coerceIn(64, ctx.coerceAtMost(512)),
+                temperature = prefs.localLlmTemperature.coerceIn(0.0, 1.5),
+                topP = prefs.localLlmTopP.coerceIn(0.1, 1.0),
+                topK = prefs.localLlmTopK.coerceIn(1, 100),
+                minP = prefs.localLlmMinP.coerceIn(0.0, 0.5),
+                repeatPenalty = prefs.localLlmRepeatPenalty.coerceIn(1.0, 1.5),
+                threads = prefs.localLlmThreads.coerceIn(1, 8),
+                groundingDepth = AiGroundingDepth.fromId(prefs.localLlmGroundingDepthId)
+            )
+        }
+
+        internal fun buildEngineInitParams(
+            modelUri: String,
+            fd: Int,
+            contextSize: Int,
+            batchSize: Int,
+            threads: Int
+        ): Map<String, Any> = mapOf(
+            "model" to modelUri,
+            "model_fd" to fd,
+            "use_mmap" to true,
+            "use_mlock" to false,
+            "n_ctx" to contextSize.coerceIn(1024, 8192),
+            "n_batch" to batchSize.coerceIn(64, contextSize.coerceAtMost(512)),
+            "n_threads" to threads.coerceIn(1, 8),
+            "n_gpu_layers" to 0,
+            "embedding" to false,
+            "vocab_only" to false,
+            "lora" to "",
+            "lora_scaled" to 1.0,
+            "rope_freq_base" to 0.0,
+            "rope_freq_scale" to 0.0
+        )
+
+        internal fun buildCompletionParams(
+            prompt: String,
+            maxTokens: Int,
+            config: LocalAiGenerationConfig
+        ): Map<String, Any> = mapOf(
+            "prompt" to prompt,
+            "emit_partial_completion" to true,
+            "n_predict" to maxTokens.coerceIn(64, 2048),
+            "n_threads" to config.threads.coerceIn(1, 8),
+            "temperature" to config.temperature.coerceIn(0.0, 1.5),
+            "top_p" to config.topP.coerceIn(0.1, 1.0),
+            "top_k" to config.topK.coerceIn(1, 100),
+            "min_p" to config.minP.coerceIn(0.0, 0.5),
+            "penalty_repeat" to config.repeatPenalty.coerceIn(1.0, 1.5),
+            "seed" to -1,
+            "stop" to DEFAULT_STOP_WORDS
+        )
+
+        internal fun computePromptCharBudget(
+            maxPromptTokens: Int,
+            groundingDepth: AiGroundingDepth
+        ): Int {
+            // Arabic + Markdown tokenizes densely (~1.1-1.6 tokens/char in Qwen2.5 BPE).
+            // Keeping context budget proportional prevents exceeding n_ctx before tokenize().
+            val safeChars = (maxPromptTokens * 0.72 * groundingDepth.promptBudgetShare).toInt()
+            return safeChars.coerceIn(280, 4600)
+        }
+
+        internal fun estimateTokenCount(text: String): Int {
+            if (text.isBlank()) return 0
+            var estimated = 0.0
+            for (ch in text) {
+                estimated += if (ch.code in 0x0600..0x06FF) 1.35 else 0.45
+            }
+            return estimated.toInt().coerceAtLeast(1)
+        }
+
+        internal fun buildSystemPromptText(
+            config: LocalAiGenerationConfig,
+            groundingContext: String,
+            canViewProfits: Boolean,
+            canViewCostPrice: Boolean,
+            maxContextChars: Int
+        ): String {
+            val permissionPolicy = if (canViewProfits && canViewCostPrice) {
+                "المستخدم يملك صلاحية المدير للاطلاع على التكاليف والأرباح."
+            } else {
+                "تنبيه أمني صارم: المستخدم لا يملك صلاحية رؤية أسعار الشراء أو التكلفة أو صافي الربح؛ امتنع عن ذكر أي تكلفة أو هامش ربح."
+            }
+            val header = buildString {
+                appendLine(config.taskPreset.systemInstructionAr)
+                if (config.customSystemPrompt.isNotBlank()) {
+                    appendLine("تعليمات المالك المخصصة: ${config.customSystemPrompt.take(700)}")
+                }
+                appendLine(permissionPolicy)
+            }.trim()
+
+            val boundedContext = groundingContext.take(maxContextChars.coerceAtLeast(200))
+            return "$header\n\n$boundedContext"
+        }
 
         fun downloadTagForModel(modelId: String): String = "$MODEL_TAG_PREFIX$modelId"
 

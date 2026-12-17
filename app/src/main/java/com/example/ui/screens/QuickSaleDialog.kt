@@ -1720,7 +1720,7 @@ private fun QuickSaleWhiteBgThumb(
                 Icon(
                     imageVector = Icons.Filled.Build,
                     contentDescription = null,
-                    tint = Color(0xFF0A2922).copy(alpha = 0.45f),
+                    tint = Color(0xFF0A35E8).copy(alpha = 0.45f),
                     modifier = Modifier.size((sizeDp * 0.44f).dp)
                 )
             }

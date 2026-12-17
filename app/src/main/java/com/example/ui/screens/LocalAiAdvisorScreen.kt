@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -35,11 +37,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -84,11 +88,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.ai.AiTaskPreset
+import com.example.core.ai.LocalAiGenerationConfig
 import com.example.core.ai.LocalLlmCatalog
 import com.example.core.ai.ManagedLlmModelItem
 import com.example.core.ai.ModelInstallState
 import com.example.core.ai.ModelTier
 import com.example.domain.engine.MamoLocalAdvisorEngine
+import com.example.ui.components.AiControlPanel
 import com.example.ui.theme.ExecutiveCharcoal
 import com.example.ui.theme.ExecutiveGold
 import com.example.ui.theme.ExecutiveGoldSoft
@@ -111,12 +118,15 @@ fun LocalAiAdvisorScreen(
     onDeleteModel: (String) -> Unit,
     onSetThreads: (Int) -> Unit,
     onImportCustomGguf: (Uri) -> Unit,
-    onClearStatusMessage: () -> Unit
+    onClearStatusMessage: () -> Unit,
+    onSaveAiConfig: (LocalAiGenerationConfig) -> Unit = {},
+    onResetAiConfig: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
     var inputText by remember { mutableStateOf("") }
     var showModelManager by remember(initialShowModelManager) { mutableStateOf(initialShowModelManager) }
+    var showAiControls by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var pendingDeleteModel by remember { mutableStateOf<ManagedLlmModelItem?>(null) }
 
@@ -192,6 +202,12 @@ fun LocalAiAdvisorScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showAiControls = true },
+                        modifier = Modifier.testTag("advisor_open_ai_controls_btn")
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = "ضبط مهام ومعاملات الذكاء الاصطناعي")
+                    }
                     IconButton(
                         onClick = { showModelManager = true },
                         modifier = Modifier.testTag("advisor_open_models_btn")
@@ -310,12 +326,20 @@ fun LocalAiAdvisorScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "engine_status_banner") {
+                val activePreset = remember(uiState.preferences.aiTaskPresetId) {
+                    AiTaskPreset.fromId(uiState.preferences.aiTaskPresetId)
+                }
                 ActiveModelBannerCard(
                     activeItem = activeItem,
                     downloadedCount = downloadedCount,
                     isLoadedInMemory = activeItem?.isLoadedInMemory == true,
                     isLoadingModel = uiState.runtime.isLoadingModel,
-                    onOpenModelManager = { showModelManager = true }
+                    presetBadgeAr = activePreset.labelAr,
+                    maxTokens = uiState.preferences.localLlmMaxTokens,
+                    temperature = uiState.preferences.localLlmTemperature,
+                    lastError = uiState.runtime.lastError,
+                    onOpenModelManager = { showModelManager = true },
+                    onOpenAiControls = { showAiControls = true }
                 )
             }
 
@@ -482,6 +506,53 @@ fun LocalAiAdvisorScreen(
         }
     }
 
+    if (showAiControls) {
+        val controlsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAiControls = false },
+            sheetState = controlsSheetState,
+            modifier = Modifier.testTag("advisor_ai_controls_sheet")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "التحكم الكامل في الذكاء الاصطناعي المحلي",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp
+                    )
+                    IconButton(onClick = { showAiControls = false }) {
+                        Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+                    }
+                }
+                AiControlPanel(
+                    prefs = uiState.preferences,
+                    runtime = uiState.runtime,
+                    onSaveConfig = { cfg ->
+                        onSaveAiConfig(cfg)
+                        showAiControls = false
+                    },
+                    onResetDefaults = onResetAiConfig,
+                    onOpenModelManager = {
+                        showAiControls = false
+                        showModelManager = true
+                    }
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
     if (showModelManager) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -551,7 +622,12 @@ private fun ActiveModelBannerCard(
     downloadedCount: Int,
     isLoadedInMemory: Boolean,
     isLoadingModel: Boolean,
-    onOpenModelManager: () -> Unit
+    presetBadgeAr: String,
+    maxTokens: Int,
+    temperature: Double,
+    lastError: String?,
+    onOpenModelManager: () -> Unit,
+    onOpenAiControls: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -559,50 +635,95 @@ private fun ActiveModelBannerCard(
         border = BorderStroke(1.dp, ExecutiveGold.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.Memory,
-                        contentDescription = null,
-                        tint = if (activeItem != null) Color(0xFF4ADE80) else ExecutiveGold,
-                        modifier = Modifier.size(16.dp)
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.Memory,
+                            contentDescription = null,
+                            tint = if (activeItem != null) Color(0xFF4ADE80) else ExecutiveGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (activeItem != null) {
+                                "النموذج النشط: ${activeItem.spec.tier.badgeAr}"
+                            } else {
+                                "الوضع المدمج (لا يوجد نموذج LLM محمّل)"
+                            },
+                            color = ExecutiveGoldSoft,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                    Text(
+                        text = when {
+                            isLoadingModel -> "جاري تحضير النموذج في الذاكرة..."
+                            activeItem != null && isLoadedInMemory -> "${activeItem.spec.name} • محمّل وجاهز دون إنترنت"
+                            activeItem != null -> "${activeItem.spec.name} • جاهز على الجهاز ($downloadedCount نماذج)"
+                            else -> "يمكنك تحميل باقة النماذج (خفيف/متوسط/قوي) أو استيراد ملف GGUF لتشغيل ذكاء محلي حقيقي"
+                        },
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 11.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (activeItem != null) {
-                            "النموذج النشط: ${activeItem.spec.tier.badgeAr}"
-                        } else {
-                            "الوضع المدمج (لا يوجد نموذج LLM محمّل)"
-                        },
-                        color = ExecutiveGoldSoft,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        text = "المهمة: $presetBadgeAr • Tokens: $maxTokens • Temp: ${String.format(Locale.US, "%.2f", temperature)}",
+                        color = ExecutiveGoldSoft.copy(alpha = 0.85f),
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = when {
-                        isLoadingModel -> "جاري تحضير النموذج في الذاكرة..."
-                        activeItem != null && isLoadedInMemory -> "${activeItem.spec.name} • محمّل وجاهز دون إنترنت"
-                        activeItem != null -> "${activeItem.spec.name} • جاهز على الجهاز ($downloadedCount نماذج)"
-                        else -> "يمكنك تحميل باقة النماذج (خفيف/متوسط/قوي) أو استيراد ملف GGUF لتشغيل ذكاء محلي حقيقي"
-                    },
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 11.5.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+                    OutlinedButton(
+                        onClick = onOpenModelManager,
+                        border = BorderStroke(1.dp, ExecutiveGold),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("advisor_banner_manage_models_btn")
+                    ) {
+                        Text("النماذج", color = ExecutiveGoldSoft, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAiControls,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("advisor_banner_ai_controls_btn")
+                    ) {
+                        Text("ضبط المهام", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                    }
+                }
             }
-            OutlinedButton(
-                onClick = onOpenModelManager,
-                border = BorderStroke(1.dp, ExecutiveGold),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("advisor_banner_manage_models_btn")
-            ) {
-                Text("النماذج", color = ExecutiveGoldSoft, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            if (!lastError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("advisor_banner_last_error")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.ErrorOutline,
+                            contentDescription = "تنبيه المحرك",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = lastError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
             }
         }
     }

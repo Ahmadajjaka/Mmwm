@@ -105,15 +105,15 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Crisp Daytime Editorial Palette for Welcome & Login Experience
-private val DaylightCanvas = Color(0xFFF5F8FC)
+// Crisp Architectural Palette for Welcome & Login Experience
+private val DaylightCanvas = Color(0xFFFCFCFD)
 private val DaylightSurface = Color(0xFFFFFFFF)
-private val DaylightBorder = Color(0xFFE2E8F0)
-private val RoyalNavy = Color(0xFF0F2D4A)
-private val RoyalNavySoft = Color(0xFF334E68)
-private val EmeraldAccent = Color(0xFF0F766E)
-private val ChampagneGold = Color(0xFFC89B4B)
-private val DaylightTint = Color(0xFFEAF2FB)
+private val DaylightBorder = Color(0xFFD5DDF5)
+private val RoyalNavy = Color(0xFF0A35E8)
+private val RoyalNavySoft = Color(0xFF47507A)
+private val EmeraldAccent = Color(0xFF1D4DFF)
+private val ChampagneGold = Color(0xFFFF6A1A)
+private val DaylightTint = Color(0xFFEEF2FF)
 
 @Composable
 fun MamoSplashScreen(
@@ -169,9 +169,9 @@ fun MamoSplashScreen(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFF081A2E),
-                        Color(0xFF0F2D4A),
-                        Color(0xFF153E63)
+                        Color(0xFF061B80),
+                        Color(0xFF0A35E8),
+                        Color(0xFF1D4DFF)
                     )
                 )
             )
@@ -184,8 +184,8 @@ fun MamoSplashScreen(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        ChampagneGold.copy(alpha = 0.20f),
-                        Color(0xFF0F766E).copy(alpha = 0.08f),
+                        ChampagneGold.copy(alpha = 0.22f),
+                        Color(0xFF1D4DFF).copy(alpha = 0.14f),
                         Color.Transparent
                     ),
                     center = center,
@@ -212,15 +212,15 @@ fun MamoSplashScreen(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val strokeW = 3.dp.toPx()
                     drawCircle(
-                        color = ChampagneGold.copy(alpha = 0.18f),
+                        color = ChampagneGold.copy(alpha = 0.20f),
                         style = Stroke(width = 1.5.dp.toPx())
                     )
                     drawArc(
                         brush = Brush.sweepGradient(
                             listOf(
                                 Color.Transparent,
-                                ChampagneGold.copy(alpha = 0.85f),
-                                Color(0xFF5EEAD4),
+                                ChampagneGold.copy(alpha = 0.9f),
+                                Color(0xFF7EA2FF),
                                 Color.Transparent
                             )
                         ),
@@ -235,9 +235,9 @@ fun MamoSplashScreen(
 
                 Surface(
                     shape = RoundedCornerShape(30.dp),
-                    color = Color(0xFF0F2D4A),
+                    color = Color(0xFF0A35E8),
                     shadowElevation = 18.dp,
-                    border = BorderStroke(1.5.dp, ChampagneGold.copy(alpha = 0.48f))
+                    border = BorderStroke(1.5.dp, ChampagneGold.copy(alpha = 0.55f))
                 ) {
                     MamoBrandLogo(size = 114.dp)
                 }
@@ -282,7 +282,7 @@ fun MamoSplashScreen(
                         Text(
                             text = "MAMO Accounting • نظام محاسبة ومخزون ذكي",
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFFDE68A),
+                            color = Color(0xFFFFDFCC),
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
                         )
                     }
@@ -306,7 +306,7 @@ fun MamoSplashScreen(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
                                     Brush.horizontalGradient(
-                                        listOf(ChampagneGold, Color(0xFF5EEAD4))
+                                        listOf(ChampagneGold, Color(0xFF7EA2FF))
                                     )
                                 )
                         )
@@ -376,9 +376,9 @@ fun MamoWelcomeScreen(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        Color(0x220F2D4A),
+                                        Color(0x22081B66),
                                         Color.Transparent,
-                                        Color(0xD90F2D4A)
+                                        Color(0xD9081B66)
                                     )
                                 )
                             )

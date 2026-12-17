@@ -135,7 +135,7 @@ fun ExecutiveKpiDashboardSection(
                 deltaPercent = null,
                 icon = Icons.Filled.Receipt,
                 iconBg = Color(0xFF1D6CE0),
-                valueColor = Color(0xFF0F241E),
+                valueColor = Color(0xFF12183A),
                 modifier = Modifier.weight(1f),
                 onClick = onOpenSalesTab
             )
@@ -161,7 +161,7 @@ fun ExecutiveKpiDashboardSection(
                 deltaPercent = if (canViewProfits) netProfitDelta else null,
                 icon = Icons.Filled.Inventory2,
                 iconBg = DarkPetrolCanvas,
-                valueColor = Color(0xFF0F241E),
+                valueColor = Color(0xFF12183A),
                 modifier = Modifier.weight(1f),
                 onClick = { onKpiClick(if (canViewProfits) "NET_PROFIT" else "TOTAL_SALES") }
             )
@@ -337,7 +337,7 @@ fun ExecutiveKpiDashboardSection(
                             .forEach { (label, _) ->
                                 Text(
                                     text = label,
-                                    color = Color(0xFF9ED4BF),
+                                    color = Color(0xFFB3C0EB),
                                     fontSize = 10.sp,
                                     maxLines = 1
                                 )
@@ -386,7 +386,7 @@ fun ExecutiveKpiDashboardSection(
                             }
                             Text(
                                 text = "أحدث الطلبات والفواتير",
-                                color = Color(0xFF0F241E),
+                                color = Color(0xFF12183A),
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.5.sp
                             )
@@ -399,7 +399,7 @@ fun ExecutiveKpiDashboardSection(
                         ) {
                             Text(
                                 text = "عرض الكل ←",
-                                color = Color(0xFF0F241E),
+                                color = Color(0xFF12183A),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -438,7 +438,7 @@ fun ExecutiveKpiDashboardSection(
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFFF2F6F5)),
+                                        .background(Color(0xFFFCFCFD)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -451,7 +451,7 @@ fun ExecutiveKpiDashboardSection(
                                 Column {
                                     Text(
                                         text = "#${inv.invoiceNumber} • ${inv.customerName}",
-                                        color = Color(0xFF0F241E),
+                                        color = Color(0xFF12183A),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp,
                                         maxLines = 1,
@@ -459,7 +459,7 @@ fun ExecutiveKpiDashboardSection(
                                     )
                                     Text(
                                         text = NumberFormatter.formatDateTime(inv.createdAt, digitStyle),
-                                        color = Color(0xFF4D645C),
+                                        color = Color(0xFF525B7A),
                                         fontSize = 10.5.sp,
                                         maxLines = 1
                                     )
@@ -471,7 +471,7 @@ fun ExecutiveKpiDashboardSection(
                             ) {
                                 Text(
                                     text = NumberFormatter.formatCurrency(inv.totalUsd, CurrencyCode.USD, digitStyle),
-                                    color = Color(0xFF0F241E),
+                                    color = Color(0xFF12183A),
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp
                                 )
@@ -497,7 +497,7 @@ fun ExecutiveKpiDashboardSection(
                             }
                         }
                         if (idx < salesInvoices.take(4).lastIndex) {
-                            HorizontalDivider(color = Color(0xFFE6EFEA))
+                            HorizontalDivider(color = Color(0xFFD5DDF5))
                         }
                     }
                 }
@@ -611,7 +611,7 @@ private fun SalesTopHighlightCard(
             }
             Text(
                 text = title,
-                color = Color(0xFF4D645C),
+                color = Color(0xFF525B7A),
                 fontSize = 9.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -700,7 +700,7 @@ private fun LuxuryKpiCard(
                 ) {
                     Icon(icon, contentDescription = kpi.titleAr, tint = VibrantEmerald, modifier = Modifier.size(18.dp))
                 }
-                Icon(Icons.Filled.TouchApp, contentDescription = null, tint = Color(0xFF9ED4BF), modifier = Modifier.size(14.dp))
+                Icon(Icons.Filled.TouchApp, contentDescription = null, tint = Color(0xFFB3C0EB), modifier = Modifier.size(14.dp))
             }
 
             Text(
@@ -723,7 +723,7 @@ private fun LuxuryKpiCard(
 
             Text(
                 text = if (redacted) "مخفي بالصلاحيات" else NumberFormatter.formatCurrency(kpi.valueSyp, CurrencyCode.SYP, digitStyle),
-                color = Color(0xFF9ED4BF),
+                color = Color(0xFFB3C0EB),
                 fontSize = 10.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -749,7 +749,7 @@ private fun LuxuryKpiCard(
             } else if (kpi.subtitle.isNotBlank()) {
                 Text(
                     text = kpi.subtitle,
-                    color = Color(0xFF9ED4BF),
+                    color = Color(0xFFB3C0EB),
                     fontSize = 9.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

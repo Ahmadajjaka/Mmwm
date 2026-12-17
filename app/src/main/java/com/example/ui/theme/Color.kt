@@ -4,39 +4,39 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Brand & Hardware Store Palette (Deep Forest Emerald-Teal + Vibrant Green + Warm Orange)
-val IndigoPrimary = Color(0xFF0A2922)
-val IndigoPrimaryDark = Color(0xFF34D399)
-val IndigoContainerLight = Color(0xFFDDF5E8)
-val IndigoContainerDark = Color(0xFF0F3D32)
+// Brand & Hardware Store Palette (Royal Electric Blue + Ink Navy + Vibrant Hardware Orange)
+val IndigoPrimary = Color(0xFF0A35E8)
+val IndigoPrimaryDark = Color(0xFF5B82FF)
+val IndigoContainerLight = Color(0xFFEAF0FF)
+val IndigoContainerDark = Color(0xFF13266B)
 
-val IndustrialOrange = Color(0xFFF5820D)
-val IndustrialOrangeDark = Color(0xFFFB923C)
-val OrangeContainerLight = Color(0xFFFFF1E0)
-val OrangeContainerDark = Color(0xFF7C2D12)
+val IndustrialOrange = Color(0xFFFF6A1A)
+val IndustrialOrangeDark = Color(0xFFFF8642)
+val OrangeContainerLight = Color(0xFFFFF0E8)
+val OrangeContainerDark = Color(0xFF5E2004)
 
-val SlateTeal = Color(0xFF16A34A)
-val SlateTealDark = Color(0xFF4ADE80)
+val SlateTeal = Color(0xFF1D4DFF)
+val SlateTealDark = Color(0xFF82A2FF)
 
 val LimeActionGreen = Color(0xFF22C55E)
-val ForestActionGreen = Color(0xFF0E4D3E)
-val AmberActionOrange = Color(0xFFF5820D)
-val MintBannerBg = Color(0xFFE7F5ED)
+val ForestActionGreen = Color(0xFF0728B8)
+val AmberActionOrange = Color(0xFFFF6A1A)
+val MintBannerBg = Color(0xFFEAF0FF)
 
-// Hybrid Deep Petrol-Teal Canvas + Crisp White Cards (matching 10 reference screenshots)
-val DarkPetrolCanvas = Color(0xFF062027)
-val DarkPetrolCanvasEnd = Color(0xFF0A2B34)
-val DarkPetrolElevated = Color(0xFF0D343E)
-val DarkPetrolBorder = Color(0xFF184D5B)
-val DarkBottomNavBg = Color(0xFF051A20)
-val SoftMintSheet = Color(0xFFF2F6F5)
-val VibrantEmerald = Color(0xFF22C55E)
+// Royal Blue Canvas + Crisp Architectural White Cards (Unified Brand Identity)
+val DarkPetrolCanvas = Color(0xFF081B66)
+val DarkPetrolCanvasEnd = Color(0xFF0A35E8)
+val DarkPetrolElevated = Color(0xFF112980)
+val DarkPetrolBorder = Color(0xFF2846B8)
+val DarkBottomNavBg = Color(0xFF071242)
+val SoftMintSheet = Color(0xFFFCFCFD)
+val VibrantEmerald = Color(0xFF335CFF)
 val DeepEmeraldAction = Color(0xFF16A34A)
-val HeroOrangeCta = Color(0xFFF5820D)
+val HeroOrangeCta = Color(0xFFFF6A1A)
 
-// Deep Forest Emerald Hero Surfaces (matching UI reference)
-val DeepForestHeroStart = Color(0xFF062027)
-val DeepForestHeroEnd = Color(0xFF0C343F)
+// Royal Electric Blue Hero Surfaces
+val DeepForestHeroStart = Color(0xFF081B66)
+val DeepForestHeroEnd = Color(0xFF0A35E8)
 
 // Executive Financial Command Center Tokens (Charcoal-Black & Metallic Gold)
 val ExecutiveCharcoal = Color(0xFF0D0F14)
@@ -44,23 +44,23 @@ val ExecutiveCharcoalElevated = Color(0xFF171B24)
 val ExecutiveGold = Color(0xFFD4AF37)
 val ExecutiveGoldSoft = Color(0xFFF3E2A9)
 val ExecutiveGoldDeep = Color(0xFFB5882A)
-val ExecutiveNavy = Color(0xFF062027)
+val ExecutiveNavy = Color(0xFF081B66)
 
-val SurfaceLight = Color(0xFFF2F6F5)
+val SurfaceLight = Color(0xFFFCFCFD)
 val SurfaceContainerLight = Color(0xFFFFFFFF)
-val SurfaceVariantLight = Color(0xFFE6EFEA)
-val OnSurfaceLight = Color(0xFF0F241E)
-val OnSurfaceVariantLight = Color(0xFF4D645C)
-val OutlineLight = Color(0xFFD3E2DC)
+val SurfaceVariantLight = Color(0xFFEEF2FF)
+val OnSurfaceLight = Color(0xFF12183A)
+val OnSurfaceVariantLight = Color(0xFF525B7A)
+val OutlineLight = Color(0xFFD5DDF5)
 
-val SurfaceDark = Color(0xFF05181D)
-val SurfaceContainerDark = Color(0xFF0B252C)
-val SurfaceVariantDark = Color(0xFF11333C)
-val OnSurfaceDark = Color(0xFFF0FDF4)
-val OnSurfaceVariantDark = Color(0xFF9ED4BF)
-val OutlineDark = Color(0xFF1F4B58)
+val SurfaceDark = Color(0xFF070D22)
+val SurfaceContainerDark = Color(0xFF0D1638)
+val SurfaceVariantDark = Color(0xFF152254)
+val OnSurfaceDark = Color(0xFFF4F7FF)
+val OnSurfaceVariantDark = Color(0xFFB3C0EB)
+val OutlineDark = Color(0xFF253775)
 
-// Financial Semantic Colors
+// Financial Semantic Colors (Preserved for clear accounting profit/loss separation)
 val ProfitGreenLight = Color(0xFF16A34A)
 val ProfitGreenContainerLight = Color(0xFFDCFCE7)
 val ProfitGreenDark = Color(0xFF4ADE80)
@@ -132,14 +132,14 @@ val DarkExtendedColors = MamoExtendedColors(
     brandOrange = IndustrialOrangeDark,
     cardBorder = OutlineDark,
     limeGreen = Color(0xFF22C55E),
-    forestGreen = Color(0xFF15803D),
-    amberTile = Color(0xFFD97706),
-    mintBanner = Color(0xFF102A33),
+    forestGreen = IndigoPrimaryDark,
+    amberTile = IndustrialOrangeDark,
+    mintBanner = Color(0xFF101D4F),
     darkCanvasStart = DarkPetrolCanvas,
     darkCanvasEnd = DarkPetrolCanvasEnd,
     darkElevated = DarkPetrolElevated,
     darkBorder = DarkPetrolBorder,
-    softSheetBg = SoftMintSheet,
+    softSheetBg = SurfaceDark,
     bottomNavBg = DarkBottomNavBg
 )
 
@@ -249,4 +249,3 @@ val EidDarkExtendedColors = MamoExtendedColors(
 )
 
 val LocalMamoColors = staticCompositionLocalOf { LightExtendedColors }
-

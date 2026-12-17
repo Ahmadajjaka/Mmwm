@@ -78,8 +78,8 @@ object MamoCategoryVisuals {
                 imageRes = R.drawable.cat_building,
                 bannerRes = R.drawable.hero_home_tools,
                 icon = Icons.Filled.Construction,
-                tileGradientStart = Color(0xFF0E4D3E),
-                tileGradientEnd = Color(0xFF06372C),
+                tileGradientStart = Color(0xFF0A35E8),
+                tileGradientEnd = Color(0xFF0728B8),
                 subFilters = listOf("الكل", "مواد التأسيس", "العدد الإنشائية", "مستلزمات التشطيب"),
                 bannerSubtitle = "أساس قوي لكل مشروع بناء"
             )

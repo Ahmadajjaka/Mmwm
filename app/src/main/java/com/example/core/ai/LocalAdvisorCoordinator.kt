@@ -174,6 +174,37 @@ class LocalAdvisorCoordinator @Inject constructor(
     suspend fun importCustomGguf(uri: android.net.Uri, preferredName: String? = null) =
         localLlmManager.importCustomGguf(uri, preferredName)
 
+    suspend fun updateAiConfig(config: LocalAiGenerationConfig): Result<Unit> = runCatching {
+        preferencesRepository.updateLocalAiConfig(
+            taskPresetId = config.taskPreset.id,
+            customSystemPrompt = config.customSystemPrompt,
+            maxTokens = config.maxTokens,
+            contextSize = config.contextSize,
+            batchSize = config.batchSize,
+            temperature = config.temperature,
+            topP = config.topP,
+            topK = config.topK,
+            minP = config.minP,
+            repeatPenalty = config.repeatPenalty,
+            threads = config.threads,
+            groundingDepthId = config.groundingDepth.id
+        )
+        val runtime = localLlmManager.runtimeState.value
+        val activeId = runtime.activeModelId
+        if (!activeId.isNullOrBlank() && runtime.loadedContextSize > 0) {
+            localLlmManager.ensureModelLoaded(activeId)
+        }
+    }
+
+    suspend fun resetAiConfigDefaults() {
+        preferencesRepository.resetLocalAiConfigToDefaults()
+        val runtime = localLlmManager.runtimeState.value
+        val activeId = runtime.activeModelId
+        if (!activeId.isNullOrBlank() && runtime.loadedContextSize > 0) {
+            localLlmManager.ensureModelLoaded(activeId)
+        }
+    }
+
     fun clearStatusMessage() = localLlmManager.clearStatusMessage()
 
     private suspend fun buildDeterministicFallback(

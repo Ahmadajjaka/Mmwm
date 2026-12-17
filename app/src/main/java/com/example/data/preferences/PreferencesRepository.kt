@@ -62,6 +62,18 @@ data class AppPreferences(
     val debtReminderDaysAhead: Int = 3,
     val activeLocalLlmModelId: String = "",
     val localLlmThreads: Int = 4,
+    val aiTaskPresetId: String = "GENERAL_ADVISOR",
+    val aiCustomSystemPrompt: String = "",
+    val localLlmMaxTokens: Int = 512,
+    val localLlmContextSize: Int = 3072,
+    val localLlmBatchSize: Int = 256,
+    val localLlmTemperature: Double = 0.30,
+    val localLlmTopP: Double = 0.90,
+    val localLlmTopK: Int = 40,
+    val localLlmMinP: Double = 0.05,
+    val localLlmRepeatPenalty: Double = 1.12,
+    val localLlmGroundingDepthId: String = "BALANCED",
+    val securityCaptureOnFailedPin: Boolean = true,
     val lowStockThreshold: Double = 5.0,
     val applyGlobalLowStockThreshold: Boolean = false,
     val usdCurrencySymbol: String = "$",
@@ -114,6 +126,18 @@ class PreferencesRepository @Inject constructor(
         val DEBT_REMINDER_DAYS_AHEAD = intPreferencesKey("debt_reminder_days_ahead")
         val ACTIVE_LOCAL_LLM_MODEL_ID = stringPreferencesKey("active_local_llm_model_id")
         val LOCAL_LLM_THREADS = intPreferencesKey("local_llm_threads")
+        val AI_TASK_PRESET_ID = stringPreferencesKey("ai_task_preset_id")
+        val AI_CUSTOM_SYSTEM_PROMPT = stringPreferencesKey("ai_custom_system_prompt")
+        val LOCAL_LLM_MAX_TOKENS = intPreferencesKey("local_llm_max_tokens")
+        val LOCAL_LLM_CONTEXT_SIZE = intPreferencesKey("local_llm_context_size")
+        val LOCAL_LLM_BATCH_SIZE = intPreferencesKey("local_llm_batch_size")
+        val LOCAL_LLM_TEMPERATURE = doublePreferencesKey("local_llm_temperature")
+        val LOCAL_LLM_TOP_P = doublePreferencesKey("local_llm_top_p")
+        val LOCAL_LLM_TOP_K = intPreferencesKey("local_llm_top_k")
+        val LOCAL_LLM_MIN_P = doublePreferencesKey("local_llm_min_p")
+        val LOCAL_LLM_REPEAT_PENALTY = doublePreferencesKey("local_llm_repeat_penalty")
+        val LOCAL_LLM_GROUNDING_DEPTH_ID = stringPreferencesKey("local_llm_grounding_depth_id")
+        val SECURITY_CAPTURE_ON_FAILED_PIN = booleanPreferencesKey("security_capture_on_failed_pin")
         val LOW_STOCK_THRESHOLD = doublePreferencesKey("low_stock_threshold")
         val APPLY_GLOBAL_LOW_STOCK_THRESHOLD = booleanPreferencesKey("apply_global_low_stock_threshold")
         val USD_CURRENCY_SYMBOL = stringPreferencesKey("usd_currency_symbol")
@@ -176,6 +200,18 @@ class PreferencesRepository @Inject constructor(
             debtReminderDaysAhead = (prefs[Keys.DEBT_REMINDER_DAYS_AHEAD] ?: 3).coerceIn(1, 30),
             activeLocalLlmModelId = prefs[Keys.ACTIVE_LOCAL_LLM_MODEL_ID] ?: "",
             localLlmThreads = (prefs[Keys.LOCAL_LLM_THREADS] ?: 4).coerceIn(1, 8),
+            aiTaskPresetId = prefs[Keys.AI_TASK_PRESET_ID] ?: "GENERAL_ADVISOR",
+            aiCustomSystemPrompt = prefs[Keys.AI_CUSTOM_SYSTEM_PROMPT] ?: "",
+            localLlmMaxTokens = (prefs[Keys.LOCAL_LLM_MAX_TOKENS] ?: 512).coerceIn(128, 2048),
+            localLlmContextSize = (prefs[Keys.LOCAL_LLM_CONTEXT_SIZE] ?: 3072).coerceIn(1024, 8192),
+            localLlmBatchSize = (prefs[Keys.LOCAL_LLM_BATCH_SIZE] ?: 256).coerceIn(64, 512),
+            localLlmTemperature = (prefs[Keys.LOCAL_LLM_TEMPERATURE] ?: 0.30).coerceIn(0.0, 1.5),
+            localLlmTopP = (prefs[Keys.LOCAL_LLM_TOP_P] ?: 0.90).coerceIn(0.1, 1.0),
+            localLlmTopK = (prefs[Keys.LOCAL_LLM_TOP_K] ?: 40).coerceIn(1, 100),
+            localLlmMinP = (prefs[Keys.LOCAL_LLM_MIN_P] ?: 0.05).coerceIn(0.0, 0.5),
+            localLlmRepeatPenalty = (prefs[Keys.LOCAL_LLM_REPEAT_PENALTY] ?: 1.12).coerceIn(1.0, 1.5),
+            localLlmGroundingDepthId = prefs[Keys.LOCAL_LLM_GROUNDING_DEPTH_ID] ?: "BALANCED",
+            securityCaptureOnFailedPin = prefs[Keys.SECURITY_CAPTURE_ON_FAILED_PIN] ?: true,
             lowStockThreshold = (prefs[Keys.LOW_STOCK_THRESHOLD] ?: 5.0).coerceAtLeast(0.0),
             applyGlobalLowStockThreshold = prefs[Keys.APPLY_GLOBAL_LOW_STOCK_THRESHOLD] ?: false,
             usdCurrencySymbol = usdSym,
@@ -369,6 +405,59 @@ class PreferencesRepository @Inject constructor(
 
     suspend fun setLocalLlmThreads(threads: Int) {
         context.mamoDataStore.edit { it[Keys.LOCAL_LLM_THREADS] = threads.coerceIn(1, 8) }
+    }
+
+    suspend fun updateLocalAiConfig(
+        taskPresetId: String,
+        customSystemPrompt: String,
+        maxTokens: Int,
+        contextSize: Int,
+        batchSize: Int,
+        temperature: Double,
+        topP: Double,
+        topK: Int,
+        minP: Double,
+        repeatPenalty: Double,
+        threads: Int,
+        groundingDepthId: String
+    ) {
+        val clampedCtx = contextSize.coerceIn(1024, 8192)
+        val clampedBatch = batchSize.coerceIn(64, clampedCtx.coerceAtMost(512))
+        context.mamoDataStore.edit {
+            it[Keys.AI_TASK_PRESET_ID] = taskPresetId
+            it[Keys.AI_CUSTOM_SYSTEM_PROMPT] = customSystemPrompt.trim().take(2000)
+            it[Keys.LOCAL_LLM_MAX_TOKENS] = maxTokens.coerceIn(128, 2048)
+            it[Keys.LOCAL_LLM_CONTEXT_SIZE] = clampedCtx
+            it[Keys.LOCAL_LLM_BATCH_SIZE] = clampedBatch
+            it[Keys.LOCAL_LLM_TEMPERATURE] = temperature.coerceIn(0.0, 1.5)
+            it[Keys.LOCAL_LLM_TOP_P] = topP.coerceIn(0.1, 1.0)
+            it[Keys.LOCAL_LLM_TOP_K] = topK.coerceIn(1, 100)
+            it[Keys.LOCAL_LLM_MIN_P] = minP.coerceIn(0.0, 0.5)
+            it[Keys.LOCAL_LLM_REPEAT_PENALTY] = repeatPenalty.coerceIn(1.0, 1.5)
+            it[Keys.LOCAL_LLM_THREADS] = threads.coerceIn(1, 8)
+            it[Keys.LOCAL_LLM_GROUNDING_DEPTH_ID] = groundingDepthId
+        }
+    }
+
+    suspend fun resetLocalAiConfigToDefaults() {
+        updateLocalAiConfig(
+            taskPresetId = "GENERAL_ADVISOR",
+            customSystemPrompt = "",
+            maxTokens = 512,
+            contextSize = 3072,
+            batchSize = 256,
+            temperature = 0.30,
+            topP = 0.90,
+            topK = 40,
+            minP = 0.05,
+            repeatPenalty = 1.12,
+            threads = 4,
+            groundingDepthId = "BALANCED"
+        )
+    }
+
+    suspend fun setSecurityCaptureOnFailedPin(enabled: Boolean) {
+        context.mamoDataStore.edit { it[Keys.SECURITY_CAPTURE_ON_FAILED_PIN] = enabled }
     }
 
     suspend fun updateLowStockThreshold(threshold: Double, applyGlobally: Boolean) {

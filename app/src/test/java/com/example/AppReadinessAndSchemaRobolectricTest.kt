@@ -17,8 +17,10 @@ import com.example.data.backup.BackupManager
 import com.example.data.backup.JsonDatabasePortabilityManager
 import com.example.data.backup.JsonRestoreMode
 import com.example.data.local.MamoDatabase
+import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.MonthlyReportArchiveEntity
+import com.example.data.local.entity.NotificationEntity
 import com.example.data.local.entity.OtherAssetEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StocktakeItemEntity
@@ -97,6 +99,7 @@ class AppReadinessAndSchemaRobolectricTest {
         if (db.isOpen) db.close()
         context.deleteDatabase(MamoDatabase.DB_NAME)
         context.deleteDatabase("migration_v1_test.db")
+        context.deleteDatabase("migration_v5_test.db")
     }
 
     @Test
@@ -306,5 +309,76 @@ class AppReadinessAndSchemaRobolectricTest {
         assertEquals(1, db.comprehensiveAccountingDao().getAllOtherAssetsOnce().size)
         assertEquals(1, db.comprehensiveAccountingDao().getAllMonthlyArchivesOnce().size)
         assertEquals("WRN-12", db.inventoryDao().getAllProductsRawOnce().single().sku)
+    }
+
+    @Test
+    fun `room MIGRATION_5_6 adds attachmentPath to audit_log and notifications while preserving rows`() = runTest {
+        val testDbName = "migration_v5_test.db"
+        context.deleteDatabase(testDbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(testDbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS audit_log (id TEXT NOT NULL PRIMARY KEY, details TEXT NOT NULL)")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS notifications (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL)")
+                        db.execSQL("INSERT INTO audit_log (id, details) VALUES ('a1', 'عملية قديمة')")
+                        db.execSQL("INSERT INTO notifications (id, title) VALUES ('n1', 'تنبيه قديم')")
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val sqliteDb = helper.writableDatabase
+        MamoDatabase.MIGRATION_5_6.migrate(sqliteDb)
+
+        sqliteDb.execSQL("UPDATE audit_log SET attachmentPath = '/tmp/alert.jpg' WHERE id = 'a1'")
+        sqliteDb.execSQL("UPDATE notifications SET attachmentPath = '/tmp/alert.jpg' WHERE id = 'n1'")
+
+        sqliteDb.query("SELECT details, attachmentPath FROM audit_log WHERE id = 'a1'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("عملية قديمة", c.getString(0))
+            assertEquals("/tmp/alert.jpg", c.getString(1))
+        }
+        sqliteDb.query("SELECT title, attachmentPath FROM notifications WHERE id = 'n1'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("تنبيه قديم", c.getString(0))
+            assertEquals("/tmp/alert.jpg", c.getString(1))
+        }
+        helper.close()
+
+        // Also verify JSON portability roundtrip preserves attachmentPath on AuditLogEntity & NotificationEntity
+        val admin = authRepo.setupSingleAdmin("أحمد", "1234", 13000.0, false, null).getOrThrow()
+        db.systemDao().insertAuditLog(
+            AuditLogEntity(
+                id = "log-att-1",
+                userId = admin.id,
+                userName = admin.name,
+                actionType = "FAILED_PIN_LOGIN",
+                entityType = "users",
+                entityId = admin.id,
+                details = "اختبار مرفق",
+                severity = "CRITICAL",
+                isUnusual = true,
+                createdBy = admin.id,
+                attachmentPath = "/data/user/0/app/files/security_captures/pic.jpg"
+            )
+        )
+        db.systemDao().insertNotification(
+            NotificationEntity(
+                id = "notif-att-1",
+                title = "تنبيه",
+                message = "صورة مرفقة",
+                type = "SECURITY_ALERT",
+                createdBy = admin.id,
+                attachmentPath = "/data/user/0/app/files/security_captures/pic.jpg"
+            )
+        )
+        val parsed = jsonPortability.parseAndValidateJson(jsonPortability.exportFullDatabaseJsonString())
+        assertEquals("/data/user/0/app/files/security_captures/pic.jpg", parsed.auditLogs.first { it.id == "log-att-1" }.attachmentPath)
+        assertEquals("/data/user/0/app/files/security_captures/pic.jpg", parsed.notifications.first { it.id == "notif-att-1" }.attachmentPath)
     }
 }

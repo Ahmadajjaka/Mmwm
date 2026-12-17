@@ -3,10 +3,12 @@ package com.example.ui.screens
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,12 +45,15 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
@@ -64,6 +69,7 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TableView
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -98,9 +104,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -108,16 +116,26 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.core.ai.AiTaskPreset
+import com.example.core.ai.LocalAiGenerationConfig
+import com.example.core.ai.LocalLlmRuntimeState
 import com.example.core.notifications.LocalAlertNotifier
 import com.example.core.ocr.HighAccuracyOcrModelManager
 import com.example.core.ocr.HighAccuracyOcrState
 import com.example.core.printing.BluetoothPrinterAvailability
 import com.example.core.printing.BluetoothPrinterDevice
+import com.example.core.security.SecurityCameraCaptureManager
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.DigitStyle
+import com.example.ui.components.AiControlPanel
+import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 import com.example.domain.model.PaperWidthMm
 import com.example.domain.model.PrinterConnectionType
@@ -498,7 +516,7 @@ private fun MoreMenuRow(
                     title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFF0B2228)
+                    color = Color(0xFF12183A)
                 )
                 Text(
                     subtitle,
@@ -529,6 +547,7 @@ fun WorkersAndAuditScreen(
     onExportDailyOpsExcel: ((String) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
     val ext = LocalMamoColors.current
     var tab by remember { mutableIntStateOf(0) }
     var showAddWorker by remember { mutableStateOf(false) }
@@ -538,6 +557,13 @@ fun WorkersAndAuditScreen(
     var onlyUnusualFilter by remember { mutableStateOf(false) }
     var onlySelectedDayFilter by remember { mutableStateOf(false) }
     var selectedDateKey by remember { mutableStateOf(NumberFormatter.todayDateKey()) }
+    var previewPhotoPath by remember { mutableStateOf<String?>(null) }
+    var hasCameraPerm by remember { mutableStateOf(SecurityCameraCaptureManager.hasCameraPermission(context)) }
+    val auditCameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPerm = granted || SecurityCameraCaptureManager.hasCameraPermission(context)
+    }
 
     val shiftDateKey: (Int) -> Unit = { days ->
         val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
@@ -703,6 +729,37 @@ fun WorkersAndAuditScreen(
                         }
                     }
 
+                    if (!hasCameraPerm && prefs.securityCaptureOnFailedPin) {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth().testTag("audit_camera_permission_card"),
+                                border = BorderStroke(1.dp, ext.warning.copy(alpha = 0.65f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = ext.warning)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("إذن الكاميرا للتصوير الأمني", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            "فعّل إذن الكاميرا ليتم التقاط صورة أمامية تلقائياً عند 3 محاولات دخول خاطئة.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { auditCameraPermLauncher.launch(Manifest.permission.CAMERA) },
+                                        modifier = Modifier.testTag("audit_grant_camera_perm_btn")
+                                    ) {
+                                        Text("تفعيل")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -796,6 +853,13 @@ fun WorkersAndAuditScreen(
                                             )
                                         }
                                     }
+                                    if (!log.attachmentPath.isNullOrBlank()) {
+                                        SecurityPhotoPreviewBlock(
+                                            attachmentPath = log.attachmentPath,
+                                            tagPrefix = "audit_log_photo_${log.id}",
+                                            onOpenPreview = { previewPhotoPath = it }
+                                        )
+                                    }
                                     Text(
                                         NumberFormatter.formatDateTime(log.createdAt, prefs.digitStyle),
                                         style = MaterialTheme.typography.labelSmall,
@@ -808,6 +872,13 @@ fun WorkersAndAuditScreen(
                 }
             }
         }
+    }
+
+    previewPhotoPath?.let { path ->
+        SecurityPhotoZoomDialog(
+            photoPath = path,
+            onDismiss = { previewPhotoPath = null }
+        )
     }
 
     if (showAddWorker) {
@@ -949,6 +1020,7 @@ fun NotificationsScreen(
     val context = LocalContext.current
     val ext = LocalMamoColors.current
     var selectedFilter by remember { mutableStateOf("ALL") }
+    var previewPhotoPath by remember { mutableStateOf<String?>(null) }
     var hasNotifPermission by remember { mutableStateOf(LocalAlertNotifier.hasPostNotificationPermission(context)) }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -1140,6 +1212,13 @@ fun NotificationsScreen(
                                 StatusPill(label = badgeText, containerColor = badgeBg, contentColor = badgeFg)
                             }
                             Text(n.message, style = MaterialTheme.typography.bodySmall)
+                            if (!n.attachmentPath.isNullOrBlank()) {
+                                SecurityPhotoPreviewBlock(
+                                    attachmentPath = n.attachmentPath,
+                                    tagPrefix = "notif_photo_${n.id}",
+                                    onOpenPreview = { previewPhotoPath = it }
+                                )
+                            }
                             Text(
                                 NumberFormatter.formatDateTime(n.createdAt, prefs.digitStyle),
                                 style = MaterialTheme.typography.labelSmall,
@@ -1150,6 +1229,13 @@ fun NotificationsScreen(
                 }
             }
         }
+    }
+
+    previewPhotoPath?.let { path ->
+        SecurityPhotoZoomDialog(
+            photoPath = path,
+            onDismiss = { previewPhotoPath = null }
+        )
     }
 }
 
@@ -1189,10 +1275,23 @@ fun SettingsScreen(
     onDownloadHighAccuracyOcr: (() -> Unit)? = null,
     onCancelHighAccuracyOcrDownload: (() -> Unit)? = null,
     onToggleHighAccuracyOcr: ((Boolean) -> Unit)? = null,
-    onDeleteHighAccuracyOcr: (() -> Unit)? = null
+    onDeleteHighAccuracyOcr: (() -> Unit)? = null,
+    aiRuntimeState: LocalLlmRuntimeState? = null,
+    onSaveAiConfig: (LocalAiGenerationConfig) -> Unit = {},
+    onResetAiConfig: () -> Unit = {},
+    onToggleSecurityCapture: (Boolean) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+    var showAiControlsExpanded by remember { mutableStateOf(false) }
+    var hasCameraPermission by remember {
+        mutableStateOf(SecurityCameraCaptureManager.hasCameraPermission(context))
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted || SecurityCameraCaptureManager.hasCameraPermission(context)
+    }
     val ocrModelMgr = remember(context) { HighAccuracyOcrModelManager.shared(context.applicationContext) }
     val observedOcrState by ocrModelMgr.state.collectAsStateWithLifecycle()
     val ocrState = highAccuracyOcrState ?: observedOcrState
@@ -1358,6 +1457,59 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text("ضغط GZIP", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Full Local AI Controls & Tasks Card
+            val activeAiPreset = remember(prefs.aiTaskPresetId) { AiTaskPreset.fromId(prefs.aiTaskPresetId) }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_ai_controls_card"),
+                border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.7f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAiControlsExpanded = !showAiControlsExpanded }
+                            .testTag("settings_ai_controls_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text("ضبط الذكاء الاصطناعي والمهام (Tokens & Temperature)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "المهمة: ${activeAiPreset.labelAr} • Max Tokens: ${prefs.localLlmMaxTokens} • Temp: ${String.format(Locale.US, "%.2f", prefs.localLlmTemperature)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (showAiControlsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = if (showAiControlsExpanded) "إخفاء الإعدادات" else "توسيع الإعدادات"
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showAiControlsExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HorizontalDivider()
+                            AiControlPanel(
+                                prefs = prefs,
+                                runtime = aiRuntimeState,
+                                onSaveConfig = onSaveAiConfig,
+                                onResetDefaults = onResetAiConfig,
+                                onOpenModelManager = onOpenAiModelManager
+                            )
                         }
                     }
                 }
@@ -1872,6 +2024,49 @@ fun SettingsScreen(
                         Text(if (linkedEmail.isNotBlank()) "إدارة حساب Google Drive" else "ربط حساب Google Drive للنسخ الاحتياطي")
                     }
                     HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("التصوير الأمني التلقائي بالكاميرا الأمامية", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "عند 3 محاولات دخول فاشلة متتالية يلتقط صورة صامتة ويرسلها لسجل التدقيق والإشعارات.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.securityCaptureOnFailedPin,
+                            onCheckedChange = { enabled ->
+                                onToggleSecurityCapture(enabled)
+                                if (enabled && !hasCameraPermission) {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_security_cam_switch")
+                        )
+                    }
+                    if (prefs.securityCaptureOnFailedPin) {
+                        if (hasCameraPermission) {
+                            Text(
+                                "إذن الكاميرا مفعّل وجاهز للتصوير الأمني ✓",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.profit
+                            )
+                        } else {
+                            OutlinedButton(
+                                onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                                modifier = Modifier.fillMaxWidth().testTag("settings_grant_camera_perm_btn")
+                            ) {
+                                Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("منح إذن الكاميرا للتصوير الأمني")
+                            }
+                        }
+                    }
+                    HorizontalDivider()
                     OutlinedTextField(
                         value = newPin,
                         onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) newPin = it },
@@ -1970,6 +2165,135 @@ private fun SettingsHubIconTile(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun SecurityPhotoPreviewBlock(
+    attachmentPath: String,
+    tagPrefix: String,
+    onOpenPreview: (String) -> Unit
+) {
+    val photoFile = remember(attachmentPath) { File(attachmentPath) }
+    val exists = remember(attachmentPath) { photoFile.exists() && photoFile.length() > 0L }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = exists) { onOpenPreview(attachmentPath) }
+            .testTag("${tagPrefix}_card")
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (exists) {
+                AsyncImage(
+                    model = photoFile,
+                    contentDescription = "صورة محاولة الدخول الخاطئة",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .testTag("${tagPrefix}_thumb")
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.CameraAlt,
+                            contentDescription = "صورة غير متوفرة",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "صورة الكاميرا الأمامية عند الخطأ",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    if (exists) "اضغط للمعاينة والتكبير" else "ملف الصورة غير موجود على الجهاز",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (exists) {
+                Icon(
+                    Icons.Filled.ZoomIn,
+                    contentDescription = "تكبير الصورة",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecurityPhotoZoomDialog(
+    photoPath: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("security_photo_zoom_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "معاينة صورة التنبيه الأمني",
+                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("security_photo_zoom_close_btn")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "إغلاق المعاينة")
+                    }
+                }
+                AsyncImage(
+                    model = File(photoPath),
+                    contentDescription = "صورة محاولة الدخول الخاطئة مكبرة",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.08f))
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("إغلاق")
+                    }
+                }
+            }
         }
     }
 }

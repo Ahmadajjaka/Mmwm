@@ -126,9 +126,9 @@ class ComprehensiveReportExporter @Inject constructor(
         val uSym = prefs.usdCurrencySymbol
         val lSym = prefs.localCurrencySymbol
 
-        val navyColor = "#1A334D".toColorInt()
-        val goldColor = "#C89B4B".toColorInt()
-        val rowEvenColor = "#F5F7FA".toColorInt()
+        val navyColor = "#0A35E8".toColorInt()
+        val goldColor = "#FF6A1A".toColorInt()
+        val rowEvenColor = "#F4F7FF".toColorInt()
         val rowOddColor = "#FFFFFF".toColorInt()
 
         val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -388,9 +388,9 @@ class ComprehensiveReportExporter @Inject constructor(
         metaLine: String,
         pageNum: Int
     ): Float {
-        val navyColor = "#1A334D".toColorInt()
-        val goldColor = "#C89B4B".toColorInt()
-        canvas.drawColor("#FAFBFD".toColorInt())
+        val navyColor = "#0A35E8".toColorInt()
+        val goldColor = "#FF6A1A".toColorInt()
+        canvas.drawColor("#FCFCFD".toColorInt())
 
         val watermarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = "#F1F5F9".toColorInt()
@@ -464,9 +464,9 @@ class ComprehensiveReportExporter @Inject constructor(
         periodTitle: String,
         pageNum: Int
     ): Float {
-        val navyColor = "#1A334D".toColorInt()
-        val goldColor = "#C89B4B".toColorInt()
-        canvas.drawColor("#FAFBFD".toColorInt())
+        val navyColor = "#0A35E8".toColorInt()
+        val goldColor = "#FF6A1A".toColorInt()
+        canvas.drawColor("#FCFCFD".toColorInt())
         val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navyColor }
         canvas.drawRect(0f, 0f, logicalW, 38f, bar)
         val goldLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = goldColor; strokeWidth = 2f }
@@ -494,8 +494,8 @@ class ComprehensiveReportExporter @Inject constructor(
         pageNum: Int,
         drawStamp: Boolean = true
     ) {
-        val navyColor = "#1A334D".toColorInt()
-        val goldColor = "#C89B4B".toColorInt()
+        val navyColor = "#0A35E8".toColorInt()
+        val goldColor = "#FF6A1A".toColorInt()
         if (drawStamp) {
             MamoInvoiceArtRenderer.drawCurvedOfficialBlueStamp(
                 canvas = canvas,
@@ -860,7 +860,7 @@ class ComprehensiveReportExporter @Inject constructor(
   <fills count="3">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1A334D"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0A35E8"/><bgColor indexed="64"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -929,8 +929,8 @@ class ComprehensiveReportExporter @Inject constructor(
         val logicalW = 595f
         val logicalH = 842f
         val d = prefs.digitStyle
-        val navyColor = "#1A334D".toColorInt()
-        val goldColor = "#C89B4B".toColorInt()
+        val navyColor = "#0A35E8".toColorInt()
+        val goldColor = "#FF6A1A".toColorInt()
 
         val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = cairoTypeface; textSize = 11.5f; color = navyColor; isFakeBoldText = true
