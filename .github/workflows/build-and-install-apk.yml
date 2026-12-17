@@ -134,7 +134,22 @@ jobs:
       # 11. Unit tests
       - name: Run Unit Tests
         run: |
-          gradle :app:testDebugUnitTest --no-daemon --stacktrace
+          set -euo pipefail
+
+          # Robolectric downloads Android SDK artifacts at test runtime. Retry the
+          # complete test task for transient mirror/network failures; never convert
+          # a persistent test failure into success.
+          max_attempts=3
+          attempt=1
+          until gradle :app:testDebugUnitTest --no-daemon --stacktrace; do
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "::error::Unit tests failed after $max_attempts attempts."
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            echo "::warning::Unit tests failed; retrying attempt $attempt/$max_attempts after a short delay."
+            sleep 20
+          done
 
       # 12. Android lint
       - name: Run Android Lint
