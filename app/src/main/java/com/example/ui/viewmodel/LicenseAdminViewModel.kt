@@ -1,0 +1,494 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.repository.AdminAuditLogRecord
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.CloudLicenseRecord
+import com.example.data.repository.LicenseRepository
+import com.example.data.repository.LicenseTypeOption
+import com.example.data.repository.OwnerSessionVerificationResult
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class LicenseAdminUiState(
+    val isOwnerVerified: Boolean = false,
+    val signedInEmail: String? = null,
+    val showSecretAuthDialog: Boolean = false,
+    val openConsoleFromLockScreen: Boolean = false,
+    val openConsoleAfterMenuVerification: Boolean = false,
+    val isAuthBusy: Boolean = false,
+    val isLoadingList: Boolean = false,
+    val isLoadingAuditLogs: Boolean = false,
+    val isGenerating: Boolean = false,
+    val deletingKey: String? = null,
+    val togglingRevokeKey: String? = null,
+    val licenses: List<CloudLicenseRecord> = emptyList(),
+    val auditLogs: List<AdminAuditLogRecord> = emptyList(),
+    val lastGeneratedLicense: CloudLicenseRecord? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val unauthorizedAlertMessage: String? = null
+)
+
+@HiltViewModel
+class LicenseAdminViewModel @Inject constructor(
+    private val authRepository: AuthRepository,
+    private val licenseRepository: LicenseRepository
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(LicenseAdminUiState())
+    val uiState: StateFlow<LicenseAdminUiState> = _uiState.asStateFlow()
+
+    private var licenseListenerJob: Job? = null
+    private var auditListenerJob: Job? = null
+    private var sessionCheckJob: Job? = null
+    private var pendingFromLockScreen: Boolean = false
+
+    init {
+        refreshOwnerSession(forceTokenRefresh = false)
+    }
+
+    fun refreshOwnerSession(forceTokenRefresh: Boolean = false) {
+        if (sessionCheckJob?.isActive == true && !forceTokenRefresh) return
+        sessionCheckJob?.cancel()
+        sessionCheckJob = viewModelScope.launch {
+            val wasVerified = _uiState.value.isOwnerVerified
+
+            if (authRepository.getCurrentFirebaseUser() == null) {
+                evictOwnerSession(
+                    signOutFirebase = false,
+                    alertMessage = if (wasVerified) "تم إنهاء جلسة الإدارة." else null
+                )
+                return@launch
+            }
+
+            when (
+                val check = licenseRepository.verifyServerOwnerSession(
+                    forceRefreshToken = forceTokenRefresh,
+                    allowBootstrapRegistry = false
+                )
+            ) {
+                is OwnerSessionVerificationResult.Authorized -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            isOwnerVerified = true,
+                            signedInEmail = check.email,
+                            showSecretAuthDialog = false
+                        )
+                    }
+                    startListeningAll()
+                }
+                is OwnerSessionVerificationResult.NoActiveSession -> {
+                    evictOwnerSession(
+                        signOutFirebase = false,
+                        alertMessage = if (wasVerified) "تم إنهاء جلسة الإدارة." else null
+                    )
+                }
+                is OwnerSessionVerificationResult.UnauthorizedAccount -> {
+                    // Only clear Firebase Auth if the owner was active or attempted owner email;
+                    // do not break a customer's personal Google Drive backup session on another email.
+                    val shouldSignOut = wasVerified || !check.isDifferentEmail
+                    evictOwnerSession(
+                        signOutFirebase = shouldSignOut,
+                        alertMessage = if (wasVerified) LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE else null
+                    )
+                }
+                is OwnerSessionVerificationResult.TransientFailure -> {
+                    if (!wasVerified) {
+                        stopListeningAll()
+                        _uiState.update {
+                            it.copy(
+                                isOwnerVerified = false,
+                                openConsoleFromLockScreen = false,
+                                openConsoleAfterMenuVerification = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onSecretOwnerGestureTriggered(fromLockScreen: Boolean) {
+        viewModelScope.launch {
+            val currentlyVerified = _uiState.value.isOwnerVerified
+            if (currentlyVerified) {
+                when (
+                    val check = licenseRepository.verifyServerOwnerSession(
+                        forceRefreshToken = true,
+                        allowBootstrapRegistry = false
+                    )
+                ) {
+                    is OwnerSessionVerificationResult.Authorized -> {
+                        startListeningAll()
+                        _uiState.update {
+                            it.copy(
+                                isOwnerVerified = true,
+                                signedInEmail = check.email,
+                                showSecretAuthDialog = false,
+                                openConsoleFromLockScreen = if (fromLockScreen) true else it.openConsoleFromLockScreen,
+                                openConsoleAfterMenuVerification = if (!fromLockScreen) true else it.openConsoleAfterMenuVerification
+                            )
+                        }
+                    }
+                    is OwnerSessionVerificationResult.UnauthorizedAccount,
+                    is OwnerSessionVerificationResult.NoActiveSession -> {
+                        evictOwnerSession(
+                            signOutFirebase = true,
+                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                        )
+                    }
+                    is OwnerSessionVerificationResult.TransientFailure -> {
+                        _uiState.update {
+                            it.copy(
+                                openConsoleFromLockScreen = if (fromLockScreen) true else it.openConsoleFromLockScreen,
+                                openConsoleAfterMenuVerification = if (!fromLockScreen) true else it.openConsoleAfterMenuVerification
+                            )
+                        }
+                    }
+                }
+            } else {
+                pendingFromLockScreen = fromLockScreen
+                _uiState.update {
+                    it.copy(
+                        isOwnerVerified = false,
+                        showSecretAuthDialog = true,
+                        errorMessage = null,
+                        statusMessage = null,
+                        unauthorizedAlertMessage = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissSecretAuthDialog() {
+        pendingFromLockScreen = false
+        _uiState.update {
+            it.copy(
+                showSecretAuthDialog = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun closeConsoleFromLockScreen() {
+        _uiState.update { it.copy(openConsoleFromLockScreen = false) }
+    }
+
+    fun consumeOpenConsoleAfterMenuVerification() {
+        _uiState.update { it.copy(openConsoleAfterMenuVerification = false) }
+    }
+
+    fun consumeUnauthorizedAlert() {
+        _uiState.update { it.copy(unauthorizedAlertMessage = null) }
+    }
+
+    fun signInOwnerWithGoogle(activityContext: Context) {
+        viewModelScope.launch {
+            if (_uiState.value.isAuthBusy) return@launch
+            _uiState.update {
+                it.copy(
+                    isAuthBusy = true,
+                    errorMessage = null,
+                    statusMessage = null,
+                    unauthorizedAlertMessage = null
+                )
+            }
+
+            authRepository.signInWithGoogle(activityContext, linkToLocalAdmin = false)
+                .onSuccess {
+                    when (
+                        val check = licenseRepository.verifyServerOwnerSession(
+                            forceRefreshToken = true,
+                            allowBootstrapRegistry = true
+                        )
+                    ) {
+                        is OwnerSessionVerificationResult.Authorized -> {
+                            val openFromLock = pendingFromLockScreen
+                            pendingFromLockScreen = false
+                            licenseRepository.recordOwnerAuthAudit(check.uid, check.email)
+                            _uiState.update {
+                                it.copy(
+                                    isAuthBusy = false,
+                                    isOwnerVerified = true,
+                                    signedInEmail = check.email,
+                                    showSecretAuthDialog = false,
+                                    openConsoleFromLockScreen = openFromLock,
+                                    openConsoleAfterMenuVerification = !openFromLock,
+                                    errorMessage = null,
+                                    statusMessage = "تم توثيق حساب المالك بنجاح."
+                                )
+                            }
+                            startListeningAll()
+                        }
+                        is OwnerSessionVerificationResult.UnauthorizedAccount,
+                        is OwnerSessionVerificationResult.NoActiveSession -> {
+                            // Mandatory per spec: sign out immediately, clear state, close auth dialog,
+                            // display generic message without disclosing owner email or internal details.
+                            pendingFromLockScreen = false
+                            authRepository.signOutFirebase()
+                            stopListeningAll()
+                            _uiState.update {
+                                it.copy(
+                                    isAuthBusy = false,
+                                    isOwnerVerified = false,
+                                    signedInEmail = null,
+                                    showSecretAuthDialog = false,
+                                    openConsoleFromLockScreen = false,
+                                    openConsoleAfterMenuVerification = false,
+                                    errorMessage = null,
+                                    unauthorizedAlertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                                )
+                            }
+                        }
+                        is OwnerSessionVerificationResult.TransientFailure -> {
+                            pendingFromLockScreen = false
+                            authRepository.signOutFirebase()
+                            stopListeningAll()
+                            _uiState.update {
+                                it.copy(
+                                    isAuthBusy = false,
+                                    isOwnerVerified = false,
+                                    signedInEmail = null,
+                                    showSecretAuthDialog = false,
+                                    errorMessage = null,
+                                    unauthorizedAlertMessage = check.message
+                                )
+                            }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            errorMessage = err.message ?: "تعذر إتمام التحقق عبر Google."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun signOutOwnerSession() {
+        viewModelScope.launch {
+            evictOwnerSession(
+                signOutFirebase = true,
+                alertMessage = null
+            )
+        }
+    }
+
+    fun generateLicenseKey(
+        note: String,
+        licenseType: LicenseTypeOption = LicenseTypeOption.PERMANENT
+    ) {
+        viewModelScope.launch {
+            if (_uiState.value.isGenerating) return@launch
+            _uiState.update { it.copy(isGenerating = true, errorMessage = null, statusMessage = null) }
+            licenseRepository.generateCloudLicenseKey(note, licenseType)
+                .onSuccess { created ->
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            lastGeneratedLicense = created,
+                            statusMessage = "تم توليد مفتاح الترخيص (${licenseType.labelAr}) وحفظه على الخادم بنجاح."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err.message == LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE) {
+                        evictOwnerSession(
+                            signOutFirebase = true,
+                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isGenerating = false,
+                                errorMessage = err.message ?: "تعذر توليد مفتاح الترخيص."
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun setLicenseRevoked(key: String, revoked: Boolean) {
+        viewModelScope.launch {
+            if (_uiState.value.togglingRevokeKey != null) return@launch
+            _uiState.update { it.copy(togglingRevokeKey = key, errorMessage = null, statusMessage = null) }
+            licenseRepository.setLicenseRevoked(key, revoked)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            togglingRevokeKey = null,
+                            statusMessage = if (revoked) {
+                                "تم إيقاف/إلغاء صلاحية المفتاح $key."
+                            } else {
+                                "تمت إعادة تفعيل المفتاح $key."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err.message == LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE) {
+                        evictOwnerSession(
+                            signOutFirebase = true,
+                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                togglingRevokeKey = null,
+                                errorMessage = err.message ?: "تعذر تحديث حالة المفتاح."
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun deleteUnusedLicense(key: String) {
+        viewModelScope.launch {
+            if (_uiState.value.deletingKey != null) return@launch
+            _uiState.update { it.copy(deletingKey = key, errorMessage = null, statusMessage = null) }
+            licenseRepository.deleteUnusedCloudLicense(key)
+                .onSuccess {
+                    _uiState.update { state ->
+                        state.copy(
+                            deletingKey = null,
+                            lastGeneratedLicense = if (state.lastGeneratedLicense?.key == key) null else state.lastGeneratedLicense,
+                            statusMessage = "تم حذف المفتاح غير المستخدم ($key)."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err.message == LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE) {
+                        evictOwnerSession(
+                            signOutFirebase = true,
+                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                deletingKey = null,
+                                errorMessage = err.message ?: "تعذر حذف المفتاح."
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun clearMessages() {
+        _uiState.update { it.copy(errorMessage = null, statusMessage = null) }
+    }
+
+    private suspend fun evictOwnerSession(
+        signOutFirebase: Boolean,
+        alertMessage: String?
+    ) {
+        pendingFromLockScreen = false
+        if (signOutFirebase) {
+            authRepository.signOutFirebase()
+        }
+        stopListeningAll()
+        _uiState.update {
+            it.copy(
+                isAuthBusy = false,
+                isGenerating = false,
+                deletingKey = null,
+                togglingRevokeKey = null,
+                isOwnerVerified = false,
+                signedInEmail = null,
+                showSecretAuthDialog = false,
+                openConsoleFromLockScreen = false,
+                openConsoleAfterMenuVerification = false,
+                unauthorizedAlertMessage = alertMessage ?: it.unauthorizedAlertMessage
+            )
+        }
+    }
+
+    private fun startListeningAll() {
+        if (licenseListenerJob?.isActive != true) {
+            _uiState.update { it.copy(isLoadingList = true) }
+            licenseListenerJob = viewModelScope.launch {
+                licenseRepository.observeAllCloudLicenses().collect { result ->
+                    result.onSuccess { list ->
+                        _uiState.update {
+                            it.copy(
+                                isLoadingList = false,
+                                licenses = list,
+                                errorMessage = null
+                            )
+                        }
+                    }.onFailure { err ->
+                        if (err.message == LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE) {
+                            evictOwnerSession(
+                                signOutFirebase = true,
+                                alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                            )
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    isLoadingList = false,
+                                    errorMessage = err.message ?: "تعذر تحميل قائمة التراخيص."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (auditListenerJob?.isActive != true) {
+            _uiState.update { it.copy(isLoadingAuditLogs = true) }
+            auditListenerJob = viewModelScope.launch {
+                licenseRepository.observeAdminAuditLogs().collect { result ->
+                    result.onSuccess { logs ->
+                        _uiState.update {
+                            it.copy(
+                                isLoadingAuditLogs = false,
+                                auditLogs = logs
+                            )
+                        }
+                    }.onFailure {
+                        _uiState.update { it.copy(isLoadingAuditLogs = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopListeningAll() {
+        licenseListenerJob?.cancel()
+        licenseListenerJob = null
+        auditListenerJob?.cancel()
+        auditListenerJob = null
+        _uiState.update {
+            it.copy(
+                isLoadingList = false,
+                isLoadingAuditLogs = false,
+                licenses = emptyList(),
+                auditLogs = emptyList(),
+                lastGeneratedLicense = null
+            )
+        }
+    }
+
+    override fun onCleared() {
+        sessionCheckJob?.cancel()
+        licenseListenerJob?.cancel()
+        auditListenerJob?.cancel()
+        super.onCleared()
+    }
+}

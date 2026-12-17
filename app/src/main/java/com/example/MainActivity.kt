@@ -132,6 +132,10 @@ import com.example.ui.theme.MamoAccountingTheme
 import com.example.ui.theme.SeasonalOccasion
 import com.example.ui.theme.SeasonalThemeResolver
 import com.example.ui.theme.VibrantEmerald
+import com.example.data.repository.LicenseStatus
+import com.example.ui.screens.LicenseActivationScreen
+import com.example.ui.screens.LicenseAdminScreen
+import com.example.ui.screens.SecretOwnerAuthDialog
 import com.example.ui.viewmodel.AuthGateState
 import com.example.ui.viewmodel.BulkImportViewModel
 import com.example.ui.viewmodel.ComprehensiveReportsViewModel
@@ -139,6 +143,7 @@ import com.example.ui.viewmodel.DashboardViewModel
 import com.example.ui.viewmodel.InventoryViewModel
 import com.example.ui.viewmodel.InvoicesAndFinanceViewModel
 import com.example.ui.viewmodel.JsonPortabilityViewModel
+import com.example.ui.viewmodel.LicenseAdminViewModel
 import com.example.ui.viewmodel.LocalSmartAdvisorViewModel
 import com.example.ui.viewmodel.PosViewModel
 import com.example.ui.viewmodel.SessionViewModel
@@ -186,6 +191,12 @@ class MainActivity : FragmentActivity() {
             val users by sessionViewModel.activeUsers.collectAsStateWithLifecycle()
             val isBusy by sessionViewModel.isBusy.collectAsStateWithLifecycle()
             val errorMessage by sessionViewModel.errorMessage.collectAsStateWithLifecycle()
+            val licenseStatus by sessionViewModel.licenseStatus.collectAsStateWithLifecycle()
+            val isLicenseBusy by sessionViewModel.isLicenseBusy.collectAsStateWithLifecycle()
+            val licenseError by sessionViewModel.licenseErrorMessage.collectAsStateWithLifecycle()
+            val licenseCooldown by sessionViewModel.licenseCooldownSeconds.collectAsStateWithLifecycle()
+            val licenseAdminVm: LicenseAdminViewModel = hiltViewModel()
+            val licenseAdminState by licenseAdminVm.uiState.collectAsStateWithLifecycle()
             var seasonalSpec by remember { mutableStateOf(SeasonalThemeResolver.resolveCurrent()) }
             val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -193,11 +204,19 @@ class MainActivity : FragmentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
                         seasonalSpec = SeasonalThemeResolver.resolveCurrent()
+                        sessionViewModel.recheckLicenseIntegrity()
+                        licenseAdminVm.refreshOwnerSession(forceTokenRefresh = true)
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose {
                     lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+
+            LaunchedEffect(licenseStatus) {
+                if (licenseStatus is LicenseStatus.Verified) {
+                    sessionViewModel.pingLicensedDeviceHeartbeatIfOnline()
                 }
             }
 
@@ -212,6 +231,7 @@ class MainActivity : FragmentActivity() {
                 val isRamadan = seasonalSpec.occasion == SeasonalOccasion.RAMADAN
                 when (gateState) {
                     AuthGateState.Splash,
+                    AuthGateState.LicenseRequired,
                     AuthGateState.PinLogin -> enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.light(
                             AndroidColor.TRANSPARENT,
@@ -271,6 +291,7 @@ class MainActivity : FragmentActivity() {
                                 isBusy = isBusy,
                                 errorMessage = errorMessage,
                                 startSettled = startSettled,
+                                showLoginCardAtEnd = licenseStatus is LicenseStatus.Verified,
                                 onIntroFinished = { sessionViewModel.onSplashFinished() },
                                 onToggleDigitStyle = {
                                     sessionViewModel.setDigitStyle(
@@ -295,35 +316,122 @@ class MainActivity : FragmentActivity() {
                         is GateCrossfadeTarget.Other -> when (val gate = target.state) {
                             AuthGateState.Splash,
                             AuthGateState.PinLogin -> Unit
+                            AuthGateState.LicenseRequired -> {
+                                if (licenseAdminState.openConsoleFromLockScreen && licenseAdminState.isOwnerVerified) {
+                                    LicenseAdminScreen(
+                                        uiState = licenseAdminState,
+                                        onBack = { licenseAdminVm.closeConsoleFromLockScreen() },
+                                        onGenerateLicense = { note, type -> licenseAdminVm.generateLicenseKey(note, type) },
+                                        onToggleRevokeLicense = { key, revoked -> licenseAdminVm.setLicenseRevoked(key, revoked) },
+                                        onDeleteUnusedLicense = { key -> licenseAdminVm.deleteUnusedLicense(key) },
+                                        onSignOutOwner = { licenseAdminVm.signOutOwnerSession() }
+                                    )
+                                } else {
+                                    val combinedError = licenseAdminState.unauthorizedAlertMessage ?: licenseError
+                                    LicenseActivationScreen(
+                                        deviceDisplayCode = sessionViewModel.deviceDisplayFingerprint,
+                                        isBusy = isLicenseBusy,
+                                        errorMessage = combinedError,
+                                        cooldownSeconds = licenseCooldown,
+                                        onActivateKey = { sessionViewModel.activateLicenseKey(it) },
+                                        onClearError = {
+                                            sessionViewModel.clearLicenseError()
+                                            licenseAdminVm.consumeUnauthorizedAlert()
+                                        },
+                                        onExitApp = { finish() },
+                                        onSecretOwnerGesture = {
+                                            licenseAdminVm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+                                        }
+                                    )
+                                }
+                            }
                             is AuthGateState.Welcome -> {
-                                MamoWelcomeScreen(
-                                    hasAdmin = gate.hasAdmin,
-                                    storeName = prefs.storeName,
-                                    storeSubtitle = prefs.storeSubtitle,
-                                    onContinueClick = { sessionViewModel.proceedFromWelcome() }
-                                )
+                                if (licenseStatus !is LicenseStatus.Verified) {
+                                    LaunchedEffect(licenseStatus) { sessionViewModel.recheckLicenseIntegrity() }
+                                    LicenseActivationScreen(
+                                        deviceDisplayCode = sessionViewModel.deviceDisplayFingerprint,
+                                        isBusy = isLicenseBusy,
+                                        errorMessage = licenseError,
+                                        cooldownSeconds = licenseCooldown,
+                                        onActivateKey = { sessionViewModel.activateLicenseKey(it) },
+                                        onClearError = { sessionViewModel.clearLicenseError() },
+                                        onExitApp = { finish() },
+                                        onSecretOwnerGesture = {
+                                            licenseAdminVm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+                                        }
+                                    )
+                                } else {
+                                    MamoWelcomeScreen(
+                                        hasAdmin = gate.hasAdmin,
+                                        storeName = prefs.storeName,
+                                        storeSubtitle = prefs.storeSubtitle,
+                                        onContinueClick = { sessionViewModel.proceedFromWelcome() }
+                                    )
+                                }
                             }
                             AuthGateState.FirstRunSetup -> {
-                                BackHandler { sessionViewModel.backToLogin() }
-                                FirstRunSetupScreen(
-                                    isBusy = isBusy,
-                                    errorMessage = errorMessage,
-                                    onCompleteSetup = { name, pin, rate, biometric ->
-                                        sessionViewModel.completeFirstRunSetup(name, pin, rate, biometric)
-                                    },
-                                    onBackToWelcome = { sessionViewModel.backToLogin() }
-                                )
+                                if (licenseStatus !is LicenseStatus.Verified) {
+                                    LaunchedEffect(licenseStatus) { sessionViewModel.recheckLicenseIntegrity() }
+                                    LicenseActivationScreen(
+                                        deviceDisplayCode = sessionViewModel.deviceDisplayFingerprint,
+                                        isBusy = isLicenseBusy,
+                                        errorMessage = licenseError,
+                                        cooldownSeconds = licenseCooldown,
+                                        onActivateKey = { sessionViewModel.activateLicenseKey(it) },
+                                        onClearError = { sessionViewModel.clearLicenseError() },
+                                        onExitApp = { finish() },
+                                        onSecretOwnerGesture = {
+                                            licenseAdminVm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+                                        }
+                                    )
+                                } else {
+                                    BackHandler { sessionViewModel.backToLogin() }
+                                    FirstRunSetupScreen(
+                                        isBusy = isBusy,
+                                        errorMessage = errorMessage,
+                                        onCompleteSetup = { name, pin, rate, biometric ->
+                                            sessionViewModel.completeFirstRunSetup(name, pin, rate, biometric)
+                                        },
+                                        onBackToWelcome = { sessionViewModel.backToLogin() }
+                                    )
+                                }
                             }
                             is AuthGateState.Authenticated -> {
-                                MainAppShell(
-                                    session = gate.session,
-                                    prefs = prefs,
-                                    pdfGenerator = pdfGenerator,
-                                    backupManager = backupManager,
-                                    sessionViewModel = sessionViewModel
-                                )
+                                if (licenseStatus !is LicenseStatus.Verified) {
+                                    LaunchedEffect(licenseStatus) { sessionViewModel.recheckLicenseIntegrity() }
+                                    LicenseActivationScreen(
+                                        deviceDisplayCode = sessionViewModel.deviceDisplayFingerprint,
+                                        isBusy = isLicenseBusy,
+                                        errorMessage = licenseError,
+                                        cooldownSeconds = licenseCooldown,
+                                        onActivateKey = { sessionViewModel.activateLicenseKey(it) },
+                                        onClearError = { sessionViewModel.clearLicenseError() },
+                                        onExitApp = { finish() },
+                                        onSecretOwnerGesture = {
+                                            licenseAdminVm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+                                        }
+                                    )
+                                } else {
+                                    MainAppShell(
+                                        session = gate.session,
+                                        prefs = prefs,
+                                        pdfGenerator = pdfGenerator,
+                                        backupManager = backupManager,
+                                        sessionViewModel = sessionViewModel,
+                                        licenseAdminVm = licenseAdminVm
+                                    )
+                                }
                             }
                         }
+                    }
+
+                    if (!licenseAdminState.isOwnerVerified && licenseAdminState.showSecretAuthDialog) {
+                        SecretOwnerAuthDialog(
+                            isBusy = licenseAdminState.isAuthBusy,
+                            errorMessage = licenseAdminState.errorMessage,
+                            onSignInOwner = { licenseAdminVm.signInOwnerWithGoogle(context) },
+                            onDismiss = { licenseAdminVm.dismissSecretAuthDialog() }
+                        )
                     }
                 }
             }
@@ -348,10 +456,12 @@ private fun MainAppShell(
     prefs: AppPreferences,
     pdfGenerator: PdfInvoiceGenerator,
     backupManager: BackupManager,
-    sessionViewModel: SessionViewModel
+    sessionViewModel: SessionViewModel,
+    licenseAdminVm: LicenseAdminViewModel
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val licenseAdminState by licenseAdminVm.uiState.collectAsStateWithLifecycle()
     val dashVm: DashboardViewModel = hiltViewModel()
     val invVm: InventoryViewModel = hiltViewModel()
     val bulkImportVm: BulkImportViewModel = hiltViewModel()
@@ -489,6 +599,12 @@ private fun MainAppShell(
         sessionMsg?.let {
             snackbarHostState.showSnackbar(it)
             sessionViewModel.clearStatusMessage()
+        }
+    }
+    LaunchedEffect(licenseAdminState.unauthorizedAlertMessage) {
+        licenseAdminState.unauthorizedAlertMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            licenseAdminVm.consumeUnauthorizedAlert()
         }
     }
 
@@ -1045,8 +1161,35 @@ private fun MainAppShell(
                         aiRuntimeState = advisorState.runtime,
                         onSaveAiConfig = { advisorVm.updateAiConfig(it) },
                         onResetAiConfig = { advisorVm.resetAiConfigDefaults() },
-                        onToggleSecurityCapture = { sessionViewModel.setSecurityCaptureOnFailedPin(it) }
+                        onToggleSecurityCapture = { sessionViewModel.setSecurityCaptureOnFailedPin(it) },
+                        isVerifiedOwner = licenseAdminState.isOwnerVerified
                     )
+                }
+                MoreSubScreen.LICENSE_ADMIN -> {
+                    LaunchedEffect(licenseAdminState.isOwnerVerified) {
+                        if (!licenseAdminState.isOwnerVerified) {
+                            moreSubScreen = MoreSubScreen.MENU
+                        }
+                    }
+                    LaunchedEffect(Unit) {
+                        licenseAdminVm.refreshOwnerSession(forceTokenRefresh = true)
+                    }
+                    if (licenseAdminState.isOwnerVerified) {
+                        LicenseAdminScreen(
+                            uiState = licenseAdminState,
+                            onBack = {
+                                moreSubScreen = generalSubScreenReturn
+                                generalSubScreenReturn = MoreSubScreen.MENU
+                            },
+                            onGenerateLicense = { note, type -> licenseAdminVm.generateLicenseKey(note, type) },
+                            onToggleRevokeLicense = { key, revoked -> licenseAdminVm.setLicenseRevoked(key, revoked) },
+                            onDeleteUnusedLicense = { key -> licenseAdminVm.deleteUnusedLicense(key) },
+                            onSignOutOwner = {
+                                licenseAdminVm.signOutOwnerSession()
+                                moreSubScreen = MoreSubScreen.MENU
+                            }
+                        )
+                    }
                 }
                 MoreSubScreen.MENU -> Unit
             }
@@ -1512,10 +1655,21 @@ private fun MainAppShell(
                             onConfirmInvoicesOnlyImport = { portabilityVm.confirmInvoicesOnlyImport(it) },
                             onClearInvoicesInspection = { portabilityVm.clearInspectedInvoicesBundle() }
                         )
-                        MainTab.MORE -> MoreMenuScreen(
-                            session = session,
-                            unreadNotifications = backofficeState.unreadNotifications,
-                            onNavigateSub = { target ->
+                        MainTab.MORE -> {
+                            LaunchedEffect(licenseAdminState.openConsoleAfterMenuVerification) {
+                                if (licenseAdminState.openConsoleAfterMenuVerification && licenseAdminState.isOwnerVerified) {
+                                    licenseAdminVm.consumeOpenConsoleAfterMenuVerification()
+                                    moreSubScreen = MoreSubScreen.LICENSE_ADMIN
+                                }
+                            }
+                            MoreMenuScreen(
+                                session = session,
+                                unreadNotifications = backofficeState.unreadNotifications,
+                                isVerifiedOwner = licenseAdminState.isOwnerVerified,
+                                onSecretOwnerGesture = {
+                                    licenseAdminVm.onSecretOwnerGestureTriggered(fromLockScreen = false)
+                                },
+                                onNavigateSub = { target ->
                                 when (target) {
                                     MoreSubScreen.SETTINGS -> openWithAdminPinGate(
                                         "حماية إعدادات التطبيق",
@@ -1532,6 +1686,10 @@ private fun MainAppShell(
                                     MoreSubScreen.BACKUP_RESTORE -> openWithAdminPinGate(
                                         "حماية النسخ الاحتياطي",
                                         "إدارة النسخ الاحتياطي تتطلب رمز PIN المدير."
+                                    ) { moreSubScreen = target }
+                                    MoreSubScreen.LICENSE_ADMIN -> openWithAdminPinGate(
+                                        "حماية لوحة التراخيص",
+                                        "إدارة وتوليد مفاتيح التراخيص السحابية يتطلب رمز PIN المدير."
                                     ) { moreSubScreen = target }
                                     MoreSubScreen.RESTORE_AND_IMPORT -> {
                                         restoreImportOriginTab = MainTab.MORE
@@ -1556,6 +1714,7 @@ private fun MainAppShell(
                                 moreSubScreen = MoreSubScreen.MENU
                             }
                         )
+                        }
                     }
                 }
             }

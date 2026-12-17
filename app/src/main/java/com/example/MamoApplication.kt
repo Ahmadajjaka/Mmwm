@@ -5,6 +5,7 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.example.data.backup.BackupManager
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.LicenseRepository
 import com.example.workers.WorkScheduler
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,9 @@ class MamoApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var backupManager: BackupManager
 
+    @Inject
+    lateinit var licenseRepository: LicenseRepository
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
@@ -36,6 +40,9 @@ class MamoApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         appScope.launch {
+            if (!licenseRepository.verifyLocalLicense()) {
+                return@launch
+            }
             runCatching { backupManager.ensureLegacyLocalDataVerified() }
             runCatching { backupManager.pruneOldBackups() }
             val prefs = runCatching { preferencesRepository.preferences.first() }.getOrNull()
@@ -49,6 +56,7 @@ class MamoApplication : Application(), Configuration.Provider {
 
     fun triggerSafeCloseBackup() {
         appScope.launch {
+            if (!licenseRepository.verifyLocalLicense()) return@launch
             val prefs = runCatching { preferencesRepository.preferences.first() }.getOrNull() ?: return@launch
             if (prefs.autoBackupEnabled && prefs.backupOnAppCloseEnabled) {
                 backupManager.createLocalBackup(

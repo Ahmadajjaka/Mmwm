@@ -147,6 +147,7 @@ fun MamoConnectedSplashAndLoginScreen(
     isBusy: Boolean,
     errorMessage: String?,
     startSettled: Boolean = false,
+    showLoginCardAtEnd: Boolean = true,
     onIntroFinished: () -> Unit,
     onToggleDigitStyle: () -> Unit,
     onPinLogin: (userId: String, pin: String) -> Unit,
@@ -566,8 +567,8 @@ fun MamoConnectedSplashAndLoginScreen(
                     }
                 }
 
-                // بطاقة تسجيل الدخول البيضاء بالأزرق والبرتقالي أسفل الشعار (9.00s+)
-                if (ms >= 8980f || startSettled) {
+                // بطاقة تسجيل الدخول البيضاء بالأزرق والبرتقالي أسفل الشعار (9.00s+) - تظهر فقط إذا كان الجهاز مرخصاً
+                if (showLoginCardAtEnd && (ms >= 8980f || startSettled)) {
                     val cardSlide = if (startSettled) 1f else MamoTimelineMath.msSeg(
                         ms, 9020f, 9750f, MamoTimelineMath.OutEase
                     )

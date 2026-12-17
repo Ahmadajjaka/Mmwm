@@ -114,6 +114,7 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.coil.compose)
   implementation(libs.firebase.auth)
+  implementation(libs.firebase.firestore)
   implementation(libs.googleid)
   implementation(libs.play.services.auth)
   implementation(libs.hilt.android)

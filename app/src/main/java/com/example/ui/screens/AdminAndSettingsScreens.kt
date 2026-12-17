@@ -108,8 +108,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -134,6 +136,7 @@ import com.example.data.repository.ActiveSession
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.DigitStyle
 import com.example.ui.components.AiControlPanel
+import com.example.ui.components.secretTripleTapRightSwipe
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -155,6 +158,7 @@ import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.BackofficeUiState
 import com.google.firebase.auth.FirebaseUser
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Verified
 
 enum class MoreSubScreen {
@@ -169,13 +173,16 @@ enum class MoreSubScreen {
     NOTIFICATIONS,
     SETTINGS,
     STOCK_MOVEMENTS,
-    STORAGE_COMPRESSION
+    STORAGE_COMPRESSION,
+    LICENSE_ADMIN
 }
 
 @Composable
 fun MoreMenuScreen(
     session: ActiveSession,
     unreadNotifications: Int,
+    isVerifiedOwner: Boolean = false,
+    onSecretOwnerGesture: () -> Unit = {},
     onNavigateSub: (MoreSubScreen) -> Unit,
     onLockApp: () -> Unit,
     onOpenInvoices: () -> Unit = {}
@@ -207,7 +214,14 @@ fun MoreMenuScreen(
                 shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                 border = BorderStroke(1.dp, VibrantEmerald.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .secretTripleTapRightSwipe(
+                        enabled = session.role == UserRole.ADMIN && !isVerifiedOwner,
+                        minSwipeDistance = 32.dp,
+                        onTriggered = onSecretOwnerGesture
+                    )
+                    .testTag("more_menu_profile_header_card")
             ) {
                 Column(
                     modifier = Modifier
@@ -445,6 +459,19 @@ fun MoreMenuScreen(
                     badgeColor = ext.darkCanvasStart
                 ) {
                     onNavigateSub(MoreSubScreen.SETTINGS)
+                }
+            }
+            if (isVerifiedOwner) {
+                item {
+                    MoreMenuRow(
+                        icon = Icons.Filled.Key,
+                        title = "لوحة المالك: توليد ومراقبة التراخيص",
+                        subtitle = "توليد مفتاح استخدام واحد بضغطة زر ومراقبة الأجهزة المُفعّلة",
+                        badgeColor = HeroOrangeCta,
+                        modifier = Modifier.testTag("more_menu_license_admin_row")
+                    ) {
+                        onNavigateSub(MoreSubScreen.LICENSE_ADMIN)
+                    }
                 }
             }
         }
@@ -1279,7 +1306,8 @@ fun SettingsScreen(
     aiRuntimeState: LocalLlmRuntimeState? = null,
     onSaveAiConfig: (LocalAiGenerationConfig) -> Unit = {},
     onResetAiConfig: () -> Unit = {},
-    onToggleSecurityCapture: (Boolean) -> Unit = {}
+    onToggleSecurityCapture: (Boolean) -> Unit = {},
+    isVerifiedOwner: Boolean = false
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -2022,6 +2050,16 @@ fun SettingsScreen(
                     )
                     OutlinedButton(onClick = onLinkGoogle) {
                         Text(if (linkedEmail.isNotBlank()) "إدارة حساب Google Drive" else "ربط حساب Google Drive للنسخ الاحتياطي")
+                    }
+                    if (isVerifiedOwner) {
+                        OutlinedButton(
+                            onClick = { onOpenSubScreen(MoreSubScreen.LICENSE_ADMIN) },
+                            modifier = Modifier.testTag("settings_open_license_admin_btn")
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("لوحة المالك: توليد ومراقبة التراخيص")
+                        }
                     }
                     HorizontalDivider()
                     Row(

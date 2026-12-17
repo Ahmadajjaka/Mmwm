@@ -1,0 +1,246 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasVerifiedOwnerIdentity() {
+      return request.auth != null &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'garmarmar293@gmail.com';
+    }
+
+    function hasAdminCustomClaim() {
+      return ('admin' in request.auth.token && request.auth.token.admin == true) ||
+             ('role' in request.auth.token && request.auth.token.role == 'SUPER_OWNER');
+    }
+
+    function hasPinnedOwnerRegistry() {
+      return exists(/databases/$(database)/documents/app_config/owner_registry) &&
+             get(/databases/$(database)/documents/app_config/owner_registry).data.active == true &&
+             get(/databases/$(database)/documents/app_config/owner_registry).data.role == 'SUPER_OWNER' &&
+             get(/databases/$(database)/documents/app_config/owner_registry).data.ownerEmail == 'garmarmar293@gmail.com' &&
+             get(/databases/$(database)/documents/app_config/owner_registry).data.ownerUid == request.auth.uid;
+    }
+
+    // Multi-factor owner authorization:
+    // Requires verified Firebase Auth token for the designated email AND either
+    // a server-issued Custom Claim OR the immutable server-pinned owner_registry UID record.
+    function isOwnerAdmin() {
+      return hasVerifiedOwnerIdentity() &&
+             (hasAdminCustomClaim() || hasPinnedOwnerRegistry());
+    }
+
+    // High-entropy license key document IDs (12..64 chars, alphanumeric + '-'/'_')
+    function isValidLicenseId(id) {
+      return id is string &&
+             id.size() >= 12 &&
+             id.size() <= 64 &&
+             id.matches('^[A-Za-z0-9][A-Za-z0-9_\\-]{10,62}[A-Za-z0-9]$');
+    }
+
+    function isValidSha256Hex(val) {
+      return val is string &&
+             val.size() == 64 &&
+             val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidLicenseType(val) {
+      return val is string &&
+             val in ['PERMANENT', 'ANNUAL', 'SEMI_ANNUAL', 'MONTHLY', 'TRIAL'];
+    }
+
+    function isValidLicenseCreation(data) {
+      return data.keys().hasAll([
+               'used',
+               'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'used',
+               'createdAt',
+               'note',
+               'createdBy',
+               'licenseType',
+               'durationDays',
+               'revoked'
+             ]) &&
+             data.used is bool &&
+             data.used == false &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy == request.auth.token.email)) &&
+             (!('licenseType' in data) || isValidLicenseType(data.licenseType)) &&
+             (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650)) &&
+             (!('revoked' in data) || (data.revoked is bool && data.revoked == false));
+    }
+
+    function isValidLicenseActivation(data) {
+      return data.keys().hasAll([
+               'used',
+               'deviceFingerprint',
+               'activatedAt',
+               'appPackage',
+               'appSignatureSha256'
+             ]) &&
+             data.keys().hasOnly([
+               'used',
+               'deviceFingerprint',
+               'activatedAt',
+               'appPackage',
+               'appSignatureSha256',
+               'lastSeenAt',
+               'note',
+               'createdAt',
+               'createdBy',
+               'licenseType',
+               'durationDays',
+               'revoked'
+             ]) &&
+             data.used is bool &&
+             data.used == true &&
+             isValidSha256Hex(data.deviceFingerprint) &&
+             data.activatedAt is timestamp &&
+             data.activatedAt <= request.time &&
+             data.appPackage is string &&
+             data.appPackage == 'com.aistudio.mamoaccounting.k7m2px' &&
+             isValidSha256Hex(data.appSignatureSha256) &&
+             (!('lastSeenAt' in data) || (data.lastSeenAt is timestamp && data.lastSeenAt <= request.time)) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
+             (!('licenseType' in data) || isValidLicenseType(data.licenseType)) &&
+             (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650)) &&
+             (!('revoked' in data) || (data.revoked is bool && data.revoked == false));
+    }
+
+    // Immutable server-pinned owner authorization registry.
+    // Can be bootstrapped at most ONCE by the verified owner email; clients can NEVER update, list, or delete it.
+    match /app_config/owner_registry {
+      allow get: if hasVerifiedOwnerIdentity() &&
+                    (resource == null || existing().ownerUid == request.auth.uid);
+      allow list: if false;
+      allow create: if hasVerifiedOwnerIdentity() &&
+                       incoming().keys().hasAll(['ownerUid', 'ownerEmail', 'role', 'active', 'registeredAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'ownerEmail', 'role', 'active', 'registeredAt']) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().ownerEmail == 'garmarmar293@gmail.com' &&
+                       incoming().role == 'SUPER_OWNER' &&
+                       incoming().active == true &&
+                       incoming().registeredAt is timestamp &&
+                       incoming().registeredAt <= request.time;
+      allow update, delete: if false;
+    }
+
+    match /licenses/{licenseKey} {
+      // Only the verified owner account can list/monitor all license keys
+      allow list: if isOwnerAdmin();
+
+      // Only the verified owner account can generate new unused license keys
+      allow create: if isOwnerAdmin() &&
+                       isValidLicenseId(licenseKey) &&
+                       isValidLicenseCreation(incoming());
+
+      // Only the verified owner account can delete unused keys; used keys remain immutable for audit
+      allow delete: if isOwnerAdmin() &&
+                       resource != null &&
+                       ('used' in existing()) &&
+                       existing().used is bool &&
+                       existing().used == false;
+
+      // Owner can inspect any key; customers can only look up an exact unused key (never enumerate used devices)
+      allow get: if isOwnerAdmin() ||
+                    (isValidLicenseId(licenseKey) &&
+                      (resource == null ||
+                        (('used' in existing()) &&
+                          existing().used is bool &&
+                          existing().used == false &&
+                          (!('revoked' in existing()) || existing().revoked == false))));
+
+      // 1) Atomic one-time customer redemption (false -> true)
+      // 2) Licensed device lastSeenAt heartbeat (requires matching hardware deviceFingerprint)
+      // 3) Owner suspension/revocation toggle on activated licenses
+      allow update: if isValidLicenseId(licenseKey) &&
+                       resource != null &&
+                       (
+                         // Branch 1: One-time customer activation
+                         (('used' in existing()) &&
+                          existing().used is bool &&
+                          existing().used == false &&
+                          (!('revoked' in existing()) || existing().revoked == false) &&
+                          isValidLicenseActivation(incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'used',
+                            'deviceFingerprint',
+                            'activatedAt',
+                            'appPackage',
+                            'appSignatureSha256',
+                            'lastSeenAt'
+                          ]) &&
+                          (!('note' in existing()) || ('note' in incoming() && incoming().note == existing().note)) &&
+                          (!('createdAt' in existing()) || ('createdAt' in incoming() && incoming().createdAt == existing().createdAt)) &&
+                          (!('createdBy' in existing()) || ('createdBy' in incoming() && incoming().createdBy == existing().createdBy)) &&
+                          (!('licenseType' in existing()) || ('licenseType' in incoming() && incoming().licenseType == existing().licenseType)) &&
+                          (!('durationDays' in existing()) || ('durationDays' in incoming() && incoming().durationDays == existing().durationDays)) &&
+                          (!('revoked' in existing()) || ('revoked' in incoming() && incoming().revoked == existing().revoked)))
+                         ||
+                         // Branch 2: Licensed device online heartbeat (lastSeenAt only, hardware-fingerprint verified)
+                         (('used' in existing()) &&
+                          existing().used is bool &&
+                          existing().used == true &&
+                          (!('revoked' in existing()) || existing().revoked == false) &&
+                          ('deviceFingerprint' in existing()) &&
+                          isValidSha256Hex(existing().deviceFingerprint) &&
+                          ('deviceFingerprint' in incoming()) &&
+                          incoming().deviceFingerprint == existing().deviceFingerprint &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt']) &&
+                          ('lastSeenAt' in incoming()) &&
+                          incoming().lastSeenAt is timestamp &&
+                          incoming().lastSeenAt <= request.time)
+                         ||
+                         // Branch 3: Owner revoke / restore on an issued license
+                         (isOwnerAdmin() &&
+                          ('used' in existing()) &&
+                          existing().used is bool &&
+                          existing().used == true &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'revokedAt']) &&
+                          ('revoked' in incoming()) &&
+                          incoming().revoked is bool &&
+                          (!('revokedAt' in incoming()) || (incoming().revokedAt is timestamp && incoming().revokedAt <= request.time)))
+                       );
+    }
+
+    // Append-only owner admin operations audit trail
+    match /admin_audit_logs/{logId} {
+      allow list, get: if isOwnerAdmin();
+      allow create: if isOwnerAdmin() &&
+                       logId is string &&
+                       logId.size() >= 8 &&
+                       logId.size() <= 80 &&
+                       incoming().keys().hasAll(['action', 'details', 'actorUid', 'actorEmail', 'createdAt']) &&
+                       incoming().keys().hasOnly(['action', 'licenseKey', 'details', 'actorUid', 'actorEmail', 'createdAt']) &&
+                       incoming().action is string &&
+                       incoming().action.size() >= 3 &&
+                       incoming().action.size() <= 64 &&
+                       incoming().details is string &&
+                       incoming().details.size() <= 400 &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().actorEmail == request.auth.token.email &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       (!('licenseKey' in incoming()) || (incoming().licenseKey is string && incoming().licenseKey.size() <= 64));
+      allow update, delete: if false;
+    }
+  }
+}

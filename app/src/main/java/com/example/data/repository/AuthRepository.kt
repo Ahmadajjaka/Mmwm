@@ -735,7 +735,8 @@ class AuthRepository @Inject constructor(
     // Optional Encrypted Google Drive Backup Only.
 
     suspend fun signInWithGoogle(
-        activityContext: Context
+        activityContext: Context,
+        linkToLocalAdmin: Boolean = true
     ): Result<FirebaseUser> {
 
         val hostActivity = activityContext.findActivity()
@@ -780,7 +781,7 @@ class AuthRepository @Inject constructor(
                 resolveGoogleWebClientId(hostActivity)
                     ?: return Result.failure(
                         IllegalStateException(
-                            "إعداد Google OAuth غير مكتمل: لم يتم العثور على Web Client ID. أضف google-services.json الصحيح إلى مجلد app."
+                            "إعداد Google OAuth غير مكتمل: لم يتم العثور على Web Client ID."
                         )
                     )
 
@@ -818,26 +819,27 @@ class AuthRepository @Inject constructor(
                 val user = authResult.user
                     ?: error("فشل استلام بيانات حساب Google")
 
-                // Link to Admin row if already exists.
+                // Link to Admin row only when explicitly requested (e.g. Google Drive backup)
+                if (linkToLocalAdmin) {
+                    userDao.getAdminUser()?.let { admin ->
 
-                userDao.getAdminUser()?.let { admin ->
+                        val updatedAdmin = admin.copy(
+                            firebaseUid = user.uid,
+                            firebaseEmail = user.email,
+                            updatedAt = System.currentTimeMillis()
+                        )
 
-                    val updatedAdmin = admin.copy(
-                        firebaseUid = user.uid,
-                        firebaseEmail = user.email,
-                        updatedAt = System.currentTimeMillis()
-                    )
+                        userDao.updateUser(updatedAdmin)
 
-                    userDao.updateUser(updatedAdmin)
+                        val active = _activeSession.value
 
-                    val active = _activeSession.value
-
-                    if (
-                        active != null &&
-                        active.user.id == updatedAdmin.id
-                    ) {
-                        _activeSession.value =
-                            active.copy(user = updatedAdmin)
+                        if (
+                            active != null &&
+                            active.user.id == updatedAdmin.id
+                        ) {
+                            _activeSession.value =
+                                active.copy(user = updatedAdmin)
+                        }
                     }
                 }
 

@@ -27,6 +27,7 @@ import com.example.data.backup.DriveAuthState
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.NotificationEntity
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.LicenseRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
@@ -38,10 +39,14 @@ class AutoBackupWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val backupManager: BackupManager,
     private val preferencesRepository: PreferencesRepository,
-    private val systemDao: SystemDao
+    private val systemDao: SystemDao,
+    private val licenseRepository: LicenseRepository
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (!licenseRepository.verifyLocalLicense()) {
+            return Result.success()
+        }
         val prefs = preferencesRepository.preferences.first()
         val cloudSyncOnly = inputData.getBoolean(KEY_CLOUD_SYNC_ONLY, false)
 
@@ -183,10 +188,14 @@ class AutoBackupWorker @AssistedInject constructor(
 class DailyCheckWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val alertCheckRunner: AlertCheckRunner
+    private val alertCheckRunner: AlertCheckRunner,
+    private val licenseRepository: LicenseRepository
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (!licenseRepository.verifyLocalLicense()) {
+            return Result.success()
+        }
         alertCheckRunner.runScheduledChecks(
             postSystemNotifications = true
         )

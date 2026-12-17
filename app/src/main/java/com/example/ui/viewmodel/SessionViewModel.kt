@@ -7,6 +7,8 @@ import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.ActiveSession
 import com.example.data.repository.AuthRepository
+import com.example.data.repository.LicenseRepository
+import com.example.data.repository.LicenseStatus
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.domain.model.ProfitFormulaMode
@@ -18,7 +20,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,6 +27,7 @@ import javax.inject.Inject
 
 sealed interface AuthGateState {
     data object Splash : AuthGateState
+    data object LicenseRequired : AuthGateState
     data class Welcome(val hasAdmin: Boolean) : AuthGateState
     data object FirstRunSetup : AuthGateState
     data object PinLogin : AuthGateState
@@ -35,7 +37,8 @@ sealed interface AuthGateState {
 @HiltViewModel
 class SessionViewModel @Inject constructor(
     private val authRepository: AuthRepository,
-    private val preferencesRepository: PreferencesRepository
+    private val preferencesRepository: PreferencesRepository,
+    private val licenseRepository: LicenseRepository
 ) : ViewModel() {
 
     val preferences: StateFlow<AppPreferences> = preferencesRepository.preferences
@@ -46,6 +49,11 @@ class SessionViewModel @Inject constructor(
 
     val activeSession: StateFlow<ActiveSession?> = authRepository.activeSession
 
+    val licenseStatus: StateFlow<LicenseStatus> = licenseRepository.status
+
+    val deviceDisplayFingerprint: String
+        get() = licenseRepository.deviceDisplayCode
+
     private val _gateState = MutableStateFlow<AuthGateState>(AuthGateState.Splash)
     val gateState: StateFlow<AuthGateState> = _gateState.asStateFlow()
 
@@ -55,17 +63,33 @@ class SessionViewModel @Inject constructor(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _isLicenseBusy = MutableStateFlow(false)
+    val isLicenseBusy: StateFlow<Boolean> = _isLicenseBusy.asStateFlow()
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    private val _licenseErrorMessage = MutableStateFlow<String?>(null)
+    val licenseErrorMessage: StateFlow<String?> = _licenseErrorMessage.asStateFlow()
+
+    private val _licenseCooldownSeconds = MutableStateFlow(0L)
+    val licenseCooldownSeconds: StateFlow<Long> = _licenseCooldownSeconds.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
     private var cachedHasAdmin: Boolean = false
     private val hasAdminLoaded = CompletableDeferred<Boolean>()
+    private val licenseLoaded = CompletableDeferred<Boolean>()
 
     init {
         viewModelScope.launch {
+            val licensed = licenseRepository.verifyLocalLicense()
+            _licenseCooldownSeconds.value = withContext(Dispatchers.IO) {
+                licenseRepository.remainingCooldownSeconds()
+            }
+            licenseLoaded.complete(licensed)
+
             val adminExists = withContext(Dispatchers.IO) { authRepository.hasAdminAccount() }
             cachedHasAdmin = adminExists
             _hasAdmin.value = adminExists
@@ -73,44 +97,121 @@ class SessionViewModel @Inject constructor(
         }
     }
 
+    private suspend fun requireLicenseOrLock(): Boolean {
+        val licensed = licenseRepository.verifyLocalLicense()
+        if (!licensed) {
+            authRepository.lockSession()
+            _licenseCooldownSeconds.value = withContext(Dispatchers.IO) {
+                licenseRepository.remainingCooldownSeconds()
+            }
+            _gateState.value = AuthGateState.LicenseRequired
+        }
+        return licensed
+    }
+
+    fun recheckLicenseIntegrity() {
+        viewModelScope.launch {
+            if (_gateState.value == AuthGateState.Splash) return@launch
+            requireLicenseOrLock()
+        }
+    }
+
+    fun pingLicensedDeviceHeartbeatIfOnline() {
+        viewModelScope.launch {
+            licenseRepository.pingLicensedDeviceHeartbeatIfOnline()
+        }
+    }
+
+    fun activateLicenseKey(rawKey: String) {
+        viewModelScope.launch {
+            if (_isLicenseBusy.value) return@launch
+            _isLicenseBusy.value = true
+            _licenseErrorMessage.value = null
+            licenseRepository.activateWithKey(rawKey)
+                .onSuccess {
+                    _licenseCooldownSeconds.value = 0L
+                    _licenseErrorMessage.value = null
+                    val adminExists = hasAdminLoaded.await()
+                    cachedHasAdmin = adminExists
+                    _hasAdmin.value = adminExists
+                    _statusMessage.value = "تم تفعيل الترخيص بنجاح وربطه بهذا الجهاز."
+                    _gateState.value = AuthGateState.PinLogin
+                }
+                .onFailure { err ->
+                    _licenseCooldownSeconds.value = withContext(Dispatchers.IO) {
+                        licenseRepository.remainingCooldownSeconds()
+                    }
+                    _licenseErrorMessage.value = err.message ?: "تعذر تفعيل مفتاح الترخيص."
+                }
+            _isLicenseBusy.value = false
+        }
+    }
+
+    fun clearLicenseError() {
+        _licenseErrorMessage.value = null
+    }
+
     fun handleLocalDatabaseReset() {
-        authRepository.lockSession()
-        cachedHasAdmin = false
-        _hasAdmin.value = false
-        _errorMessage.value = null
-        _gateState.value = AuthGateState.FirstRunSetup
+        viewModelScope.launch {
+            authRepository.lockSession()
+            cachedHasAdmin = false
+            _hasAdmin.value = false
+            _errorMessage.value = null
+            if (!requireLicenseOrLock()) return@launch
+            _gateState.value = AuthGateState.FirstRunSetup
+        }
     }
 
     fun onSplashFinished() {
         viewModelScope.launch {
+            val licensed = licenseLoaded.await() && licenseRepository.verifyLocalLicense()
             val adminExists = hasAdminLoaded.await()
             cachedHasAdmin = adminExists
             _hasAdmin.value = adminExists
             if (_gateState.value == AuthGateState.Splash) {
-                _gateState.value = AuthGateState.PinLogin
+                if (licensed) {
+                    _gateState.value = AuthGateState.PinLogin
+                } else {
+                    _licenseCooldownSeconds.value = withContext(Dispatchers.IO) {
+                        licenseRepository.remainingCooldownSeconds()
+                    }
+                    _gateState.value = AuthGateState.LicenseRequired
+                }
             }
         }
     }
 
     fun openFirstRunSetup() {
-        _errorMessage.value = null
-        _gateState.value = AuthGateState.FirstRunSetup
+        viewModelScope.launch {
+            if (!requireLicenseOrLock()) return@launch
+            _errorMessage.value = null
+            _gateState.value = AuthGateState.FirstRunSetup
+        }
     }
 
     fun backToLogin() {
-        _errorMessage.value = null
-        _gateState.value = AuthGateState.PinLogin
+        viewModelScope.launch {
+            if (!requireLicenseOrLock()) return@launch
+            _errorMessage.value = null
+            _gateState.value = AuthGateState.PinLogin
+        }
     }
 
     fun proceedFromWelcome() {
-        val current = _gateState.value
-        val hasAdminFlag = if (current is AuthGateState.Welcome) current.hasAdmin else cachedHasAdmin
-        _gateState.value = if (hasAdminFlag) AuthGateState.PinLogin else AuthGateState.FirstRunSetup
+        viewModelScope.launch {
+            if (!requireLicenseOrLock()) return@launch
+            val current = _gateState.value
+            val hasAdminFlag = if (current is AuthGateState.Welcome) current.hasAdmin else cachedHasAdmin
+            _gateState.value = if (hasAdminFlag) AuthGateState.PinLogin else AuthGateState.FirstRunSetup
+        }
     }
 
     fun reopenWelcome() {
-        _errorMessage.value = null
-        _gateState.value = AuthGateState.Welcome(hasAdmin = cachedHasAdmin)
+        viewModelScope.launch {
+            if (!requireLicenseOrLock()) return@launch
+            _errorMessage.value = null
+            _gateState.value = AuthGateState.Welcome(hasAdmin = cachedHasAdmin)
+        }
     }
 
     fun clearError() {
@@ -128,6 +229,7 @@ class SessionViewModel @Inject constructor(
         biometricEnabled: Boolean
     ) {
         viewModelScope.launch {
+            if (!requireLicenseOrLock()) return@launch
             _isBusy.value = true
             _errorMessage.value = null
             authRepository.setupSingleAdmin(
@@ -155,6 +257,7 @@ class SessionViewModel @Inject constructor(
         onSecurityAlertCapture: (suspend () -> String?)? = null
     ) {
         viewModelScope.launch {
+            if (!requireLicenseOrLock()) return@launch
             _isBusy.value = true
             _errorMessage.value = null
             authRepository.loginWithPin(userId, pin, onSecurityAlertCapture)
@@ -170,6 +273,7 @@ class SessionViewModel @Inject constructor(
 
     fun unlockAdminWithBiometric() {
         viewModelScope.launch {
+            if (!requireLicenseOrLock()) return@launch
             _isBusy.value = true
             _errorMessage.value = null
             authRepository.unlockAdminWithBiometric()
@@ -184,8 +288,11 @@ class SessionViewModel @Inject constructor(
     }
 
     fun lockApp() {
-        authRepository.lockSession()
-        _gateState.value = AuthGateState.PinLogin
+        viewModelScope.launch {
+            authRepository.lockSession()
+            if (!requireLicenseOrLock()) return@launch
+            _gateState.value = AuthGateState.PinLogin
+        }
     }
 
     suspend fun verifyAdminPin(
@@ -193,6 +300,7 @@ class SessionViewModel @Inject constructor(
         actionLabel: String,
         onSecurityAlertCapture: (suspend () -> String?)? = null
     ): Boolean {
+        if (!licenseRepository.verifyLocalLicense()) return false
         return withContext(Dispatchers.IO) {
             authRepository.verifyAdminPin(pin, actionLabel, onSecurityAlertCapture).getOrDefault(false)
         }
