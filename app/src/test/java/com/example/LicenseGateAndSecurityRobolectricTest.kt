@@ -37,6 +37,8 @@ import com.example.data.repository.CloudLicenseRecord
 import com.example.data.repository.LicenseRepository
 import com.example.data.repository.LicenseStatus
 import com.example.data.repository.LicenseTypeOption
+import com.example.data.repository.OwnerGateStatus
+import com.example.data.repository.OwnerSessionVerificationResult
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
 import com.example.ui.screens.LicenseActivationScreen
@@ -46,10 +48,14 @@ import com.example.ui.screens.SecretOwnerAuthDialog
 import com.example.ui.theme.MamoAccountingTheme
 import com.example.ui.viewmodel.AuthGateState
 import com.example.ui.viewmodel.LicenseAdminUiState
+import com.example.ui.viewmodel.LicenseAdminViewModel
 import com.example.ui.viewmodel.SessionViewModel
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -631,5 +637,121 @@ class LicenseGateAndSecurityRobolectricTest {
         }
         composeRule.waitForIdle()
         assertTrue(logoGestureTriggered)
+    }
+
+    @Test
+    fun licenseAdminViewModel_silentlyBlocksSecretSignInWhenLockedOrOffline_andUnlocksBeforeSignOut() {
+        val firestore = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+        val events = mutableListOf<String>()
+        var simulatedGateStatus: OwnerGateStatus = OwnerGateStatus.LockedByActiveAdmin
+        var simulatedCandidateOwner = false
+        var simulatedSessionResult: OwnerSessionVerificationResult = OwnerSessionVerificationResult.NoActiveSession
+
+        val fakeAuthRepo = object : AuthRepository(
+            context = context,
+            db = db,
+            userDao = db.userDao(),
+            inventoryDao = db.inventoryDao(),
+            exchangeRateDao = db.exchangeRateDao(),
+            systemDao = db.systemDao(),
+            localAlertNotifier = LocalAlertNotifier.noop()
+        ) {
+            override fun getCurrentFirebaseUser(): FirebaseUser? = null
+
+            override suspend fun signInWithGoogle(
+                activityContext: Context,
+                linkToLocalAdmin: Boolean
+            ): Result<FirebaseUser> {
+                events.add("GOOGLE_SIGNIN_INVOKED")
+                return Result.failure(IllegalStateException("Should not invoke in locked test"))
+            }
+
+            override suspend fun signOutFirebase() {
+                events.add("FIREBASE_SIGN_OUT")
+            }
+        }
+
+        val fakeLicenseRepo = object : LicenseRepository(firestore, vault) {
+            override fun hasCandidateOwnerFirebaseUser(): Boolean = simulatedCandidateOwner
+
+            override suspend fun fetchOwnerGateStatus(): OwnerGateStatus = simulatedGateStatus
+
+            override suspend fun setOwnerGateLock(active: Boolean): Result<Unit> {
+                events.add("SET_OWNER_GATE:$active")
+                simulatedGateStatus = if (active) OwnerGateStatus.LockedByActiveAdmin else OwnerGateStatus.Unlocked
+                return Result.success(Unit)
+            }
+
+            override suspend fun verifyServerOwnerSession(
+                forceRefreshToken: Boolean,
+                allowBootstrapRegistry: Boolean
+            ): OwnerSessionVerificationResult = simulatedSessionResult
+
+            override fun observeAllCloudLicenses(): Flow<Result<List<com.example.data.repository.CloudLicenseRecord>>> = emptyFlow()
+
+            override fun observeAdminAuditLogs(): Flow<Result<List<AdminAuditLogRecord>>> = emptyFlow()
+
+            override suspend fun recordOwnerSignOutAudit(uid: String, email: String) {
+                events.add("RECORD_SIGNOUT_AUDIT:$uid")
+            }
+        }
+
+        val vm = LicenseAdminViewModel(fakeAuthRepo, fakeLicenseRepo)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // 1. Admin is active on another phone -> customer gesture MUST stay 100% silent
+        simulatedGateStatus = OwnerGateStatus.LockedByActiveAdmin
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+        Thread.sleep(60L)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(vm.uiState.value.showSecretAuthDialog)
+        assertNull(vm.uiState.value.errorMessage)
+        assertNull(vm.uiState.value.unauthorizedAlertMessage)
+
+        // 2. Customer device is offline -> fail-closed silent denial
+        simulatedGateStatus = OwnerGateStatus.UnavailableOrOffline
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = false)
+        Thread.sleep(60L)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(vm.uiState.value.showSecretAuthDialog)
+        assertNull(vm.uiState.value.errorMessage)
+        assertNull(vm.uiState.value.unauthorizedAlertMessage)
+
+        // 3. No active admin anywhere and online -> dialog opens cleanly
+        simulatedGateStatus = OwnerGateStatus.Unlocked
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+        awaitCondition { vm.uiState.value.showSecretAuthDialog }
+        assertTrue(vm.uiState.value.showSecretAuthDialog)
+
+        // 4. TOCTOU race: if another phone locks the gate before Google Sign-In button completes,
+        // dialog closes silently without launching Credential Manager
+        simulatedGateStatus = OwnerGateStatus.LockedByActiveAdmin
+        vm.signInOwnerWithGoogle(composeRule.activity)
+        awaitCondition { !vm.uiState.value.showSecretAuthDialog && !vm.uiState.value.isAuthBusy }
+        assertFalse(events.contains("GOOGLE_SIGNIN_INVOKED"))
+
+        // 5. Verified owner device opens console directly even when global gate is locked,
+        // and explicit sign-out unlocks global gate BEFORE calling signOutFirebase()
+        events.clear()
+        simulatedCandidateOwner = true
+        simulatedGateStatus = OwnerGateStatus.LockedByActiveAdmin
+        simulatedSessionResult = OwnerSessionVerificationResult.Authorized(
+            uid = "owner_uid_pinned_01",
+            email = LicenseRepository.OWNER_ADMIN_EMAIL,
+            viaCustomClaim = false,
+            viaRegistry = true
+        )
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+        awaitCondition { vm.uiState.value.isOwnerVerified && vm.uiState.value.openConsoleFromLockScreen }
+        assertFalse(vm.uiState.value.showSecretAuthDialog)
+
+        events.clear()
+        vm.signOutOwnerSession()
+        awaitCondition { !vm.uiState.value.isOwnerVerified && events.contains("FIREBASE_SIGN_OUT") }
+
+        val unlockIdx = events.indexOf("SET_OWNER_GATE:false")
+        val signOutIdx = events.indexOf("FIREBASE_SIGN_OUT")
+        assertTrue("Expected SET_OWNER_GATE:false before FIREBASE_SIGN_OUT, got $events", unlockIdx in 0 until signOutIdx)
+        assertEquals(OwnerGateStatus.Unlocked, simulatedGateStatus)
     }
 }

@@ -8,14 +8,17 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.CloudLicenseRecord
 import com.example.data.repository.LicenseRepository
 import com.example.data.repository.LicenseTypeOption
+import com.example.data.repository.OwnerGateStatus
 import com.example.data.repository.OwnerSessionVerificationResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class LicenseAdminUiState(
@@ -50,7 +53,10 @@ class LicenseAdminViewModel @Inject constructor(
     private var licenseListenerJob: Job? = null
     private var auditListenerJob: Job? = null
     private var sessionCheckJob: Job? = null
+    private var secretGateCheckJob: Job? = null
     private var pendingFromLockScreen: Boolean = false
+    private var ownerGateLockConfirmed: Boolean = false
+    private var verifiedOwnerUid: String? = null
 
     init {
         refreshOwnerSession(forceTokenRefresh = false)
@@ -77,6 +83,12 @@ class LicenseAdminViewModel @Inject constructor(
                 )
             ) {
                 is OwnerSessionVerificationResult.Authorized -> {
+                    verifiedOwnerUid = check.uid
+                    if (!ownerGateLockConfirmed) {
+                        if (licenseRepository.setOwnerGateLock(active = true).isSuccess) {
+                            ownerGateLockConfirmed = true
+                        }
+                    }
                     _uiState.update { state ->
                         state.copy(
                             isOwnerVerified = true,
@@ -118,9 +130,9 @@ class LicenseAdminViewModel @Inject constructor(
     }
 
     fun onSecretOwnerGestureTriggered(fromLockScreen: Boolean) {
-        viewModelScope.launch {
-            val currentlyVerified = _uiState.value.isOwnerVerified
-            if (currentlyVerified) {
+        val currentlyVerified = _uiState.value.isOwnerVerified
+        if (currentlyVerified || licenseRepository.hasCandidateOwnerFirebaseUser()) {
+            viewModelScope.launch {
                 when (
                     val check = licenseRepository.verifyServerOwnerSession(
                         forceRefreshToken = true,
@@ -128,6 +140,12 @@ class LicenseAdminViewModel @Inject constructor(
                     )
                 ) {
                     is OwnerSessionVerificationResult.Authorized -> {
+                        verifiedOwnerUid = check.uid
+                        if (!ownerGateLockConfirmed) {
+                            if (licenseRepository.setOwnerGateLock(active = true).isSuccess) {
+                                ownerGateLockConfirmed = true
+                            }
+                        }
                         startListeningAll()
                         _uiState.update {
                             it.copy(
@@ -143,28 +161,44 @@ class LicenseAdminViewModel @Inject constructor(
                     is OwnerSessionVerificationResult.NoActiveSession -> {
                         evictOwnerSession(
                             signOutFirebase = true,
-                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                            alertMessage = if (currentlyVerified) LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE else null
                         )
                     }
                     is OwnerSessionVerificationResult.TransientFailure -> {
-                        _uiState.update {
-                            it.copy(
-                                openConsoleFromLockScreen = if (fromLockScreen) true else it.openConsoleFromLockScreen,
-                                openConsoleAfterMenuVerification = if (!fromLockScreen) true else it.openConsoleAfterMenuVerification
-                            )
+                        if (currentlyVerified) {
+                            _uiState.update {
+                                it.copy(
+                                    openConsoleFromLockScreen = if (fromLockScreen) true else it.openConsoleFromLockScreen,
+                                    openConsoleAfterMenuVerification = if (!fromLockScreen) true else it.openConsoleAfterMenuVerification
+                                )
+                            }
                         }
                     }
                 }
-            } else {
-                pendingFromLockScreen = fromLockScreen
-                _uiState.update {
-                    it.copy(
-                        isOwnerVerified = false,
-                        showSecretAuthDialog = true,
-                        errorMessage = null,
-                        statusMessage = null,
-                        unauthorizedAlertMessage = null
-                    )
+            }
+            return
+        }
+
+        if (secretGateCheckJob?.isActive == true) return
+        secretGateCheckJob = viewModelScope.launch {
+            when (licenseRepository.fetchOwnerGateStatus()) {
+                OwnerGateStatus.Unlocked -> {
+                    pendingFromLockScreen = fromLockScreen
+                    _uiState.update {
+                        it.copy(
+                            isOwnerVerified = false,
+                            showSecretAuthDialog = true,
+                            errorMessage = null,
+                            statusMessage = null,
+                            unauthorizedAlertMessage = null
+                        )
+                    }
+                }
+                OwnerGateStatus.LockedByActiveAdmin,
+                OwnerGateStatus.UnavailableOrOffline -> {
+                    // Fail closed with total silence: never show Google Sign-In dialog,
+                    // spinner, toast, or hint when another admin session is active or offline.
+                    pendingFromLockScreen = false
                 }
             }
         }
@@ -204,6 +238,20 @@ class LicenseAdminViewModel @Inject constructor(
                 )
             }
 
+            // Re-verify global gate right before invoking Google Sign-In to close TOCTOU windows.
+            if (licenseRepository.fetchOwnerGateStatus() != OwnerGateStatus.Unlocked) {
+                pendingFromLockScreen = false
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        isOwnerVerified = false,
+                        showSecretAuthDialog = false,
+                        errorMessage = null
+                    )
+                }
+                return@launch
+            }
+
             authRepository.signInWithGoogle(activityContext, linkToLocalAdmin = false)
                 .onSuccess {
                     when (
@@ -213,6 +261,10 @@ class LicenseAdminViewModel @Inject constructor(
                         )
                     ) {
                         is OwnerSessionVerificationResult.Authorized -> {
+                            verifiedOwnerUid = check.uid
+                            if (licenseRepository.setOwnerGateLock(active = true).isSuccess) {
+                                ownerGateLockConfirmed = true
+                            }
                             val openFromLock = pendingFromLockScreen
                             pendingFromLockScreen = false
                             licenseRepository.recordOwnerAuthAudit(check.uid, check.email)
@@ -280,10 +332,22 @@ class LicenseAdminViewModel @Inject constructor(
 
     fun signOutOwnerSession() {
         viewModelScope.launch {
-            evictOwnerSession(
-                signOutFirebase = true,
-                alertMessage = null
-            )
+            val email = _uiState.value.signedInEmail ?: authRepository.getCurrentFirebaseUser()?.email
+            val uid = verifiedOwnerUid ?: authRepository.getCurrentFirebaseUser()?.uid
+            withContext(NonCancellable) {
+                if (_uiState.value.isOwnerVerified || licenseRepository.hasCandidateOwnerFirebaseUser()) {
+                    // Release global gate lock and write audit log BEFORE signing out Firebase Auth
+                    // while `isOwnerAdmin()` is still authorized on Firestore.
+                    licenseRepository.setOwnerGateLock(active = false)
+                    if (!uid.isNullOrBlank() && !email.isNullOrBlank()) {
+                        licenseRepository.recordOwnerSignOutAudit(uid, email)
+                    }
+                }
+                evictOwnerSession(
+                    signOutFirebase = true,
+                    alertMessage = null
+                )
+            }
         }
     }
 
@@ -398,6 +462,10 @@ class LicenseAdminViewModel @Inject constructor(
         alertMessage: String?
     ) {
         pendingFromLockScreen = false
+        ownerGateLockConfirmed = false
+        verifiedOwnerUid = null
+        secretGateCheckJob?.cancel()
+        secretGateCheckJob = null
         if (signOutFirebase) {
             authRepository.signOutFirebase()
         }
@@ -487,6 +555,7 @@ class LicenseAdminViewModel @Inject constructor(
 
     override fun onCleared() {
         sessionCheckJob?.cancel()
+        secretGateCheckJob?.cancel()
         licenseListenerJob?.cancel()
         auditListenerJob?.cancel()
         super.onCleared()

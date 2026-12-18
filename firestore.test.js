@@ -381,3 +381,76 @@ test("Short IDs, shadow fields, wrong package ID, or future timestamp fail", asy
     })
   );
 });
+
+test("Zero-PII owner_gate: single-doc get is readable pre-auth, writes/list/delete are strictly owner-admin only with strict schema", async () => {
+  await seedOwnerRegistry(OWNER_UID, true);
+  const ownerDb = ownerDbWithRegistry(OWNER_UID);
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const customerDb = testEnv
+    .authenticatedContext("customer_uid", {
+      email: "customer@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const impostorDb = ownerDbWithRegistry("wrong_uid_spoof");
+
+  const ownerGateRef = ownerDb.collection("app_config").doc("owner_gate");
+
+  // Non-owners cannot create, update, delete, or list owner_gate
+  for (const db of [anonDb, customerDb, impostorDb]) {
+    await assertFails(
+      db.collection("app_config").doc("owner_gate").set({
+        ownerSessionActive: false,
+        updatedAt: new Date(Date.now() - 1000),
+      })
+    );
+    await assertFails(db.collection("app_config").get());
+    await assertFails(db.collection("app_config").doc("owner_gate").delete());
+  }
+
+  // Verified owner locks gate upon signing in
+  await assertSucceeds(
+    ownerGateRef.set({
+      ownerSessionActive: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Unauthenticated client can get the single boolean flag (zero PII)
+  const snap = await assertSucceeds(anonDb.collection("app_config").doc("owner_gate").get());
+  if (!snap.exists || snap.data().ownerSessionActive !== true) {
+    throw new Error("Expected ownerSessionActive == true on owner_gate");
+  }
+
+  // Customer cannot mutate owner_gate once created
+  await assertFails(
+    customerDb.collection("app_config").doc("owner_gate").update({
+      ownerSessionActive: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject ghost fields, future timestamps, and deletion even by verified owner
+  await assertFails(
+    ownerGateRef.set({
+      ownerSessionActive: true,
+      updatedAt: new Date(Date.now() - 500),
+      extraEmailLeak: OWNER_EMAIL,
+    })
+  );
+  await assertFails(
+    ownerGateRef.set({
+      ownerSessionActive: false,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+  await assertFails(ownerGateRef.delete());
+
+  // Verified owner unlocks gate explicitly before signing out
+  await assertSucceeds(
+    ownerGateRef.set({
+      ownerSessionActive: false,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});

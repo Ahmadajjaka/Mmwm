@@ -64,7 +64,7 @@ data class ActiveSession(
 )
 
 @Singleton
-class AuthRepository @Inject constructor(
+open class AuthRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val db: MamoDatabase,
     private val userDao: UserDao,
@@ -110,7 +110,7 @@ class AuthRepository @Inject constructor(
     suspend fun getAdminUser(): UserEntity? =
         userDao.getAdminUser()
 
-    fun getCurrentFirebaseUser(): FirebaseUser? =
+    open fun getCurrentFirebaseUser(): FirebaseUser? =
         runCatching { Firebase.auth.currentUser }.getOrNull()
 
     /**
@@ -734,7 +734,7 @@ class AuthRepository @Inject constructor(
     // Google Sign-In via Jetpack Credential Manager.
     // Optional Encrypted Google Drive Backup Only.
 
-    suspend fun signInWithGoogle(
+    open suspend fun signInWithGoogle(
         activityContext: Context,
         linkToLocalAdmin: Boolean = true
     ): Result<FirebaseUser> {
@@ -1094,7 +1094,7 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    suspend fun signOutFirebase() {
+    open suspend fun signOutFirebase() {
 
         withContext(NonCancellable) {
 

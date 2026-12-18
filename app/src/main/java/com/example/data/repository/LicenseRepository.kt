@@ -100,10 +100,16 @@ sealed interface OwnerSessionVerificationResult {
     data class TransientFailure(val message: String) : OwnerSessionVerificationResult
 }
 
+sealed interface OwnerGateStatus {
+    data object Unlocked : OwnerGateStatus
+    data object LockedByActiveAdmin : OwnerGateStatus
+    data object UnavailableOrOffline : OwnerGateStatus
+}
+
 class LicenseActivationException(message: String) : Exception(message)
 
 @Singleton
-class LicenseRepository @Inject constructor(
+open class LicenseRepository @Inject constructor(
     private val db: FirebaseFirestore,
     private val vault: LicenseSecurityVault
 ) {
@@ -288,7 +294,7 @@ class LicenseRepository @Inject constructor(
         }
     }
 
-    fun hasCandidateOwnerFirebaseUser(): Boolean {
+    open fun hasCandidateOwnerFirebaseUser(): Boolean {
         val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return false
         return user.email.equals(OWNER_ADMIN_EMAIL, ignoreCase = true)
     }
@@ -297,13 +303,81 @@ class LicenseRepository @Inject constructor(
         runCatching { Firebase.auth.currentUser?.email }.getOrNull()
 
     /**
+     * Checks the server-authoritative zero-PII `/app_config/owner_gate` lock document.
+     * Fails closed (returns [OwnerGateStatus.UnavailableOrOffline]) whenever offline or unreachable
+     * so unauthenticated customer devices never prompt secret Google Sign-In offline or while locked.
+     */
+    open suspend fun fetchOwnerGateStatus(): OwnerGateStatus = withContext(Dispatchers.IO) {
+        val gateRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_OWNER_GATE)
+        try {
+            val snap = withTimeoutOrNull(AUTH_VERIFY_TIMEOUT_MS) {
+                gateRef.get(Source.SERVER).await()
+            } ?: return@withContext OwnerGateStatus.UnavailableOrOffline
+
+            if (!snap.exists()) {
+                OwnerGateStatus.Unlocked
+            } else {
+                val active = snap.getBoolean("ownerSessionActive") ?: true
+                if (active) OwnerGateStatus.LockedByActiveAdmin else OwnerGateStatus.Unlocked
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val firestoreErr = generateSequence(e as Throwable) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreErr != null) {
+                handleFirestoreError(firestoreErr, OperationType.GET, "$COLLECTION_APP_CONFIG/$DOC_OWNER_GATE")
+            }
+            OwnerGateStatus.UnavailableOrOffline
+        }
+    }
+
+    /**
+     * Locks (`active = true`) or unlocks (`active = false`) the global `/app_config/owner_gate` document.
+     * Must be invoked while the verified owner Firebase Auth session is active (`isOwnerAdmin()`).
+     */
+    open suspend fun setOwnerGateLock(active: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        val gatePath = "$COLLECTION_APP_CONFIG/$DOC_OWNER_GATE"
+        try {
+            val saved = withTimeoutOrNull(AUTH_VERIFY_TIMEOUT_MS) {
+                db.collection(COLLECTION_APP_CONFIG)
+                    .document(DOC_OWNER_GATE)
+                    .set(
+                        mapOf(
+                            "ownerSessionActive" to active,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    .await()
+                true
+            } ?: return@withContext Result.failure(
+                LicenseActivationException("تعذر تحديث حالة قفل بوابة الإدارة على الخادم.")
+            )
+            if (saved) Result.success(Unit) else Result.failure(LicenseActivationException("تعذر تحديث حالة قفل الإدارة."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val firestoreErr = generateSequence(e as Throwable) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreErr != null) {
+                handleFirestoreError(firestoreErr, OperationType.WRITE, gatePath)
+            } else {
+                handleFirestoreError(e, OperationType.WRITE, gatePath)
+            }
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Multi-factor server-trusted owner authorization check:
      * 1. Live FirebaseAuth user present
      * 2. Verified email matches designated owner identity
      * 3. Live Firebase ID token check (`getIdToken(forceRefresh)`) + custom claims check
      * 4. Server-authoritative `/app_config/owner_registry` (`Source.SERVER`) verifying pinned UID & active == true
      */
-    suspend fun verifyServerOwnerSession(
+    open suspend fun verifyServerOwnerSession(
         forceRefreshToken: Boolean,
         allowBootstrapRegistry: Boolean
     ): OwnerSessionVerificationResult = withContext(Dispatchers.IO) {
@@ -425,7 +499,7 @@ class LicenseRepository @Inject constructor(
         }
     }
 
-    fun observeAllCloudLicenses(): Flow<Result<List<CloudLicenseRecord>>> = callbackFlow {
+    open fun observeAllCloudLicenses(): Flow<Result<List<CloudLicenseRecord>>> = callbackFlow {
         if (!hasCandidateOwnerFirebaseUser()) {
             trySend(Result.failure(LicenseActivationException(GENERIC_UNAUTHORIZED_MESSAGE)))
             awaitClose {}
@@ -480,7 +554,7 @@ class LicenseRepository @Inject constructor(
         awaitClose { registration.remove() }
     }
 
-    fun observeAdminAuditLogs(): Flow<Result<List<AdminAuditLogRecord>>> = callbackFlow {
+    open fun observeAdminAuditLogs(): Flow<Result<List<AdminAuditLogRecord>>> = callbackFlow {
         if (!hasCandidateOwnerFirebaseUser()) {
             trySend(Result.failure(LicenseActivationException(GENERIC_UNAUTHORIZED_MESSAGE)))
             awaitClose {}
@@ -517,7 +591,7 @@ class LicenseRepository @Inject constructor(
         awaitClose { registration.remove() }
     }
 
-    suspend fun generateCloudLicenseKey(
+    open suspend fun generateCloudLicenseKey(
         note: String = "",
         licenseType: LicenseTypeOption = LicenseTypeOption.PERMANENT
     ): Result<CloudLicenseRecord> = withContext(Dispatchers.IO) {
@@ -605,7 +679,7 @@ class LicenseRepository @Inject constructor(
         }
     }
 
-    suspend fun setLicenseRevoked(licenseKey: String, revoked: Boolean): Result<Unit> =
+    open suspend fun setLicenseRevoked(licenseKey: String, revoked: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             val verification = verifyServerOwnerSession(
                 forceRefreshToken = false,
@@ -662,7 +736,7 @@ class LicenseRepository @Inject constructor(
             }
         }
 
-    suspend fun deleteUnusedCloudLicense(licenseKey: String): Result<Unit> =
+    open suspend fun deleteUnusedCloudLicense(licenseKey: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             val verification = verifyServerOwnerSession(
                 forceRefreshToken = false,
@@ -709,13 +783,23 @@ class LicenseRepository @Inject constructor(
             }
         }
 
-    suspend fun recordOwnerAuthAudit(uid: String, email: String) {
+    open suspend fun recordOwnerAuthAudit(uid: String, email: String) {
         appendAuditLog(
             uid = uid,
             email = email,
             action = "OWNER_AUTH_VERIFIED",
             licenseKey = null,
             details = "تم التحقق من جلسة المالك وفتح لوحة الإدارة"
+        )
+    }
+
+    open suspend fun recordOwnerSignOutAudit(uid: String, email: String) {
+        appendAuditLog(
+            uid = uid,
+            email = email,
+            action = "OWNER_SIGN_OUT",
+            licenseKey = null,
+            details = "تم إنهاء جلسة المالك وإتاحة تسجيل الدخول مجدداً"
         )
     }
 
@@ -756,6 +840,7 @@ class LicenseRepository @Inject constructor(
         const val COLLECTION_LICENSES = "licenses"
         const val COLLECTION_APP_CONFIG = "app_config"
         const val DOC_OWNER_REGISTRY = "owner_registry"
+        const val DOC_OWNER_GATE = "owner_gate"
         const val COLLECTION_ADMIN_AUDIT_LOGS = "admin_audit_logs"
         const val OWNER_ADMIN_EMAIL = "garmarmar293@gmail.com"
         const val OWNER_ROLE_VALUE = "SUPER_OWNER"

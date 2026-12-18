@@ -143,6 +143,24 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    function isValidOwnerGate(data) {
+      return data.keys().hasAll(['ownerSessionActive', 'updatedAt']) &&
+             data.keys().hasOnly(['ownerSessionActive', 'updatedAt']) &&
+             data.ownerSessionActive is bool &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // Zero-PII global gate indicating whether the verified owner currently holds an active admin session.
+    // Single-doc get is readable pre-auth so customer phones stay silent while locked; writes are owner-only.
+    match /app_config/owner_gate {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isOwnerAdmin() &&
+                               isValidOwnerGate(incoming());
+      allow delete: if false;
+    }
+
     match /licenses/{licenseKey} {
       // Only the verified owner account can list/monitor all license keys
       allow list: if isOwnerAdmin();
