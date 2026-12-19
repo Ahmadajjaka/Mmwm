@@ -21,12 +21,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+sealed interface OwnerGateLockUiState {
+    data object Unknown : OwnerGateLockUiState
+    data object Syncing : OwnerGateLockUiState
+    data object LockedOnServer : OwnerGateLockUiState
+    data object UnlockedOnServer : OwnerGateLockUiState
+    data class Error(val message: String) : OwnerGateLockUiState
+}
+
 data class LicenseAdminUiState(
     val isOwnerVerified: Boolean = false,
     val signedInEmail: String? = null,
     val showSecretAuthDialog: Boolean = false,
     val openConsoleFromLockScreen: Boolean = false,
     val openConsoleAfterMenuVerification: Boolean = false,
+    val ownerGateLockState: OwnerGateLockUiState = OwnerGateLockUiState.Unknown,
     val isAuthBusy: Boolean = false,
     val isLoadingList: Boolean = false,
     val isLoadingAuditLogs: Boolean = false,
@@ -69,9 +78,16 @@ class LicenseAdminViewModel @Inject constructor(
             val wasVerified = _uiState.value.isOwnerVerified
 
             if (authRepository.getCurrentFirebaseUser() == null) {
+                if (_uiState.value.showSecretAuthDialog) {
+                    val gateStatus = licenseRepository.fetchOwnerGateStatus()
+                    if (gateStatus != OwnerGateStatus.Unlocked) {
+                        dismissSecretAuthDialog()
+                    }
+                }
                 evictOwnerSession(
                     signOutFirebase = false,
-                    alertMessage = if (wasVerified) "تم إنهاء جلسة الإدارة." else null
+                    alertMessage = if (wasVerified) "تم إنهاء جلسة الإدارة." else null,
+                    preserveDialog = _uiState.value.showSecretAuthDialog
                 )
                 return@launch
             }
@@ -84,11 +100,6 @@ class LicenseAdminViewModel @Inject constructor(
             ) {
                 is OwnerSessionVerificationResult.Authorized -> {
                     verifiedOwnerUid = check.uid
-                    if (!ownerGateLockConfirmed) {
-                        if (licenseRepository.setOwnerGateLock(active = true).isSuccess) {
-                            ownerGateLockConfirmed = true
-                        }
-                    }
                     _uiState.update { state ->
                         state.copy(
                             isOwnerVerified = true,
@@ -97,6 +108,7 @@ class LicenseAdminViewModel @Inject constructor(
                         )
                     }
                     startListeningAll()
+                    ensureOwnerGateLocked(forceWrite = !ownerGateLockConfirmed)
                 }
                 is OwnerSessionVerificationResult.NoActiveSession -> {
                     evictOwnerSession(
@@ -141,11 +153,6 @@ class LicenseAdminViewModel @Inject constructor(
                 ) {
                     is OwnerSessionVerificationResult.Authorized -> {
                         verifiedOwnerUid = check.uid
-                        if (!ownerGateLockConfirmed) {
-                            if (licenseRepository.setOwnerGateLock(active = true).isSuccess) {
-                                ownerGateLockConfirmed = true
-                            }
-                        }
                         startListeningAll()
                         _uiState.update {
                             it.copy(
@@ -156,6 +163,7 @@ class LicenseAdminViewModel @Inject constructor(
                                 openConsoleAfterMenuVerification = if (!fromLockScreen) true else it.openConsoleAfterMenuVerification
                             )
                         }
+                        ensureOwnerGateLocked(forceWrite = !ownerGateLockConfirmed)
                     }
                     is OwnerSessionVerificationResult.UnauthorizedAccount,
                     is OwnerSessionVerificationResult.NoActiveSession -> {
@@ -262,11 +270,9 @@ class LicenseAdminViewModel @Inject constructor(
                     ) {
                         is OwnerSessionVerificationResult.Authorized -> {
                             verifiedOwnerUid = check.uid
-                            if (licenseRepository.setOwnerGateLock(active = true).isSuccess) {
-                                ownerGateLockConfirmed = true
-                            }
                             val openFromLock = pendingFromLockScreen
                             pendingFromLockScreen = false
+                            ensureOwnerGateLocked(forceWrite = true)
                             licenseRepository.recordOwnerAuthAudit(check.uid, check.email)
                             _uiState.update {
                                 it.copy(
@@ -457,11 +463,69 @@ class LicenseAdminViewModel @Inject constructor(
         _uiState.update { it.copy(errorMessage = null, statusMessage = null) }
     }
 
+    fun retryLockOwnerGate() {
+        if (!_uiState.value.isOwnerVerified) return
+        viewModelScope.launch {
+            ensureOwnerGateLocked(forceWrite = true)
+        }
+    }
+
+    fun recheckOwnerGateStatus() {
+        if (!_uiState.value.isOwnerVerified) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(ownerGateLockState = OwnerGateLockUiState.Syncing) }
+            when (licenseRepository.fetchOwnerGateStatus()) {
+                OwnerGateStatus.LockedByActiveAdmin -> {
+                    ownerGateLockConfirmed = true
+                    _uiState.update { it.copy(ownerGateLockState = OwnerGateLockUiState.LockedOnServer) }
+                }
+                OwnerGateStatus.Unlocked -> {
+                    ownerGateLockConfirmed = false
+                    ensureOwnerGateLocked(forceWrite = true)
+                }
+                OwnerGateStatus.UnavailableOrOffline -> {
+                    ownerGateLockConfirmed = false
+                    _uiState.update {
+                        it.copy(
+                            ownerGateLockState = OwnerGateLockUiState.Error(
+                                "تعذر قراءة حالة قفل البوابة من الخادم. تحقق من اتصال الإنترنت."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureOwnerGateLocked(forceWrite: Boolean) {
+        if (!forceWrite && ownerGateLockConfirmed) return
+        _uiState.update { it.copy(ownerGateLockState = OwnerGateLockUiState.Syncing) }
+        withContext(NonCancellable) {
+            val result = licenseRepository.setOwnerGateLock(active = true)
+            result.onSuccess {
+                ownerGateLockConfirmed = true
+                _uiState.update { it.copy(ownerGateLockState = OwnerGateLockUiState.LockedOnServer) }
+            }.onFailure { err ->
+                ownerGateLockConfirmed = false
+                _uiState.update {
+                    it.copy(
+                        ownerGateLockState = OwnerGateLockUiState.Error(
+                            err.message ?: "تعذر تأكيد قفل بوابة الدخول على الخادم."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     private suspend fun evictOwnerSession(
         signOutFirebase: Boolean,
-        alertMessage: String?
+        alertMessage: String?,
+        preserveDialog: Boolean = false
     ) {
-        pendingFromLockScreen = false
+        if (!preserveDialog) {
+            pendingFromLockScreen = false
+        }
         ownerGateLockConfirmed = false
         verifiedOwnerUid = null
         secretGateCheckJob?.cancel()
@@ -478,9 +542,10 @@ class LicenseAdminViewModel @Inject constructor(
                 togglingRevokeKey = null,
                 isOwnerVerified = false,
                 signedInEmail = null,
-                showSecretAuthDialog = false,
+                showSecretAuthDialog = if (preserveDialog) it.showSecretAuthDialog else false,
                 openConsoleFromLockScreen = false,
                 openConsoleAfterMenuVerification = false,
+                ownerGateLockState = OwnerGateLockUiState.Unknown,
                 unauthorizedAlertMessage = alertMessage ?: it.unauthorizedAlertMessage
             )
         }

@@ -49,6 +49,7 @@ import com.example.ui.theme.MamoAccountingTheme
 import com.example.ui.viewmodel.AuthGateState
 import com.example.ui.viewmodel.LicenseAdminUiState
 import com.example.ui.viewmodel.LicenseAdminViewModel
+import com.example.ui.viewmodel.OwnerGateLockUiState
 import com.example.ui.viewmodel.SessionViewModel
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -753,5 +754,149 @@ class LicenseGateAndSecurityRobolectricTest {
         val signOutIdx = events.indexOf("FIREBASE_SIGN_OUT")
         assertTrue("Expected SET_OWNER_GATE:false before FIREBASE_SIGN_OUT, got $events", unlockIdx in 0 until signOutIdx)
         assertEquals(OwnerGateStatus.Unlocked, simulatedGateStatus)
+    }
+
+    @Test
+    fun ownerGateStatusBanner_displaysLockedAndErrorStates_andTriggersActions() {
+        var recheckClicks = 0
+        var retryClicks = 0
+        val lockState = androidx.compose.runtime.mutableStateOf<OwnerGateLockUiState>(
+            OwnerGateLockUiState.LockedOnServer
+        )
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                LicenseAdminScreen(
+                    uiState = LicenseAdminUiState(
+                        isOwnerVerified = true,
+                        signedInEmail = LicenseRepository.OWNER_ADMIN_EMAIL,
+                        ownerGateLockState = lockState.value
+                    ),
+                    onBack = {},
+                    onGenerateLicense = { _, _ -> },
+                    onDeleteUnusedLicense = {},
+                    onRetryLockGate = { retryClicks++ },
+                    onRecheckGate = { recheckClicks++ }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("owner_gate_status_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("owner_gate_recheck_btn").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("owner_gate_retry_lock_btn").assertDoesNotExist()
+        assertEquals(1, recheckClicks)
+
+        composeRule.runOnUiThread {
+            lockState.value = OwnerGateLockUiState.Error("تعذر الاتصال بالخادم")
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("تعذر الاتصال بالخادم").assertIsDisplayed()
+        composeRule.onNodeWithTag("owner_gate_retry_lock_btn").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("owner_gate_recheck_btn").assertDoesNotExist()
+        assertEquals(1, retryClicks)
+    }
+
+    @Test
+    fun licenseAdminViewModel_autoDismissesOpenDialogWhenGateLocksOrOffline_andRecoversFromLockFailure() {
+        val firestore = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+        var simulatedGateStatus: OwnerGateStatus = OwnerGateStatus.Unlocked
+        var simulatedCandidateOwner = false
+        var simulatedLockResult: Result<Unit> = Result.success(Unit)
+        var simulatedSessionResult: OwnerSessionVerificationResult = OwnerSessionVerificationResult.NoActiveSession
+
+        val fakeAuthRepo = object : AuthRepository(
+            context = context,
+            db = db,
+            userDao = db.userDao(),
+            inventoryDao = db.inventoryDao(),
+            exchangeRateDao = db.exchangeRateDao(),
+            systemDao = db.systemDao(),
+            localAlertNotifier = LocalAlertNotifier.noop()
+        ) {
+            override fun getCurrentFirebaseUser(): FirebaseUser? = null
+
+            override suspend fun signOutFirebase() = Unit
+        }
+
+        val fakeLicenseRepo = object : LicenseRepository(firestore, vault) {
+            override fun hasCandidateOwnerFirebaseUser(): Boolean = simulatedCandidateOwner
+
+            override suspend fun fetchOwnerGateStatus(): OwnerGateStatus = simulatedGateStatus
+
+            override suspend fun setOwnerGateLock(active: Boolean): Result<Unit> {
+                if (active) {
+                    if (simulatedLockResult.isSuccess) {
+                        simulatedGateStatus = OwnerGateStatus.LockedByActiveAdmin
+                    }
+                    return simulatedLockResult
+                }
+                simulatedGateStatus = OwnerGateStatus.Unlocked
+                return Result.success(Unit)
+            }
+
+            override suspend fun verifyServerOwnerSession(
+                forceRefreshToken: Boolean,
+                allowBootstrapRegistry: Boolean
+            ): OwnerSessionVerificationResult = simulatedSessionResult
+
+            override fun observeAllCloudLicenses(): Flow<Result<List<CloudLicenseRecord>>> = emptyFlow()
+
+            override fun observeAdminAuditLogs(): Flow<Result<List<AdminAuditLogRecord>>> = emptyFlow()
+        }
+
+        val vm = LicenseAdminViewModel(fakeAuthRepo, fakeLicenseRepo)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // 1. Open dialog while Unlocked, then returning from background while Locked auto-closes it
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+        awaitCondition { vm.uiState.value.showSecretAuthDialog }
+
+        simulatedGateStatus = OwnerGateStatus.LockedByActiveAdmin
+        vm.refreshOwnerSession(forceTokenRefresh = true)
+        awaitCondition { !vm.uiState.value.showSecretAuthDialog }
+        assertFalse(vm.uiState.value.showSecretAuthDialog)
+
+        // 2. Open dialog while Unlocked, then returning from background while Offline auto-closes it
+        simulatedGateStatus = OwnerGateStatus.Unlocked
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+        awaitCondition { vm.uiState.value.showSecretAuthDialog }
+
+        simulatedGateStatus = OwnerGateStatus.UnavailableOrOffline
+        vm.refreshOwnerSession(forceTokenRefresh = true)
+        awaitCondition { !vm.uiState.value.showSecretAuthDialog }
+        assertFalse(vm.uiState.value.showSecretAuthDialog)
+
+        // 3. Verified owner encounters server lock failure -> Error state exposed -> Retry succeeds to LockedOnServer
+        simulatedCandidateOwner = true
+        simulatedSessionResult = OwnerSessionVerificationResult.Authorized(
+            uid = "owner_uid_pinned_01",
+            email = LicenseRepository.OWNER_ADMIN_EMAIL,
+            viaCustomClaim = false,
+            viaRegistry = true
+        )
+        simulatedLockResult = Result.failure(IllegalStateException("فشل كتابة القفل"))
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+        awaitCondition {
+            vm.uiState.value.isOwnerVerified && vm.uiState.value.ownerGateLockState is OwnerGateLockUiState.Error
+        }
+        assertEquals(
+            "فشل كتابة القفل",
+            (vm.uiState.value.ownerGateLockState as OwnerGateLockUiState.Error).message
+        )
+
+        simulatedLockResult = Result.success(Unit)
+        vm.retryLockOwnerGate()
+        awaitCondition { vm.uiState.value.ownerGateLockState == OwnerGateLockUiState.LockedOnServer }
+        assertEquals(OwnerGateStatus.LockedByActiveAdmin, simulatedGateStatus)
+
+        // 4. Rechecking when server was unlocked externally automatically re-locks
+        simulatedGateStatus = OwnerGateStatus.Unlocked
+        vm.recheckOwnerGateStatus()
+        awaitCondition {
+            vm.uiState.value.ownerGateLockState == OwnerGateLockUiState.LockedOnServer &&
+                simulatedGateStatus == OwnerGateStatus.LockedByActiveAdmin
+        }
     }
 }

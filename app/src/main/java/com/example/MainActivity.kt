@@ -324,7 +324,9 @@ class MainActivity : FragmentActivity() {
                                         onGenerateLicense = { note, type -> licenseAdminVm.generateLicenseKey(note, type) },
                                         onToggleRevokeLicense = { key, revoked -> licenseAdminVm.setLicenseRevoked(key, revoked) },
                                         onDeleteUnusedLicense = { key -> licenseAdminVm.deleteUnusedLicense(key) },
-                                        onSignOutOwner = { licenseAdminVm.signOutOwnerSession() }
+                                        onSignOutOwner = { licenseAdminVm.signOutOwnerSession() },
+                                        onRetryLockGate = { licenseAdminVm.retryLockOwnerGate() },
+                                        onRecheckGate = { licenseAdminVm.recheckOwnerGateStatus() }
                                     )
                                 } else {
                                     val combinedError = licenseAdminState.unauthorizedAlertMessage ?: licenseError
@@ -1187,7 +1189,9 @@ private fun MainAppShell(
                             onSignOutOwner = {
                                 licenseAdminVm.signOutOwnerSession()
                                 moreSubScreen = MoreSubScreen.MENU
-                            }
+                            },
+                            onRetryLockGate = { licenseAdminVm.retryLockOwnerGate() },
+                            onRecheckGate = { licenseAdminVm.recheckOwnerGateStatus() }
                         )
                     }
                 }

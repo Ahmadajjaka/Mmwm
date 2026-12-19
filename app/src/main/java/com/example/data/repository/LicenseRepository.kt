@@ -304,8 +304,9 @@ open class LicenseRepository @Inject constructor(
 
     /**
      * Checks the server-authoritative zero-PII `/app_config/owner_gate` lock document.
-     * Fails closed (returns [OwnerGateStatus.UnavailableOrOffline]) whenever offline or unreachable
-     * so unauthenticated customer devices never prompt secret Google Sign-In offline or while locked.
+     * Strictly fails closed: returns [OwnerGateStatus.LockedByActiveAdmin] when the document
+     * is missing or active, and [OwnerGateStatus.UnavailableOrOffline] when offline/unreachable.
+     * Only an explicit `ownerSessionActive == false` document unlocks secret Google Sign-In.
      */
     open suspend fun fetchOwnerGateStatus(): OwnerGateStatus = withContext(Dispatchers.IO) {
         val gateRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_OWNER_GATE)
@@ -315,7 +316,7 @@ open class LicenseRepository @Inject constructor(
             } ?: return@withContext OwnerGateStatus.UnavailableOrOffline
 
             if (!snap.exists()) {
-                OwnerGateStatus.Unlocked
+                OwnerGateStatus.LockedByActiveAdmin
             } else {
                 val active = snap.getBoolean("ownerSessionActive") ?: true
                 if (active) OwnerGateStatus.LockedByActiveAdmin else OwnerGateStatus.Unlocked
@@ -352,7 +353,7 @@ open class LicenseRepository @Inject constructor(
                     .await()
                 true
             } ?: return@withContext Result.failure(
-                LicenseActivationException("تعذر تحديث حالة قفل بوابة الإدارة على الخادم.")
+                LicenseActivationException("انتهت مهلة الاتصال أثناء تحديث قفل بوابة الإدارة على الخادم.")
             )
             if (saved) Result.success(Unit) else Result.failure(LicenseActivationException("تعذر تحديث حالة قفل الإدارة."))
         } catch (e: CancellationException) {
@@ -363,10 +364,20 @@ open class LicenseRepository @Inject constructor(
                 .firstOrNull()
             if (firestoreErr != null) {
                 handleFirestoreError(firestoreErr, OperationType.WRITE, gatePath)
+                val friendly = when (firestoreErr.code) {
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                        "تم رفض تحديث قفل البوابة على الخادم (PERMISSION_DENIED). تحقق من قواعد الأمان أو صلاحية المالك."
+                    FirebaseFirestoreException.Code.UNAVAILABLE,
+                    FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                        "تعذر الوصول إلى خادم Firebase لتفعيل قفل البوابة. تحقق من الإنترنت وأعد المحاولة."
+                    else ->
+                        "تعذر تحديث قفل البوابة على الخادم (${firestoreErr.code.name})."
+                }
+                Result.failure(LicenseActivationException(friendly))
             } else {
                 handleFirestoreError(e, OperationType.WRITE, gatePath)
+                Result.failure(LicenseActivationException("تعذر تحديث حالة قفل البوابة على الخادم."))
             }
-            Result.failure(e)
         }
     }
 

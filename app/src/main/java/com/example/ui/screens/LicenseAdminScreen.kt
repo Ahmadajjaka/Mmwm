@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -89,6 +90,7 @@ import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.LicenseAdminUiState
+import com.example.ui.viewmodel.OwnerGateLockUiState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -202,7 +204,9 @@ fun LicenseAdminScreen(
     onGenerateLicense: (String, LicenseTypeOption) -> Unit,
     onToggleRevokeLicense: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteUnusedLicense: (String) -> Unit,
-    onSignOutOwner: () -> Unit = {}
+    onSignOutOwner: () -> Unit = {},
+    onRetryLockGate: () -> Unit = {},
+    onRecheckGate: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -336,6 +340,14 @@ fun LicenseAdminScreen(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            item {
+                                OwnerGateStatusBanner(
+                                    lockState = uiState.ownerGateLockState,
+                                    onRetryLockGate = onRetryLockGate,
+                                    onRecheckGate = onRecheckGate
+                                )
+                            }
+
                             item {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -797,6 +809,128 @@ fun LicenseAdminScreen(
                 }
             }
         )
+    }
+}
+
+private data class OwnerGateBannerStyle(
+    val bg: Color,
+    val border: Color,
+    val iconTint: Color,
+    val title: String,
+    val subtitle: String
+)
+
+@Composable
+private fun OwnerGateStatusBanner(
+    lockState: OwnerGateLockUiState,
+    onRetryLockGate: () -> Unit,
+    onRecheckGate: () -> Unit
+) {
+    val errorColor = MaterialTheme.colorScheme.error
+    val style = when (lockState) {
+        OwnerGateLockUiState.LockedOnServer -> OwnerGateBannerStyle(
+            bg = DeepEmeraldAction.copy(alpha = 0.10f),
+            border = VibrantEmerald.copy(alpha = 0.45f),
+            iconTint = DeepEmeraldAction,
+            title = "بوابة الدخول مقفولة على الخادم ✓",
+            subtitle = "لن تظهر نافذة تسجيل دخول Google على أي هاتف آخر طالما أنك مسجّل دخول."
+        )
+        OwnerGateLockUiState.Syncing,
+        OwnerGateLockUiState.Unknown -> OwnerGateBannerStyle(
+            bg = MamoGlassColors.BlueTint,
+            border = MamoGlassColors.BlueRoyal.copy(alpha = 0.35f),
+            iconTint = MamoGlassColors.BlueRoyal,
+            title = "جاري تأكيد قفل البوابة على الخادم...",
+            subtitle = "يتم التحقق من منع ظهور نافذة الدخول على الهواتف الأخرى."
+        )
+        OwnerGateLockUiState.UnlockedOnServer -> OwnerGateBannerStyle(
+            bg = HeroOrangeCta.copy(alpha = 0.12f),
+            border = HeroOrangeCta.copy(alpha = 0.50f),
+            iconTint = HeroOrangeCta,
+            title = "تنبيه: البوابة غير مقفولة حالياً",
+            subtitle = "اضغط على زر التفعيل الآن لمنع ظهور نافذة الدخول على الأجهزة الأخرى."
+        )
+        is OwnerGateLockUiState.Error -> OwnerGateBannerStyle(
+            bg = errorColor.copy(alpha = 0.10f),
+            border = errorColor.copy(alpha = 0.45f),
+            iconTint = errorColor,
+            title = "تعذر تأكيد قفل البوابة على الخادم",
+            subtitle = lockState.message
+        )
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = style.bg),
+        border = BorderStroke(1.dp, style.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("owner_gate_status_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (lockState is OwnerGateLockUiState.Syncing) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = style.iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = style.iconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = style.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = style.iconTint
+                )
+                Text(
+                    text = style.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            when (lockState) {
+                is OwnerGateLockUiState.Error,
+                OwnerGateLockUiState.UnlockedOnServer -> {
+                    TextButton(
+                        onClick = onRetryLockGate,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("owner_gate_retry_lock_btn")
+                    ) {
+                        Text("تفعيل القفل", fontWeight = FontWeight.Bold)
+                    }
+                }
+                OwnerGateLockUiState.LockedOnServer -> {
+                    IconButton(
+                        onClick = onRecheckGate,
+                        modifier = Modifier.testTag("owner_gate_recheck_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "إعادة التحقق من حالة القفل",
+                            tint = style.iconTint
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
     }
 }
 
