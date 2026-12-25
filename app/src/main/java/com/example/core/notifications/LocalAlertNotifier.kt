@@ -4,7 +4,9 @@ package com.example.core.notifications
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -50,6 +52,7 @@ class LocalAlertNotifier private constructor(
         const val CHANNEL_SYSTEM_ALERTS = "mamo_alerts_channel"
         const val CHANNEL_SECURITY_ALERTS = "mamo_security_alerts_channel"
         const val CHANNEL_AI_DOWNLOADS = "mamo_ai_downloads_channel"
+        const val CHANNEL_OWNER_BROADCASTS = "mamo_owner_broadcasts_channel"
 
         const val NOTIF_ID_EXCHANGE_RATE = 1001
         const val NOTIF_ID_PERIODIC_LOW_STOCK = 1002
@@ -57,6 +60,7 @@ class LocalAlertNotifier private constructor(
 
         private const val IMMEDIATE_LOW_STOCK_BASE_ID = 2200
         private const val UNUSUAL_SECURITY_ALERT_BASE_ID = 3400
+        private const val OWNER_BROADCAST_BASE_ID = 4500
 
         fun noop(): LocalAlertNotifier =
             LocalAlertNotifier(null, null, true)
@@ -124,11 +128,21 @@ class LocalAlertNotifier private constructor(
                     "متابعة تقدم تحميل نماذج الذكاء الاصطناعي المحلية في الخلفية"
             }
 
+            val ownerBroadcastsChannel = NotificationChannel(
+                CHANNEL_OWNER_BROADCASTS,
+                "إشعارات وإعلانات الإدارة",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "إشعارات وتحديثات عامة يرسلها مالك التطبيق لجميع المستخدمين"
+                enableVibration(true)
+            }
+
             nm.createNotificationChannel(lowStockChannel)
             nm.createNotificationChannel(debtChannel)
             nm.createNotificationChannel(systemChannel)
             nm.createNotificationChannel(securityChannel)
             nm.createNotificationChannel(aiDownloadsChannel)
+            nm.createNotificationChannel(ownerBroadcastsChannel)
         }
     }
 
@@ -381,13 +395,50 @@ class LocalAlertNotifier private constructor(
         )
     }
 
+    fun notifyOwnerBroadcast(
+        broadcastId: String,
+        title: String,
+        message: String,
+        isImportant: Boolean = false
+    ) {
+        if (isNoop) return
+        val ctx = context ?: return
+        if (!hasPostNotificationPermission(ctx)) return
+        ensureChannels(ctx)
+
+        val launchIntent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentIntent = launchIntent?.let {
+            val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.getActivity(
+                ctx,
+                OWNER_BROADCAST_BASE_ID + abs(broadcastId.hashCode() % 900),
+                it,
+                piFlags
+            )
+        }
+
+        val notifId = OWNER_BROADCAST_BASE_ID + abs(broadcastId.hashCode() % 900)
+        post(
+            ctx = ctx,
+            channelId = CHANNEL_OWNER_BROADCASTS,
+            notifId = notifId,
+            title = title,
+            message = message,
+            priority = if (isImportant) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
+            contentIntent = contentIntent
+        )
+    }
+
     private fun post(
         ctx: Context,
         channelId: String,
         notifId: Int,
         title: String,
         message: String,
-        priority: Int
+        priority: Int,
+        contentIntent: PendingIntent? = null
     ) {
         if (!hasPostNotificationPermission(ctx)) return
 
@@ -395,7 +446,7 @@ class LocalAlertNotifier private constructor(
             val singleLineSummary =
                 message.lineSequence().firstOrNull().orEmpty()
 
-            val notif = NotificationCompat.Builder(ctx, channelId)
+            val builder = NotificationCompat.Builder(ctx, channelId)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(singleLineSummary)
@@ -404,11 +455,14 @@ class LocalAlertNotifier private constructor(
                 )
                 .setPriority(priority)
                 .setAutoCancel(true)
-                .build()
+
+            if (contentIntent != null) {
+                builder.setContentIntent(contentIntent)
+            }
 
             NotificationManagerCompat.from(ctx).notify(
                 notifId,
-                notif
+                builder.build()
             )
         } catch (e: SecurityException) {
             // قد تُسحب صلاحية الإشعارات أثناء التنفيذ

@@ -475,4 +475,13 @@ interface InventoryDao {
 
     @Query("SELECT * FROM stock_movements ORDER BY createdAt DESC")
     suspend fun getAllMovementsOnce(): List<StockMovementEntity>
+
+    @Query("SELECT COUNT(*) FROM products WHERE createdBy = :creatorTag")
+    suspend fun countProductsByCreator(creatorTag: String): Int
+
+    @Query("DELETE FROM products WHERE createdBy = :creatorTag")
+    suspend fun deleteProductsByCreator(creatorTag: String): Int
+
+    @Query("DELETE FROM categories WHERE createdBy = :creatorTag")
+    suspend fun deleteCategoriesByCreator(creatorTag: String): Int
 }

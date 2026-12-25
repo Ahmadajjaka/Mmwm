@@ -27,6 +27,7 @@ import com.example.data.backup.DriveAuthState
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.NotificationEntity
 import com.example.data.preferences.PreferencesRepository
+import com.example.data.repository.BroadcastRepository
 import com.example.data.repository.LicenseRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -249,11 +250,34 @@ class DailyCheckWorker @AssistedInject constructor(
     }
 }
 
+@HiltWorker
+class BroadcastPollWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val broadcastRepository: BroadcastRepository,
+    private val localAlertNotifier: LocalAlertNotifier
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        // Deliberately not gated behind license verification so every installed app
+        // receives owner announcements even outside the app or before activation.
+        runCatching {
+            val latest = broadcastRepository.fetchLatestBroadcastsOnce(limit = 10L)
+            if (latest.isNotEmpty()) {
+                broadcastRepository.processAndNotifyNewBroadcasts(localAlertNotifier, latest)
+            }
+        }
+        return Result.success()
+    }
+}
+
 object WorkScheduler {
 
     private const val AUTO_BACKUP_WORK = "mamo_auto_backup"
     private const val DAILY_CHECKS_WORK = "mamo_daily_checks"
     private const val IMMEDIATE_CLOUD_SYNC_WORK = "mamo_immediate_cloud_sync"
+    private const val BROADCAST_POLL_WORK = "mamo_broadcast_poll"
+    private const val IMMEDIATE_BROADCAST_POLL_WORK = "mamo_immediate_broadcast_poll"
 
     fun schedulePeriodicJobs(
         context: Context,
@@ -280,6 +304,46 @@ object WorkScheduler {
             ExistingPeriodicWorkPolicy.KEEP,
             dailyCheckRequest
         )
+
+        scheduleBroadcastPolling(context)
+    }
+
+    fun scheduleBroadcastPolling(context: Context) {
+        runCatching {
+            val wm = WorkManager.getInstance(context)
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val pollRequest = PeriodicWorkRequestBuilder<BroadcastPollWorker>(
+                15,
+                TimeUnit.MINUTES
+            )
+                .setConstraints(constraints)
+                .build()
+
+            wm.enqueueUniquePeriodicWork(
+                BROADCAST_POLL_WORK,
+                ExistingPeriodicWorkPolicy.KEEP,
+                pollRequest
+            )
+        }
+    }
+
+    fun triggerImmediateBroadcastPoll(context: Context) {
+        runCatching {
+            val wm = WorkManager.getInstance(context)
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val req = OneTimeWorkRequestBuilder<BroadcastPollWorker>()
+                .setConstraints(constraints)
+                .build()
+            wm.enqueueUniqueWork(
+                IMMEDIATE_BROADCAST_POLL_WORK,
+                ExistingWorkPolicy.KEEP,
+                req
+            )
+        }
     }
 
     fun scheduleAutoBackup(

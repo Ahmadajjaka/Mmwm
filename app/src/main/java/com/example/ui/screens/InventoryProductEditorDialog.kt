@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
@@ -85,6 +86,8 @@ import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.preferences.AppPreferences
 import com.example.domain.engine.CurrencyConverter
+import com.example.domain.engine.LocalPriceSuggestion
+import com.example.domain.engine.LocalPriceSuggestionEngine
 import com.example.domain.engine.ProfitEngine
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.SupportedProductUnits
@@ -109,7 +112,8 @@ internal fun ProductEditorDialog(
     prefs: AppPreferences,
     onSave: (ProductEntity, Boolean) -> Unit,
     onDismiss: () -> Unit,
-    onPrintPriceLabel: ((ProductEntity) -> Unit)? = null
+    onPrintPriceLabel: ((ProductEntity) -> Unit)? = null,
+    referenceProducts: List<ProductEntity> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -146,6 +150,42 @@ internal fun ProductEditorDialog(
     var imageError by remember { mutableStateOf<String?>(null) }
     var showScanner by remember { mutableStateOf(false) }
     var showOcrScanner by remember { mutableStateOf(false) }
+    var aiSuggestion by remember { mutableStateOf<LocalPriceSuggestion?>(null) }
+    var selectedAiTierId by remember { mutableStateOf("BALANCED") }
+    var aiPriceNotice by remember { mutableStateOf<String?>(null) }
+
+    fun recomputeAiSuggestion() {
+        val costVal = purchasePrice.toDoubleOrNull() ?: 0.0
+        if (costVal <= 0.0) {
+            aiSuggestion = null
+            aiPriceNotice = "أدخل سعر الشراء أولاً ليقترح الذكاء المحلي سعر المبيع والجملة."
+            return
+        }
+        val catName = categories.firstOrNull { it.id == selectedCatId }?.name.orEmpty()
+        val result = LocalPriceSuggestionEngine.suggestPrices(
+            productName = name,
+            categoryId = selectedCatId,
+            categoryName = catName,
+            purchasePrice = costVal,
+            purchaseCurrency = purchaseCurrency,
+            retailCurrency = retailCurrency,
+            wholesaleCurrency = wholesaleCurrency,
+            exchangeRate = rate,
+            referenceProducts = referenceProducts,
+            profitFormulaMode = prefs.profitFormulaMode,
+            excludeProductId = initial?.id
+        )
+        aiSuggestion = result
+        selectedAiTierId = result?.recommendedTierId ?: "BALANCED"
+        aiPriceNotice = null
+    }
+
+    fun formatCleanPrice(value: Double, currency: CurrencyCode): String {
+        return when (currency) {
+            CurrencyCode.SYP -> String.format(Locale.US, "%.0f", value)
+            CurrencyCode.USD -> String.format(Locale.US, "%.2f", value)
+        }
+    }
 
     fun runImageOptimization(
         source: Uri,
@@ -530,8 +570,48 @@ internal fun ProductEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CurrencySwitchRow(selected = retailCurrency, onSelect = { retailCurrency = it })
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "الأسعار (الشراء • المبيع • الجملة)",
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF12183A),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            CurrencySwitchRow(
+                                selected = retailCurrency,
+                                onSelect = { newCurr ->
+                                    purchaseCurrency = newCurr
+                                    retailCurrency = newCurr
+                                    wholesaleCurrency = newCurr
+                                    if (aiSuggestion != null) {
+                                        recomputeAiSuggestion()
+                                    }
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = purchasePrice,
+                                    onValueChange = {
+                                        purchasePrice = it
+                                        val cost = it.toDoubleOrNull() ?: 0.0
+                                        val pct = profitPctText.toDoubleOrNull() ?: 0.0
+                                        if (cost > 0.0) {
+                                            val costInRetail = CurrencyConverter.convert(cost, purchaseCurrency, retailCurrency, rate)
+                                            val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
+                                            retailPrice = formatCleanPrice(calcSell, retailCurrency)
+                                        }
+                                        if (aiSuggestion != null) {
+                                            recomputeAiSuggestion()
+                                        }
+                                    },
+                                    label = { Text("الشراء", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).testTag("product_purchase_price_input")
+                                )
                                 OutlinedTextField(
                                     value = retailPrice,
                                     onValueChange = {
@@ -539,21 +619,232 @@ internal fun ProductEditorDialog(
                                         val sell = it.toDoubleOrNull() ?: 0.0
                                         val costUsd = CurrencyConverter.toUsd(purchasePrice.toDoubleOrNull() ?: 0.0, purchaseCurrency, rate)
                                         val sellUsd = CurrencyConverter.toUsd(sell, retailCurrency, rate)
-                                        val pct = ProfitEngine.calculateProfitPercent(costUsd, sellUsd, prefs.profitFormulaMode)
-                                        profitPctText = String.format(Locale.US, "%.1f", pct)
+                                        if (costUsd > 0.0) {
+                                            val pct = ProfitEngine.calculateProfitPercent(costUsd, sellUsd, prefs.profitFormulaMode)
+                                            profitPctText = String.format(Locale.US, "%.1f", pct)
+                                        }
                                     },
-                                    label = { Text("السعر (${retailCurrency.symbolAr})") },
+                                    label = { Text("المبيع", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f).testTag("product_retail_price_input")
                                 )
                                 OutlinedTextField(
+                                    value = wholesalePrice,
+                                    onValueChange = { wholesalePrice = it },
+                                    label = { Text("الجملة", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).testTag("product_wholesale_price_input")
+                                )
+                            }
+
+                            // On-device Local AI Pricing Assistant
+                            OutlinedButton(
+                                onClick = { recomputeAiSuggestion() },
+                                border = BorderStroke(1.2.dp, DeepEmeraldAction.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0xFFECFDF5),
+                                    contentColor = DeepEmeraldAction
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("product_ai_suggest_price_btn")
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("اقتراح المبيع والجملة (ذكاء محلي)", fontWeight = FontWeight.Bold)
+                            }
+
+                            aiPriceNotice?.let { notice ->
+                                Text(
+                                    text = notice,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.testTag("product_ai_price_notice")
+                                )
+                            }
+
+                            aiSuggestion?.let { suggestion ->
+                                val activeTier = suggestion.tiers.firstOrNull { it.id == selectedAiTierId }
+                                    ?: suggestion.recommended
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFFF0FDF4),
+                                    border = BorderStroke(1.dp, DeepEmeraldAction.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("product_ai_suggestion_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = suggestion.sourceLabelAr,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF065F46),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            StatusPill(
+                                                label = suggestion.confidenceLabelAr,
+                                                containerColor = DeepEmeraldAction,
+                                                contentColor = Color.White
+                                            )
+                                        }
+                                        Text(
+                                            text = suggestion.reasonAr,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF334155)
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            suggestion.tiers.forEach { tier ->
+                                                val selected = tier.id == activeTier.id
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { selectedAiTierId = tier.id },
+                                                    label = {
+                                                        Text(
+                                                            tier.labelAr,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            maxLines = 1
+                                                        )
+                                                    },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = DeepEmeraldAction,
+                                                        selectedLabelColor = Color.White
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("product_ai_tier_${tier.id.lowercase(Locale.US)}")
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color.White,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(8.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    Text("المبيع المقترح", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                                    Text(
+                                                        "${formatCleanPrice(activeTier.retailPrice, retailCurrency)} ${retailCurrency.symbolAr}",
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color(0xFF12183A)
+                                                    )
+                                                    Text(
+                                                        "ربح ${String.format(Locale.US, "%.1f", activeTier.retailMarginPercent)}%",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = DeepEmeraldAction
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color.White,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(8.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    Text("الجملة المقترح", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                                    Text(
+                                                        "${formatCleanPrice(activeTier.wholesalePrice, wholesaleCurrency)} ${wholesaleCurrency.symbolAr}",
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color(0xFF12183A)
+                                                    )
+                                                    Text(
+                                                        "ربح ${String.format(Locale.US, "%.1f", activeTier.wholesaleMarginPercent)}%",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = HeroOrangeCta
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                retailPrice = formatCleanPrice(activeTier.retailPrice, retailCurrency)
+                                                wholesalePrice = formatCleanPrice(activeTier.wholesalePrice, wholesaleCurrency)
+                                                profitPctText = String.format(Locale.US, "%.1f", activeTier.retailMarginPercent)
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = DeepEmeraldAction,
+                                                contentColor = Color.White
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("product_ai_apply_price_btn")
+                                        ) {
+                                            Text("تطبيق الأسعار المقترحة", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
                                     value = qty,
                                     onValueChange = { qty = it },
-                                    label = { Text("الكمية ($retailUnit)") },
+                                    label = { Text("الكمية ($retailUnit)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f).testTag("product_qty_input")
+                                )
+                                OutlinedTextField(
+                                    value = profitPctText,
+                                    onValueChange = {
+                                        profitPctText = it
+                                        val pct = it.toDoubleOrNull() ?: 0.0
+                                        val costInRetail = CurrencyConverter.convert(
+                                            purchasePrice.toDoubleOrNull() ?: 0.0,
+                                            purchaseCurrency,
+                                            retailCurrency,
+                                            rate
+                                        )
+                                        val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
+                                        retailPrice = formatCleanPrice(calcSell, retailCurrency)
+                                    },
+                                    label = { Text("الربح %", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).testTag("product_profit_pct_input")
+                                )
+                                OutlinedTextField(
+                                    value = minAlert,
+                                    onValueChange = { minAlert = it },
+                                    label = { Text("التنبيه", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -641,62 +932,6 @@ internal fun ProductEditorDialog(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.fillMaxWidth()
                             )
-
-                            Text("سعر الشراء وعملته:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                            CurrencySwitchRow(selected = purchaseCurrency, onSelect = { purchaseCurrency = it })
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = purchasePrice,
-                                    onValueChange = {
-                                        purchasePrice = it
-                                        val cost = it.toDoubleOrNull() ?: 0.0
-                                        val pct = profitPctText.toDoubleOrNull() ?: 0.0
-                                        val costInRetail = CurrencyConverter.convert(cost, purchaseCurrency, retailCurrency, rate)
-                                        val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
-                                        retailPrice = String.format(Locale.US, "%.2f", calcSell)
-                                    },
-                                    label = { Text("سعر الشراء") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.weight(1.2f).testTag("product_purchase_price_input")
-                                )
-                                OutlinedTextField(
-                                    value = profitPctText,
-                                    onValueChange = {
-                                        profitPctText = it
-                                        val pct = it.toDoubleOrNull() ?: 0.0
-                                        val costInRetail = CurrencyConverter.convert(
-                                            purchasePrice.toDoubleOrNull() ?: 0.0,
-                                            purchaseCurrency,
-                                            retailCurrency,
-                                            rate
-                                        )
-                                        val calcSell = ProfitEngine.calculateSellFromPercent(costInRetail, pct, prefs.profitFormulaMode)
-                                        retailPrice = String.format(Locale.US, "%.2f", calcSell)
-                                    },
-                                    label = { Text("نسبة الربح %") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.weight(1f).testTag("product_profit_pct_input")
-                                )
-                            }
-
-                            Text("سعر الجملة وعملته:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                            CurrencySwitchRow(selected = wholesaleCurrency, onSelect = { wholesaleCurrency = it })
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = wholesalePrice,
-                                    onValueChange = { wholesalePrice = it },
-                                    label = { Text("سعر الجملة") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.weight(1.2f)
-                                )
-                                OutlinedTextField(
-                                    value = minAlert,
-                                    onValueChange = { minAlert = it },
-                                    label = { Text("حد التنبيه") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
                         }
                     }
 

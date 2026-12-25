@@ -2,17 +2,20 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.notifications.LocalAlertNotifier
 import com.example.data.repository.AppBroadcast
 import com.example.data.repository.BroadcastRepository
 import com.example.data.repository.BroadcastSeverity
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class BroadcastUiState(
@@ -25,7 +28,8 @@ data class BroadcastUiState(
 
 @HiltViewModel
 class BroadcastViewModel @Inject constructor(
-    private val broadcastRepository: BroadcastRepository
+    private val broadcastRepository: BroadcastRepository,
+    private val localAlertNotifier: LocalAlertNotifier
 ) : ViewModel() {
 
     private val _isPublishing = MutableStateFlow(false)
@@ -33,6 +37,15 @@ class BroadcastViewModel @Inject constructor(
     private val _errorMessage = MutableStateFlow<String?>(null)
 
     private val allBroadcasts: StateFlow<List<AppBroadcast>> = broadcastRepository.observeBroadcasts()
+        .onEach { list ->
+            if (list.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        broadcastRepository.processAndNotifyNewBroadcasts(localAlertNotifier, list)
+                    }
+                }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val uiState: StateFlow<BroadcastUiState> = combine(

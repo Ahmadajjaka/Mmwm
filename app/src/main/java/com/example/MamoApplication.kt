@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import com.example.core.notifications.LocalAlertNotifier
 import com.example.data.backup.BackupManager
 import com.example.data.preferences.PreferencesRepository
 import com.example.data.repository.LicenseRepository
@@ -39,6 +40,9 @@ class MamoApplication : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { LocalAlertNotifier.ensureChannels(this) }
+        WorkScheduler.scheduleBroadcastPolling(this)
+        WorkScheduler.triggerImmediateBroadcastPoll(this)
         appScope.launch {
             if (!licenseRepository.verifyLocalLicense()) {
                 return@launch

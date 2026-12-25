@@ -70,6 +70,12 @@ interface PartyDao {
 
     @Query("SELECT * FROM suppliers WHERE isDeleted = 0 AND currentBalanceUsd > 0.005 ORDER BY currentBalanceUsd DESC LIMIT :limit")
     suspend fun getTopPayableSuppliersOnce(limit: Int): List<SupplierEntity>
+
+    @Query("SELECT COUNT(*) FROM customers WHERE createdBy = :creatorTag")
+    suspend fun countCustomersByCreator(creatorTag: String): Int
+
+    @Query("DELETE FROM customers WHERE createdBy = :creatorTag")
+    suspend fun deleteCustomersByCreator(creatorTag: String): Int
 }
 
 @Dao
@@ -178,4 +184,22 @@ interface InvoiceDao {
 
     @Query("SELECT * FROM purchase_invoices WHERE isDeleted = 0 AND (CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%' OR COALESCE(supplierName, '') LIKE '%' || :query || '%' OR COALESCE(notes, '') LIKE '%' || :query || '%') ORDER BY createdAt DESC LIMIT :limit")
     suspend fun searchPurchaseInvoicesOnce(query: String, limit: Int): List<PurchaseInvoiceEntity>
+
+    @Query("SELECT COUNT(*) FROM sales_invoices WHERE isDeleted = 0")
+    suspend fun getActiveSalesInvoiceCountOnce(): Int
+
+    @Query("SELECT COALESCE(SUM(totalUsd), 0.0) FROM sales_invoices WHERE isDeleted = 0 AND isCancelled = 0")
+    suspend fun getTotalActiveSalesUsdOnce(): Double
+
+    @Query("SELECT COUNT(*) FROM sales_invoices WHERE createdBy = :creatorTag")
+    suspend fun countSalesInvoicesByCreator(creatorTag: String): Int
+
+    @Query("SELECT COUNT(*) FROM sales_invoice_items WHERE createdBy = :creatorTag")
+    suspend fun countSalesInvoiceItemsByCreator(creatorTag: String): Int
+
+    @Query("DELETE FROM sales_invoice_items WHERE createdBy = :creatorTag")
+    suspend fun deleteSalesInvoiceItemsByCreator(creatorTag: String): Int
+
+    @Query("DELETE FROM sales_invoices WHERE createdBy = :creatorTag")
+    suspend fun deleteSalesInvoicesByCreator(creatorTag: String): Int
 }

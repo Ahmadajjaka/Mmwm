@@ -125,6 +125,7 @@ import com.example.ui.screens.QuickExpenseDialog
 import com.example.ui.screens.computeDailyClosingSummary
 import com.example.ui.screens.computeMonthlyProductInsights
 import com.example.ui.viewmodel.BroadcastViewModel
+import com.example.ui.viewmodel.StressTestViewModel
 import com.example.ui.screens.QuickSaleDialog
 import com.example.ui.screens.RestoreAndImportScreen
 import com.example.ui.screens.SettingsScreen
@@ -208,6 +209,8 @@ class MainActivity : FragmentActivity() {
             val licenseAdminState by licenseAdminVm.uiState.collectAsStateWithLifecycle()
             val broadcastVm: BroadcastViewModel = hiltViewModel()
             val broadcastState by broadcastVm.uiState.collectAsStateWithLifecycle()
+            val stressTestVm: StressTestViewModel = hiltViewModel()
+            val stressTestState by stressTestVm.uiState.collectAsStateWithLifecycle()
             var seasonalSpec by remember { mutableStateOf(SeasonalThemeResolver.resolveCurrent()) }
             val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -348,7 +351,13 @@ class MainActivity : FragmentActivity() {
                                         onPublishBroadcast = { title, msg, sev ->
                                             broadcastVm.publishBroadcast(title, msg, sev, licenseAdminState.signedInEmail.orEmpty())
                                         },
-                                        onDeleteBroadcast = { id -> broadcastVm.deleteBroadcast(id) }
+                                        onDeleteBroadcast = { id -> broadcastVm.deleteBroadcast(id) },
+                                        stressTestState = stressTestState,
+                                        onSelectStressPreset = { stressTestVm.selectPreset(it) },
+                                        onStartStressTest = { stressTestVm.startStressTest(it) },
+                                        onCancelStressTest = { stressTestVm.cancelActiveRun() },
+                                        onRunStressBenchmarks = { stressTestVm.runBenchmarksOnly() },
+                                        onClearStressTestData = { stressTestVm.clearStressTestData() }
                                     )
                                 } else {
                                     val combinedError = licenseAdminState.unauthorizedAlertMessage ?: licenseError
@@ -497,6 +506,8 @@ private fun MainAppShell(
     val advisorVm: LocalSmartAdvisorViewModel = hiltViewModel()
     val broadcastVm: BroadcastViewModel = hiltViewModel()
     val broadcastState by broadcastVm.uiState.collectAsStateWithLifecycle()
+    val stressTestVm: StressTestViewModel = hiltViewModel()
+    val stressTestState by stressTestVm.uiState.collectAsStateWithLifecycle()
 
     val homeState by dashVm.homeState.collectAsStateWithLifecycle()
     val dashBusy by dashVm.isBusy.collectAsStateWithLifecycle()
@@ -1235,7 +1246,13 @@ private fun MainAppShell(
                             onPublishBroadcast = { title, msg, sev ->
                                 broadcastVm.publishBroadcast(title, msg, sev, licenseAdminState.signedInEmail.orEmpty())
                             },
-                            onDeleteBroadcast = { id -> broadcastVm.deleteBroadcast(id) }
+                            onDeleteBroadcast = { id -> broadcastVm.deleteBroadcast(id) },
+                            stressTestState = stressTestState,
+                            onSelectStressPreset = { stressTestVm.selectPreset(it) },
+                            onStartStressTest = { stressTestVm.startStressTest(it) },
+                            onCancelStressTest = { stressTestVm.cancelActiveRun() },
+                            onRunStressBenchmarks = { stressTestVm.runBenchmarksOnly() },
+                            onClearStressTestData = { stressTestVm.clearStressTestData() }
                         )
                     }
                 }

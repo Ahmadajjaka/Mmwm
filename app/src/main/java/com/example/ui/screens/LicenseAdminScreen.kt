@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,9 +38,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -60,15 +61,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.StressTestPreset
 import com.example.data.repository.AppBroadcast
 import com.example.data.repository.BroadcastSeverity
 import com.example.data.repository.CloudLicenseRecord
 import com.example.data.repository.LicenseTypeOption
 import com.example.ui.components.BroadcastAdminSection
+import com.example.ui.components.StressTestAdminSection
 import com.example.ui.theme.DeepEmeraldAction
 import com.example.ui.theme.HeroOrangeCta
 import com.example.ui.theme.LocalMamoColors
 import com.example.ui.viewmodel.LicenseAdminUiState
+import com.example.ui.viewmodel.StressTestUiState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -187,7 +191,13 @@ fun LicenseAdminScreen(
     broadcastStatusMessage: String? = null,
     broadcastErrorMessage: String? = null,
     onPublishBroadcast: (String, String, BroadcastSeverity) -> Unit = { _, _, _ -> },
-    onDeleteBroadcast: (String) -> Unit = {}
+    onDeleteBroadcast: (String) -> Unit = {},
+    stressTestState: StressTestUiState = StressTestUiState(),
+    onSelectStressPreset: (StressTestPreset) -> Unit = {},
+    onStartStressTest: (StressTestPreset) -> Unit = {},
+    onCancelStressTest: () -> Unit = {},
+    onRunStressBenchmarks: () -> Unit = {},
+    onClearStressTestData: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -327,7 +337,7 @@ fun LicenseAdminScreen(
                         .fillMaxSize()
                         .widthIn(max = 760.dp)
                 ) {
-                    TabRow(selectedTabIndex = selectedTab) {
+                    ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 8.dp) {
                         Tab(
                             selected = selectedTab == 0,
                             onClick = { selectedTab = 0 },
@@ -338,7 +348,7 @@ fun LicenseAdminScreen(
                         Tab(
                             selected = selectedTab == 1,
                             onClick = { selectedTab = 1 },
-                            text = { Text("سجل الإدارة (${uiState.auditLogs.size})") },
+                            text = { Text("السجل (${uiState.auditLogs.size})") },
                             icon = { Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             modifier = Modifier.testTag("license_admin_tab_audit")
                         )
@@ -348,6 +358,13 @@ fun LicenseAdminScreen(
                             text = { Text("إشعارات (${broadcasts.size})") },
                             icon = { Icon(Icons.Filled.Campaign, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             modifier = Modifier.testTag("license_admin_tab_broadcasts")
+                        )
+                        Tab(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
+                            text = { Text("التحمل") },
+                            icon = { Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.testTag("license_admin_tab_stress_test")
                         )
                     }
 
@@ -514,7 +531,7 @@ fun LicenseAdminScreen(
                                 }
                             }
                         }
-                    } else {
+                    } else if (selectedTab == 2) {
                         BroadcastAdminSection(
                             broadcasts = broadcasts,
                             isPublishing = isPublishingBroadcast,
@@ -522,6 +539,16 @@ fun LicenseAdminScreen(
                             errorMessage = broadcastErrorMessage,
                             onPublish = onPublishBroadcast,
                             onDelete = onDeleteBroadcast,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        StressTestAdminSection(
+                            uiState = stressTestState,
+                            onSelectPreset = onSelectStressPreset,
+                            onStartTest = onStartStressTest,
+                            onCancelRun = onCancelStressTest,
+                            onRunBenchmarks = onRunStressBenchmarks,
+                            onClearStressData = onClearStressTestData,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

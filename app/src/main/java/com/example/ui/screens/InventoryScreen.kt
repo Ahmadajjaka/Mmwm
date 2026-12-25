@@ -918,7 +918,8 @@ fun InventoryScreen(
                 showAddProduct = false
             },
             onDismiss = { showAddProduct = false },
-            onPrintPriceLabel = onPrintPriceLabel
+            onPrintPriceLabel = onPrintPriceLabel,
+            referenceProducts = uiState.products
         )
     }
 
