@@ -78,6 +78,9 @@ class SessionViewModel @Inject constructor(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _hasRecoverableExpiredLicense = MutableStateFlow(false)
+    val hasRecoverableExpiredLicense: StateFlow<Boolean> = _hasRecoverableExpiredLicense.asStateFlow()
+
     private var cachedHasAdmin: Boolean = false
     private val hasAdminLoaded = CompletableDeferred<Boolean>()
     private val licenseLoaded = CompletableDeferred<Boolean>()
@@ -85,6 +88,9 @@ class SessionViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val licensed = licenseRepository.verifyLocalLicense()
+            _hasRecoverableExpiredLicense.value = withContext(Dispatchers.IO) {
+                !licensed && licenseRepository.hasRecoverableExpiredLicense()
+            }
             _licenseCooldownSeconds.value = withContext(Dispatchers.IO) {
                 licenseRepository.remainingCooldownSeconds()
             }
@@ -118,7 +124,37 @@ class SessionViewModel @Inject constructor(
 
     fun pingLicensedDeviceHeartbeatIfOnline() {
         viewModelScope.launch {
-            licenseRepository.pingLicensedDeviceHeartbeatIfOnline()
+            val activeNow = licenseRepository.syncLicensedDeviceWithServerIfOnline()
+            _hasRecoverableExpiredLicense.value = withContext(Dispatchers.IO) {
+                !activeNow && licenseRepository.hasRecoverableExpiredLicense()
+            }
+            if (!activeNow && _gateState.value != AuthGateState.Splash && _gateState.value != AuthGateState.LicenseRequired) {
+                authRepository.lockSession()
+                _gateState.value = AuthGateState.LicenseRequired
+            }
+        }
+    }
+
+    fun checkRemoteLicenseRenewal() {
+        viewModelScope.launch {
+            if (_isLicenseBusy.value) return@launch
+            _isLicenseBusy.value = true
+            _licenseErrorMessage.value = null
+            val restored = licenseRepository.syncLicensedDeviceWithServerIfOnline()
+            _hasRecoverableExpiredLicense.value = withContext(Dispatchers.IO) {
+                !restored && licenseRepository.hasRecoverableExpiredLicense()
+            }
+            if (restored) {
+                _licenseCooldownSeconds.value = 0L
+                val adminExists = hasAdminLoaded.await()
+                cachedHasAdmin = adminExists
+                _hasAdmin.value = adminExists
+                _statusMessage.value = "تم التحقق من تجديد الترخيص بنجاح."
+                _gateState.value = AuthGateState.PinLogin
+            } else {
+                _licenseErrorMessage.value = "لم يتم العثور على تجديد نشط بعد. تأكد من الاتصال بالإنترنت أو أدخل مفتاحاً جديداً."
+            }
+            _isLicenseBusy.value = false
         }
     }
 
@@ -131,6 +167,7 @@ class SessionViewModel @Inject constructor(
                 .onSuccess {
                     _licenseCooldownSeconds.value = 0L
                     _licenseErrorMessage.value = null
+                    _hasRecoverableExpiredLicense.value = false
                     val adminExists = hasAdminLoaded.await()
                     cachedHasAdmin = adminExists
                     _hasAdmin.value = adminExists

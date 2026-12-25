@@ -378,6 +378,69 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         }
     }
 
+    fun updateCustomerCreditLimit(customerId: String, newLimitUsd: Double?) {
+        viewModelScope.launch {
+            val user = authRepository.activeSession.value?.user ?: return@launch
+            transactionRepository.updateCustomerCreditLimit(customerId, newLimitUsd, user.id)
+                .onSuccess {
+                    val label = if (it.creditLimitUsd == null) "تم إلغاء سقف الدين لـ ${it.name}" else "تم تحديث سقف الدين لـ ${it.name} ✓"
+                    _statusMessage.value = label
+                }
+                .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun printDailyClosingReport(
+        summary: com.example.ui.screens.DailyClosingSummary,
+        includeProfit: Boolean
+    ) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            printerManager.printThermalDailyClosing(
+                dateKey = summary.dateKey,
+                salesCount = summary.salesCount,
+                totalSalesUsd = summary.totalSalesUsd,
+                totalCollectedUsd = summary.totalCollectedUsd,
+                totalCreditAddedUsd = summary.totalCreditAddedUsd,
+                totalExpensesUsd = summary.totalExpensesUsd,
+                totalWithdrawalsUsd = summary.totalWithdrawalsUsd,
+                totalProfitUsd = summary.totalProfitUsd,
+                netCashInDrawerUsd = summary.netCashInDrawerUsd,
+                exchangeRate = summary.exchangeRate,
+                includeProfit = includeProfit,
+                prefs = prefs
+            ).onSuccess {
+                _statusMessage.value = "تمت طباعة ملخص إقفال الصندوق اليومي ✓"
+            }.onFailure {
+                _statusMessage.value = it.localizedMessage ?: "تعذرت الطباعة الحرارية"
+            }
+        }
+    }
+
+    fun shareDailyClosingPdf(
+        summary: com.example.ui.screens.DailyClosingSummary,
+        includeProfit: Boolean
+    ) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            val file = pdfGenerator.generateDailyClosingPdf(
+                dateKey = summary.dateKey,
+                salesCount = summary.salesCount,
+                totalSalesUsd = summary.totalSalesUsd,
+                totalCollectedUsd = summary.totalCollectedUsd,
+                totalCreditAddedUsd = summary.totalCreditAddedUsd,
+                totalExpensesUsd = summary.totalExpensesUsd,
+                totalWithdrawalsUsd = summary.totalWithdrawalsUsd,
+                totalProfitUsd = summary.totalProfitUsd,
+                netCashInDrawerUsd = summary.netCashInDrawerUsd,
+                exchangeRate = summary.exchangeRate,
+                includeProfit = includeProfit,
+                prefs = prefs
+            )
+            _pdfToShare.value = file
+        }
+    }
+
     fun addSupplier(
         name: String,
         phone: String?,

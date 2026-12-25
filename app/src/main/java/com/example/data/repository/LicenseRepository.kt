@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
@@ -65,17 +66,31 @@ data class CloudLicenseRecord(
     val lastSeenAtMillis: Long? = null,
     val revoked: Boolean = false,
     val revokedAtMillis: Long? = null,
-    val createdBy: String? = null
+    val createdBy: String? = null,
+    val transferCount: Int = 0,
+    val transferredAtMillis: Long? = null,
+    val renewedAtMillis: Long? = null
 ) {
     val expiresAtMillis: Long?
         get() = if (used && durationDays > 0 && activatedAtMillis != null) {
-            activatedAtMillis + durationDays.toLong() * 86_400_000L
+            activatedAtMillis + durationDays.toLong() * LicenseSecurityVault.MS_PER_DAY
         } else {
             null
         }
 
+    val daysRemaining: Int?
+        get() {
+            val exp = expiresAtMillis ?: return null
+            val rem = exp - System.currentTimeMillis()
+            if (rem <= 0L) return 0
+            return ((rem + LicenseSecurityVault.MS_PER_DAY - 1L) / LicenseSecurityVault.MS_PER_DAY).toInt()
+        }
+
     val isExpiredNow: Boolean
         get() = expiresAtMillis?.let { System.currentTimeMillis() > it } == true
+
+    val isExpiringSoon: Boolean
+        get() = used && !revoked && (daysRemaining?.let { it in 0..LicenseSecurityVault.EXPIRY_WARNING_THRESHOLD_DAYS } == true)
 }
 
 data class AdminAuditLogRecord(
@@ -102,6 +117,7 @@ sealed interface OwnerSessionVerificationResult {
 
 sealed interface OwnerGateStatus {
     data object Unlocked : OwnerGateStatus
+    data object UnlockedForOwnerDevice : OwnerGateStatus
     data object LockedByActiveAdmin : OwnerGateStatus
     data object UnavailableOrOffline : OwnerGateStatus
 }
@@ -272,26 +288,84 @@ open class LicenseRepository @Inject constructor(
         }
     }
 
+    fun hasRecoverableExpiredLicense(): Boolean {
+        val env = vault.readEnvelopeForRenewalSync() ?: return false
+        return env.expiresAtMillis > 0L &&
+            System.currentTimeMillis() > env.expiresAtMillis &&
+            isValidLicenseFormat(env.licenseKeyPlaintext)
+    }
+
     /**
-     * Non-blocking online telemetry heartbeat updating `lastSeenAt` for activated devices.
-     * Never breaks offline functionality if internet is unavailable.
+     * Non-blocking online telemetry heartbeat + zero-PII renewal/revocation sync via `/license_sync/{key}`.
+     * Safely supports already-expired local proofs so remote renewals unlock the app automatically.
+     * Returns `true` if a valid license proof is active after sync.
      */
-    suspend fun pingLicensedDeviceHeartbeatIfOnline() = withContext(Dispatchers.IO) {
-        val envelope = vault.verifyLocalProof() ?: return@withContext
-        val key = envelope.licenseKeyPlaintext.takeIf { isValidLicenseFormat(it) } ?: return@withContext
-        runCatching {
-            withTimeoutOrNull(HEARTBEAT_TIMEOUT_MS) {
-                db.collection(COLLECTION_LICENSES)
-                    .document(key)
-                    .update(
-                        mapOf(
-                            "deviceFingerprint" to envelope.deviceFingerprint,
-                            "lastSeenAt" to FieldValue.serverTimestamp()
+    open suspend fun syncLicensedDeviceWithServerIfOnline(): Boolean = withContext(Dispatchers.IO) {
+        val envelope = vault.readEnvelopeForRenewalSync() ?: return@withContext false
+        val key = envelope.licenseKeyPlaintext.takeIf { isValidLicenseFormat(it) }
+            ?: return@withContext (vault.verifyLocalProof() != null)
+        val wasExpired = envelope.expiresAtMillis > 0L && System.currentTimeMillis() > envelope.expiresAtMillis
+
+        if (!wasExpired) {
+            runCatching {
+                withTimeoutOrNull(HEARTBEAT_TIMEOUT_MS) {
+                    db.collection(COLLECTION_LICENSES)
+                        .document(key)
+                        .update(
+                            mapOf(
+                                "deviceFingerprint" to envelope.deviceFingerprint,
+                                "lastSeenAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
-                    .await()
+                        .await()
+                }
             }
         }
+
+        runCatching {
+            val syncSnap = withTimeoutOrNull(HEARTBEAT_TIMEOUT_MS) {
+                db.collection(COLLECTION_LICENSE_SYNC)
+                    .document(key)
+                    .get(Source.SERVER)
+                    .await()
+            }
+            if (syncSnap != null && syncSnap.exists()) {
+                val remoteRevoked = syncSnap.getBoolean("revoked") ?: false
+                if (remoteRevoked) {
+                    vault.revokeLocalProof()
+                    _status.value = LicenseStatus.Required
+                    return@withContext false
+                }
+                val remoteType = LicenseTypeOption.fromRaw(syncSnap.getString("licenseType"))
+                val remoteDays = (syncSnap.getLong("durationDays")?.toInt()
+                    ?: remoteType.durationDays).coerceAtLeast(0)
+                val remoteExpiresAt = syncSnap.getLong("expiresAtMillis") ?: 0L
+                val localMatchesRemote = envelope.licenseType == remoteType.name &&
+                    envelope.durationDays == remoteDays &&
+                    (remoteExpiresAt <= 0L || envelope.expiresAtMillis == remoteExpiresAt)
+                if (!localMatchesRemote) {
+                    val updated = vault.updateProofTerm(
+                        licenseType = remoteType.name,
+                        durationDays = remoteDays,
+                        serverExpiresAtMillis = remoteExpiresAt
+                    )
+                    if (updated != null) {
+                        val validNow = updated.expiresAtMillis <= 0L ||
+                            System.currentTimeMillis() <= updated.expiresAtMillis
+                        _status.value = if (validNow) LicenseStatus.Verified(updated) else LicenseStatus.Required
+                        return@withContext validNow
+                    }
+                }
+            }
+        }
+
+        val currentValid = vault.verifyLocalProof()
+        _status.value = if (currentValid != null) LicenseStatus.Verified(currentValid) else LicenseStatus.Required
+        currentValid != null
+    }
+
+    suspend fun pingLicensedDeviceHeartbeatIfOnline() {
+        syncLicensedDeviceWithServerIfOnline()
     }
 
     open fun hasCandidateOwnerFirebaseUser(): Boolean {
@@ -319,7 +393,23 @@ open class LicenseRepository @Inject constructor(
                 OwnerGateStatus.LockedByActiveAdmin
             } else {
                 val active = snap.getBoolean("ownerSessionActive") ?: true
-                if (active) OwnerGateStatus.LockedByActiveAdmin else OwnerGateStatus.Unlocked
+                if (!active) {
+                    OwnerGateStatus.Unlocked
+                } else {
+                    val pinnedFp = snap.getString("ownerDeviceFingerprint").orEmpty()
+                    val localFp = vault.readDeviceIdentity().fingerprintHash
+                    val isSameOwnerDevice = pinnedFp.length == 64 &&
+                        localFp.length == 64 &&
+                        MessageDigest.isEqual(
+                            pinnedFp.toByteArray(Charsets.US_ASCII),
+                            localFp.toByteArray(Charsets.US_ASCII)
+                        )
+                    if (isSameOwnerDevice) {
+                        OwnerGateStatus.UnlockedForOwnerDevice
+                    } else {
+                        OwnerGateStatus.LockedByActiveAdmin
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -335,21 +425,24 @@ open class LicenseRepository @Inject constructor(
     }
 
     /**
-     * Locks (`active = true`) or unlocks (`active = false`) the global `/app_config/owner_gate` document.
-     * Must be invoked while the verified owner Firebase Auth session is active (`isOwnerAdmin()`).
+     * Locks (`active = true`, pinning the owner device's SHA-256 fingerprint so wiping app storage
+     * on the owner's own phone never locks the owner out) or unlocks (`active = false`)
+     * the global `/app_config/owner_gate` document.
      */
     open suspend fun setOwnerGateLock(active: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         val gatePath = "$COLLECTION_APP_CONFIG/$DOC_OWNER_GATE"
         try {
+            val payload = buildMap<String, Any> {
+                put("ownerSessionActive", active)
+                put("updatedAt", FieldValue.serverTimestamp())
+                if (active) {
+                    put("ownerDeviceFingerprint", vault.readDeviceIdentity().fingerprintHash)
+                }
+            }
             val saved = withTimeoutOrNull(AUTH_VERIFY_TIMEOUT_MS) {
                 db.collection(COLLECTION_APP_CONFIG)
                     .document(DOC_OWNER_GATE)
-                    .set(
-                        mapOf(
-                            "ownerSessionActive" to active,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+                    .set(payload)
                     .await()
                 true
             } ?: return@withContext Result.failure(
@@ -550,7 +643,10 @@ open class LicenseRepository @Inject constructor(
                         lastSeenAtMillis = doc.getTimestamp("lastSeenAt")?.toDate()?.time,
                         revoked = doc.getBoolean("revoked") ?: false,
                         revokedAtMillis = doc.getTimestamp("revokedAt")?.toDate()?.time,
-                        createdBy = doc.getString("createdBy")
+                        createdBy = doc.getString("createdBy"),
+                        transferCount = (doc.getLong("transferCount")?.toInt() ?: 0).coerceAtLeast(0),
+                        transferredAtMillis = doc.getTimestamp("transferredAt")?.toDate()?.time,
+                        renewedAtMillis = doc.getTimestamp("renewedAt")?.toDate()?.time
                     )
                 }.sortedWith(
                     compareBy<CloudLicenseRecord> { it.revoked }
@@ -631,10 +727,19 @@ open class LicenseRepository @Inject constructor(
                         put("note", cleanNote)
                     }
                 }
-                db.collection(COLLECTION_LICENSES)
-                    .document(newKey)
-                    .set(payload)
-                    .await()
+                val batch = db.batch()
+                batch.set(db.collection(COLLECTION_LICENSES).document(newKey), payload)
+                batch.set(
+                    db.collection(COLLECTION_LICENSE_SYNC).document(newKey),
+                    mapOf(
+                        "licenseType" to licenseType.name,
+                        "durationDays" to licenseType.durationDays,
+                        "expiresAtMillis" to 0L,
+                        "revoked" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
                 true
             } ?: return@withContext Result.failure(
                 LicenseActivationException("انتهت مهلة الاتصال بالخادم أثناء توليد المفتاح.")
@@ -690,7 +795,303 @@ open class LicenseRepository @Inject constructor(
         }
     }
 
-    open suspend fun setLicenseRevoked(licenseKey: String, revoked: Boolean): Result<Unit> =
+    open suspend fun generateBatchCloudLicenseKeys(
+        count: Int,
+        notePrefix: String = "",
+        licenseType: LicenseTypeOption = LicenseTypeOption.PERMANENT
+    ): Result<List<CloudLicenseRecord>> = withContext(Dispatchers.IO) {
+        val safeCount = count.coerceIn(1, 25)
+        if (safeCount == 1) {
+            return@withContext generateCloudLicenseKey(notePrefix, licenseType).map { listOf(it) }
+        }
+        val verification = verifyServerOwnerSession(
+            forceRefreshToken = false,
+            allowBootstrapRegistry = false
+        )
+        if (verification !is OwnerSessionVerificationResult.Authorized) {
+            return@withContext Result.failure(LicenseActivationException(GENERIC_UNAUTHORIZED_MESSAGE))
+        }
+
+        val cleanPrefix = notePrefix.trim().take(185)
+        val generatedKeys = linkedSetOf<String>()
+        while (generatedKeys.size < safeCount) {
+            generatedKeys.add(generateHighEntropyLicenseKey())
+        }
+        val nowMs = System.currentTimeMillis()
+        val records = generatedKeys.mapIndexed { index, key ->
+            val note = if (cleanPrefix.isEmpty()) "" else "$cleanPrefix #${index + 1}"
+            CloudLicenseRecord(
+                key = key,
+                used = false,
+                note = note,
+                licenseType = licenseType,
+                durationDays = licenseType.durationDays,
+                revoked = false,
+                createdAtMillis = nowMs,
+                createdBy = verification.email
+            )
+        }
+
+        try {
+            val done = withTimeoutOrNull(TRANSACTION_TIMEOUT_MS) {
+                val batch = db.batch()
+                records.forEach { rec ->
+                    val payload = buildMap<String, Any> {
+                        put("used", false)
+                        put("createdAt", FieldValue.serverTimestamp())
+                        put("createdBy", verification.email)
+                        put("licenseType", licenseType.name)
+                        put("durationDays", licenseType.durationDays)
+                        put("revoked", false)
+                        if (rec.note.isNotEmpty()) {
+                            put("note", rec.note)
+                        }
+                    }
+                    batch.set(db.collection(COLLECTION_LICENSES).document(rec.key), payload)
+                    batch.set(
+                        db.collection(COLLECTION_LICENSE_SYNC).document(rec.key),
+                        mapOf(
+                            "licenseType" to licenseType.name,
+                            "durationDays" to licenseType.durationDays,
+                            "expiresAtMillis" to 0L,
+                            "revoked" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+                true
+            } ?: return@withContext Result.failure(
+                LicenseActivationException("انتهت مهلة الاتصال أثناء توليد دفعة المفاتيح.")
+            )
+            if (!done) {
+                return@withContext Result.failure(LicenseActivationException("تعذر حفظ دفعة المفاتيح."))
+            }
+
+            appendAuditLog(
+                uid = verification.uid,
+                email = verification.email,
+                action = "BATCH_GENERATE_LICENSES",
+                licenseKey = records.firstOrNull()?.key,
+                details = buildString {
+                    append("توليد دفعة من $safeCount مفاتيح (${licenseType.labelAr})")
+                    if (cleanPrefix.isNotBlank()) append(" • $cleanPrefix")
+                }
+            )
+            Result.success(records)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val firestoreErr = generateSequence(e as Throwable) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreErr != null) {
+                handleFirestoreError(firestoreErr, OperationType.WRITE, COLLECTION_LICENSES)
+                val msg = if (firestoreErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    GENERIC_UNAUTHORIZED_MESSAGE
+                } else {
+                    "فشل توليد دفعة المفاتيح (${firestoreErr.code.name})."
+                }
+                Result.failure(LicenseActivationException(msg))
+            } else {
+                handleFirestoreError(e, OperationType.WRITE, COLLECTION_LICENSES)
+                Result.failure(LicenseActivationException("حدث خطأ أثناء توليد دفعة المفاتيح."))
+            }
+        }
+    }
+
+    open suspend fun transferLicenseToNewDevice(record: CloudLicenseRecord): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val verification = verifyServerOwnerSession(
+                forceRefreshToken = false,
+                allowBootstrapRegistry = false
+            )
+            if (verification !is OwnerSessionVerificationResult.Authorized) {
+                return@withContext Result.failure(LicenseActivationException(GENERIC_UNAUTHORIZED_MESSAGE))
+            }
+            val nextTransferCount = (record.transferCount + 1).coerceIn(1, 1000)
+            val docPath = "$COLLECTION_LICENSES/${record.key}"
+            try {
+                val done = withTimeoutOrNull(TRANSACTION_TIMEOUT_MS) {
+                    val batch = db.batch()
+                    batch.update(
+                        db.collection(COLLECTION_LICENSES).document(record.key),
+                        mapOf(
+                            "used" to false,
+                            "revoked" to false,
+                            "deviceFingerprint" to FieldValue.delete(),
+                            "activatedAt" to FieldValue.delete(),
+                            "lastSeenAt" to FieldValue.delete(),
+                            "appPackage" to FieldValue.delete(),
+                            "appSignatureSha256" to FieldValue.delete(),
+                            "revokedAt" to FieldValue.delete(),
+                            "transferCount" to nextTransferCount,
+                            "transferredAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    batch.set(
+                        db.collection(COLLECTION_LICENSE_SYNC).document(record.key),
+                        mapOf(
+                            "licenseType" to record.licenseType.name,
+                            "durationDays" to record.durationDays,
+                            "expiresAtMillis" to 0L,
+                            "revoked" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    batch.commit().await()
+                    true
+                } ?: return@withContext Result.failure(
+                    LicenseActivationException("انتهت مهلة الاتصال أثناء تحرير الترخيص للنقل.")
+                )
+                if (!done) {
+                    return@withContext Result.failure(LicenseActivationException("تعذر تحرير الترخيص للنقل."))
+                }
+
+                appendAuditLog(
+                    uid = verification.uid,
+                    email = verification.email,
+                    action = "TRANSFER_RESET_LICENSE",
+                    licenseKey = record.key,
+                    details = "فك ارتباط الجهاز القديم وإتاحة إعادة التفعيل على جهاز جديد (نقل #$nextTransferCount)"
+                )
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val firestoreErr = generateSequence(e as Throwable) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreErr != null) {
+                    handleFirestoreError(firestoreErr, OperationType.WRITE, docPath)
+                    val msg = if (firestoreErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        GENERIC_UNAUTHORIZED_MESSAGE
+                    } else {
+                        "تعذر نقل الترخيص (${firestoreErr.code.name})."
+                    }
+                    Result.failure(LicenseActivationException(msg))
+                } else {
+                    handleFirestoreError(e, OperationType.WRITE, docPath)
+                    Result.failure(LicenseActivationException("حدث خطأ أثناء تحرير الترخيص للنقل."))
+                }
+            }
+        }
+
+    open suspend fun renewLicenseDuration(
+        record: CloudLicenseRecord,
+        addDays: Int,
+        upgradeToPermanent: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val verification = verifyServerOwnerSession(
+            forceRefreshToken = false,
+            allowBootstrapRegistry = false
+        )
+        if (verification !is OwnerSessionVerificationResult.Authorized) {
+            return@withContext Result.failure(LicenseActivationException(GENERIC_UNAUTHORIZED_MESSAGE))
+        }
+
+        val now = System.currentTimeMillis()
+        val newType: LicenseTypeOption
+        val newDurationDays: Int
+        val newExpiresAtMillis: Long
+
+        if (upgradeToPermanent) {
+            newType = LicenseTypeOption.PERMANENT
+            newDurationDays = 0
+            newExpiresAtMillis = 0L
+        } else {
+            val safeAddDays = addDays.coerceIn(1, 3650)
+            if (record.used && record.activatedAtMillis != null) {
+                val effectiveBaseEnd = maxOf(now, record.expiresAtMillis ?: now)
+                val targetEnd = effectiveBaseEnd + safeAddDays.toLong() * LicenseSecurityVault.MS_PER_DAY
+                val rawSpan = targetEnd - record.activatedAtMillis
+                newDurationDays = (((rawSpan + LicenseSecurityVault.MS_PER_DAY - 1L) / LicenseSecurityVault.MS_PER_DAY).toInt())
+                    .coerceIn(1, 3650)
+                newExpiresAtMillis = record.activatedAtMillis + newDurationDays.toLong() * LicenseSecurityVault.MS_PER_DAY
+            } else {
+                newDurationDays = (record.durationDays + safeAddDays).coerceIn(1, 3650)
+                newExpiresAtMillis = 0L
+            }
+            newType = when {
+                record.licenseType != LicenseTypeOption.PERMANENT -> record.licenseType
+                safeAddDays >= 365 -> LicenseTypeOption.ANNUAL
+                safeAddDays >= 180 -> LicenseTypeOption.SEMI_ANNUAL
+                safeAddDays >= 30 -> LicenseTypeOption.MONTHLY
+                else -> LicenseTypeOption.TRIAL
+            }
+        }
+
+        val docPath = "$COLLECTION_LICENSES/${record.key}"
+        try {
+            val done = withTimeoutOrNull(TRANSACTION_TIMEOUT_MS) {
+                val batch = db.batch()
+                batch.update(
+                    db.collection(COLLECTION_LICENSES).document(record.key),
+                    mapOf(
+                        "licenseType" to newType.name,
+                        "durationDays" to newDurationDays,
+                        "renewedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(
+                    db.collection(COLLECTION_LICENSE_SYNC).document(record.key),
+                    mapOf(
+                        "licenseType" to newType.name,
+                        "durationDays" to newDurationDays,
+                        "expiresAtMillis" to newExpiresAtMillis,
+                        "revoked" to record.revoked,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
+                true
+            } ?: return@withContext Result.failure(
+                LicenseActivationException("انتهت مهلة الاتصال أثناء تجديد مدة الترخيص.")
+            )
+            if (!done) {
+                return@withContext Result.failure(LicenseActivationException("تعذر تجديد مدة الترخيص."))
+            }
+
+            appendAuditLog(
+                uid = verification.uid,
+                email = verification.email,
+                action = "RENEW_LICENSE",
+                licenseKey = record.key,
+                details = if (upgradeToPermanent) {
+                    "ترقية الترخيص ${record.key} إلى ترخيص دائم (مدى الحياة)"
+                } else {
+                    "تمديد مدة الترخيص ${record.key} بمقدار +${addDays.coerceIn(1, 3650)} يوم (الإجمالي: $newDurationDays يوم)"
+                }
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val firestoreErr = generateSequence(e as Throwable) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreErr != null) {
+                handleFirestoreError(firestoreErr, OperationType.WRITE, docPath)
+                val msg = if (firestoreErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    GENERIC_UNAUTHORIZED_MESSAGE
+                } else {
+                    "تعذر تجديد الترخيص (${firestoreErr.code.name})."
+                }
+                Result.failure(LicenseActivationException(msg))
+            } else {
+                handleFirestoreError(e, OperationType.WRITE, docPath)
+                Result.failure(LicenseActivationException("حدث خطأ أثناء تجديد مدة الترخيص."))
+            }
+        }
+    }
+
+    open suspend fun setLicenseRevoked(
+        licenseKey: String,
+        revoked: Boolean,
+        licenseType: LicenseTypeOption = LicenseTypeOption.PERMANENT,
+        durationDays: Int = 0,
+        expiresAtMillis: Long = 0L
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             val verification = verifyServerOwnerSession(
                 forceRefreshToken = false,
@@ -702,15 +1103,25 @@ open class LicenseRepository @Inject constructor(
             val docPath = "$COLLECTION_LICENSES/$licenseKey"
             try {
                 val done = withTimeoutOrNull(TRANSACTION_TIMEOUT_MS) {
-                    db.collection(COLLECTION_LICENSES)
-                        .document(licenseKey)
-                        .update(
-                            mapOf(
-                                "revoked" to revoked,
-                                "revokedAt" to FieldValue.serverTimestamp()
-                            )
+                    val batch = db.batch()
+                    batch.update(
+                        db.collection(COLLECTION_LICENSES).document(licenseKey),
+                        mapOf(
+                            "revoked" to revoked,
+                            "revokedAt" to FieldValue.serverTimestamp()
                         )
-                        .await()
+                    )
+                    batch.set(
+                        db.collection(COLLECTION_LICENSE_SYNC).document(licenseKey),
+                        mapOf(
+                            "licenseType" to licenseType.name,
+                            "durationDays" to durationDays.coerceAtLeast(0),
+                            "expiresAtMillis" to expiresAtMillis.coerceAtLeast(0L),
+                            "revoked" to revoked,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    batch.commit().await()
                     true
                 } ?: return@withContext Result.failure(
                     LicenseActivationException("انتهت مهلة الاتصال أثناء تحديث حالة المفتاح.")
@@ -759,7 +1170,10 @@ open class LicenseRepository @Inject constructor(
             val docPath = "$COLLECTION_LICENSES/$licenseKey"
             try {
                 val done = withTimeoutOrNull(TRANSACTION_TIMEOUT_MS) {
-                    db.collection(COLLECTION_LICENSES).document(licenseKey).delete().await()
+                    val batch = db.batch()
+                    batch.delete(db.collection(COLLECTION_LICENSES).document(licenseKey))
+                    batch.delete(db.collection(COLLECTION_LICENSE_SYNC).document(licenseKey))
+                    batch.commit().await()
                     true
                 } ?: return@withContext Result.failure(
                     LicenseActivationException("انتهت مهلة الاتصال أثناء حذف المفتاح.")
@@ -849,6 +1263,7 @@ open class LicenseRepository @Inject constructor(
 
     companion object {
         const val COLLECTION_LICENSES = "licenses"
+        const val COLLECTION_LICENSE_SYNC = "license_sync"
         const val COLLECTION_APP_CONFIG = "app_config"
         const val DOC_OWNER_REGISTRY = "owner_registry"
         const val DOC_OWNER_GATE = "owner_gate"

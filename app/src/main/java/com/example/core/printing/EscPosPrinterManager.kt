@@ -74,6 +74,16 @@ enum class BluetoothPrinterAvailability {
     NOT_SUPPORTED
 }
 
+data class BarcodePriceLabelItem(
+    val productName: String,
+    val code: String,
+    val priceUsd: Double,
+    val priceCurrency: CurrencyCode,
+    val priceOriginal: Double,
+    val exchangeRate: Double,
+    val copies: Int = 1
+)
+
 @Singleton
 class EscPosPrinterManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -205,21 +215,47 @@ class EscPosPrinterManager @Inject constructor(
         prefs: AppPreferences
     ): Bitmap {
         val width = prefs.printerPaperWidth.pixelWidth
-        val pad = 12
+        val pad = 14
         val contentWidth = width - pad * 2
+        val is58 = prefs.printerPaperWidth == PaperWidthMm.MM_58
+
         val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = invoiceTypeface
-            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 23f else 29f
+            textSize = if (is58) 24f else 31f
             color = Color.BLACK
             isFakeBoldText = true
         }
+        val subHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 17.5f else 21f
+            color = Color.BLACK
+        }
         val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = invoiceTypeface
-            textSize = if (prefs.printerPaperWidth == PaperWidthMm.MM_58) 18.5f else 22.5f
+            textSize = if (is58) 18.5f else 22.5f
             color = Color.BLACK
+        }
+        val boldBodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 19f else 23f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val totalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 21.5f else 26.5f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val footerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 17.5f else 20.5f
+            color = Color.BLACK
+            isFakeBoldText = true
         }
 
         val dispCurr = CurrencyCode.fromCode(invoice.displayCurrency)
+        val altCurr = if (dispCurr == CurrencyCode.USD) CurrencyCode.SYP else CurrencyCode.USD
         val usdSym = prefs.usdCurrencySymbol
         val localSym = prefs.localCurrencySymbol
         val payLabel = when (invoice.paymentMethod) {
@@ -228,59 +264,152 @@ class EscPosPrinterManager @Inject constructor(
             "PARTIAL" -> "دفعة جزئية"
             else -> invoice.paymentMethod
         }
-        val lines = buildString {
-            append("${prefs.storeSubtitle}\n")
+
+        val storeHeader = prefs.storeName.ifBlank { "متجر خردوات المامو" }
+        val storeMetaText = buildString {
+            if (prefs.storeSubtitle.isNotBlank()) append("${prefs.storeSubtitle}\n")
             if (prefs.storePhone.isNotBlank()) append("هاتف: ${prefs.storePhone}\n")
-            if (prefs.storeAddress.isNotBlank()) append("${prefs.storeAddress}\n")
-            append("--------------------------------\n")
-            append("فاتورة مبيع #${invoice.invoiceNumber} ($payLabel)\n")
-            append("${NumberFormatter.formatDateTime(invoice.createdAt, prefs.digitStyle)}\n")
+            if (prefs.storeAddress.isNotBlank()) append(prefs.storeAddress)
+        }.trim()
+
+        val invoiceMetaText = buildString {
+            append("فاتورة مبيع #${invoice.invoiceNumber} — $payLabel\n")
+            append("التاريخ: ${NumberFormatter.formatDateTime(invoice.createdAt, prefs.digitStyle)}\n")
             append("الزبون: ${invoice.customerName.ifBlank { "زبون نقدي" }}\n")
-            append("البائع: ${invoice.userName}\n")
-            append("--------------------------------\n")
-            items.forEach { item ->
+            append("البائع: ${invoice.userName}")
+        }
+
+        val itemsText = buildString {
+            items.forEachIndexed { idx, item ->
                 val unitDisp = CurrencyConverter.fromUsd(item.unitPriceUsd, dispCurr, invoice.exchangeRateAtCreation)
                 val lineDisp = CurrencyConverter.fromUsd(item.lineTotalUsd, dispCurr, invoice.exchangeRateAtCreation)
-                append("${item.productName} (${item.unitName})\n")
-                append("  ${NumberFormatter.formatNumber(item.quantity, 2, prefs.digitStyle)} × " +
-                    NumberFormatter.formatCurrency(unitDisp, dispCurr, prefs.digitStyle, usdSym, localSym) +
-                    " = ${NumberFormatter.formatCurrency(lineDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
+                append("${idx + 1}. ${item.productName} (${item.unitName})\n")
+                append(
+                    "   ${NumberFormatter.formatNumber(item.quantity, 2, prefs.digitStyle)} × " +
+                        NumberFormatter.formatCurrency(unitDisp, dispCurr, prefs.digitStyle, usdSym, localSym) +
+                        " = ${NumberFormatter.formatCurrency(lineDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}"
+                )
+                if (item.discountUsd > 0.0) {
+                    val discItemDisp = CurrencyConverter.fromUsd(item.discountUsd, dispCurr, invoice.exchangeRateAtCreation)
+                    append(" (خصم ${NumberFormatter.formatCurrency(discItemDisp, dispCurr, prefs.digitStyle, usdSym, localSym)})")
+                }
+                if (idx < items.lastIndex) append("\n")
             }
-            append("--------------------------------\n")
-            val totalDisp = CurrencyConverter.fromUsd(invoice.totalUsd, dispCurr, invoice.exchangeRateAtCreation)
-            val paidDisp = CurrencyConverter.fromUsd(invoice.paidUsd, dispCurr, invoice.exchangeRateAtCreation)
-            val remDisp = CurrencyConverter.fromUsd(invoice.remainingUsd, dispCurr, invoice.exchangeRateAtCreation)
+        }
+
+        val totalDisp = CurrencyConverter.fromUsd(invoice.totalUsd, dispCurr, invoice.exchangeRateAtCreation)
+        val totalAlt = CurrencyConverter.fromUsd(invoice.totalUsd, altCurr, invoice.exchangeRateAtCreation)
+        val paidDisp = CurrencyConverter.fromUsd(invoice.paidUsd, dispCurr, invoice.exchangeRateAtCreation)
+        val remDisp = CurrencyConverter.fromUsd(invoice.remainingUsd, dispCurr, invoice.exchangeRateAtCreation)
+
+        val totalHeadline = "الإجمالي النهائي: ${NumberFormatter.formatCurrency(totalDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}"
+        val totalsDetailText = buildString {
+            if (invoice.exchangeRateAtCreation > 0.0) {
+                append("المعادل: ${NumberFormatter.formatCurrency(totalAlt, altCurr, prefs.digitStyle, usdSym, localSym)}\n")
+            }
             if (invoice.discountUsd > 0.0) {
                 val discDisp = CurrencyConverter.fromUsd(invoice.discountUsd, dispCurr, invoice.exchangeRateAtCreation)
                 append("الخصم: ${NumberFormatter.formatCurrency(discDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
             }
-            append("الإجمالي: ${NumberFormatter.formatCurrency(totalDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
-            append("المدفوع: ${NumberFormatter.formatCurrency(paidDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
+            append("المدفوع: ${NumberFormatter.formatCurrency(paidDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}")
             if (invoice.remainingUsd > 0.0) {
-                append("المتبقي دين: ${NumberFormatter.formatCurrency(remDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}\n")
+                append("\nالمتبقي دين: ${NumberFormatter.formatCurrency(remDisp, dispCurr, prefs.digitStyle, usdSym, localSym)}")
             }
-            append("--------------------------------\n")
-            append("${prefs.invoiceFooter}\n")
+            append("\nعدد البنود: ${items.size}")
+        }
+        val footerText = prefs.invoiceFooter.ifBlank { "نشكركم على ثقتكم وتعاملكم معنا" }
+
+        fun makeLayout(text: String, paint: TextPaint, align: Layout.Alignment): StaticLayout {
+            return StaticLayout.Builder.obtain(text, 0, text.length, paint, contentWidth)
+                .setAlignment(align)
+                .setLineSpacing(5f, 1.12f)
+                .build()
         }
 
-        val storeHeader = prefs.storeName.ifBlank { "متجر خردوات المامو" }
-        val titleLayout = StaticLayout.Builder.obtain(storeHeader, 0, storeHeader.length, headerPaint, contentWidth)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .build()
-        val bodyLayout = StaticLayout.Builder.obtain(lines, 0, lines.length, bodyPaint, contentWidth)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(6f, 1.12f)
-            .build()
+        val titleLayout = makeLayout(storeHeader, headerPaint, Layout.Alignment.ALIGN_CENTER)
+        val storeMetaLayout = if (storeMetaText.isNotBlank()) makeLayout(storeMetaText, subHeaderPaint, Layout.Alignment.ALIGN_CENTER) else null
+        val invoiceMetaLayout = makeLayout(invoiceMetaText, bodyPaint, Layout.Alignment.ALIGN_NORMAL)
+        val itemsHeaderLayout = makeLayout("الأصناف", boldBodyPaint, Layout.Alignment.ALIGN_NORMAL)
+        val itemsLayout = makeLayout(itemsText.ifBlank { "—" }, bodyPaint, Layout.Alignment.ALIGN_NORMAL)
+        val totalLayout = makeLayout(totalHeadline, totalPaint, Layout.Alignment.ALIGN_CENTER)
+        val totalsDetailLayout = makeLayout(totalsDetailText, bodyPaint, Layout.Alignment.ALIGN_NORMAL)
+        val footerLayout = makeLayout(footerText, footerPaint, Layout.Alignment.ALIGN_CENTER)
 
-        val totalHeight = titleLayout.height + bodyLayout.height + 40
+        val dividerGap = 18
+        val totalHeight = 16 +
+            titleLayout.height +
+            (storeMetaLayout?.let { it.height + 6 } ?: 0) +
+            dividerGap +
+            invoiceMetaLayout.height +
+            dividerGap +
+            itemsHeaderLayout.height + 6 +
+            itemsLayout.height +
+            dividerGap +
+            totalLayout.height + 16 +
+            totalsDetailLayout.height +
+            dividerGap +
+            footerLayout.height +
+            32
+
         val bmp = createBitmap(width, totalHeight)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
-        canvas.withTranslation(pad.toFloat(), 12f) {
-            titleLayout.draw(this)
-            translate(0f, titleLayout.height.toFloat() + 6f)
-            bodyLayout.draw(this)
+
+        val solidLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            strokeWidth = if (is58) 2.2f else 2.8f
         }
+        val thinLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            strokeWidth = if (is58) 1.3f else 1.6f
+        }
+        val totalBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = if (is58) 2f else 2.4f
+        }
+
+        var y = 14f
+        canvas.withTranslation(pad.toFloat(), y) { titleLayout.draw(this) }
+        y += titleLayout.height.toFloat() + 4f
+
+        storeMetaLayout?.let {
+            canvas.withTranslation(pad.toFloat(), y) { it.draw(this) }
+            y += it.height.toFloat() + 4f
+        }
+
+        y += 6f
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, solidLine)
+        canvas.drawLine(pad.toFloat(), y + 4f, (width - pad).toFloat(), y + 4f, thinLine)
+        y += 12f
+
+        canvas.withTranslation(pad.toFloat(), y) { invoiceMetaLayout.draw(this) }
+        y += invoiceMetaLayout.height.toFloat() + 8f
+
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, thinLine)
+        y += 8f
+
+        canvas.withTranslation(pad.toFloat(), y) { itemsHeaderLayout.draw(this) }
+        y += itemsHeaderLayout.height.toFloat() + 4f
+        canvas.withTranslation(pad.toFloat(), y) { itemsLayout.draw(this) }
+        y += itemsLayout.height.toFloat() + 10f
+
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, solidLine)
+        y += 8f
+
+        val boxTop = y
+        val boxBottom = y + totalLayout.height + 10f
+        canvas.drawRect(pad.toFloat(), boxTop, (width - pad).toFloat(), boxBottom, totalBoxPaint)
+        canvas.withTranslation(pad.toFloat(), boxTop + 5f) { totalLayout.draw(this) }
+        y = boxBottom + 8f
+
+        canvas.withTranslation(pad.toFloat(), y) { totalsDetailLayout.draw(this) }
+        y += totalsDetailLayout.height.toFloat() + 10f
+
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, thinLine)
+        y += 10f
+
+        canvas.withTranslation(pad.toFloat(), y) { footerLayout.draw(this) }
         return bmp
     }
 
@@ -419,6 +548,248 @@ class EscPosPrinterManager @Inject constructor(
             combined.write(buildEscPosRasterBytes(bmp))
         }
         sendRawEscPos(combined.toByteArray(), prefs)
+    }
+
+    fun renderPriceBarcodeLabelBitmap(
+        item: BarcodePriceLabelItem,
+        prefs: AppPreferences
+    ): Bitmap {
+        val width = prefs.printerPaperWidth.pixelWidth
+        val pad = 16
+        val contentWidth = width - pad * 2
+        val is58 = prefs.printerPaperWidth == PaperWidthMm.MM_58
+        val storeTitle = prefs.storeName.ifBlank { "متجر خردوات المامو" }
+
+        val storePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 17f else 21f
+            color = Color.BLACK
+        }
+        val namePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 21f else 26f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val pricePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 28f else 34f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val codePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = if (is58) 18f else 22f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+
+        val priceText = NumberFormatter.formatCurrency(
+            item.priceOriginal,
+            item.priceCurrency,
+            prefs.digitStyle,
+            prefs.usdCurrencySymbol,
+            prefs.localCurrencySymbol
+        )
+        val altCurrency = if (item.priceCurrency == CurrencyCode.USD) CurrencyCode.SYP else CurrencyCode.USD
+        val altPrice = CurrencyConverter.fromUsd(item.priceUsd, altCurrency, item.exchangeRate)
+        val altPriceText = if (item.exchangeRate > 0.0) {
+            NumberFormatter.formatCurrency(altPrice, altCurrency, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)
+        } else ""
+
+        val storeLayout = StaticLayout.Builder.obtain(storeTitle, 0, storeTitle.length, storePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        val nameLayout = StaticLayout.Builder.obtain(item.productName, 0, item.productName.length, namePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        val priceLayout = StaticLayout.Builder.obtain(priceText, 0, priceText.length, pricePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        val altLayout = if (altPriceText.isNotBlank()) {
+            StaticLayout.Builder.obtain(altPriceText, 0, altPriceText.length, storePaint, contentWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        } else null
+        val codeLayout = StaticLayout.Builder.obtain(item.code, 0, item.code.length, codePaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+
+        val barWidth = contentWidth.coerceAtLeast(240)
+        val barHeight = if (is58) 76 else 96
+        val barcodeBmp = generateCode128Bitmap(item.code, barWidth, barHeight)
+
+        val totalHeight = 14 +
+            storeLayout.height + 6 +
+            nameLayout.height + 8 +
+            priceLayout.height + (altLayout?.let { it.height + 2 } ?: 0) + 10 +
+            barHeight + 6 +
+            codeLayout.height + 20
+
+        val bmp = createBitmap(width, totalHeight)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+
+        var y = 14f
+        canvas.withTranslation(pad.toFloat(), y) { storeLayout.draw(this) }
+        y += storeLayout.height + 6f
+        canvas.withTranslation(pad.toFloat(), y) { nameLayout.draw(this) }
+        y += nameLayout.height + 8f
+        canvas.withTranslation(pad.toFloat(), y) { priceLayout.draw(this) }
+        y += priceLayout.height
+        altLayout?.let {
+            y += 2f
+            canvas.withTranslation(pad.toFloat(), y) { it.draw(this) }
+            y += it.height
+        }
+        y += 10f
+        canvas.drawBitmap(barcodeBmp, ((width - barWidth) / 2f), y, null)
+        y += barHeight + 6f
+        canvas.withTranslation(pad.toFloat(), y) { codeLayout.draw(this) }
+        return bmp
+    }
+
+    private fun generateCode128Bitmap(content: String, width: Int, height: Int): Bitmap {
+        val safeContent = content.trim().ifBlank { "000000" }
+        return try {
+            val matrix = com.google.zxing.oned.Code128Writer().encode(
+                safeContent,
+                com.google.zxing.BarcodeFormat.CODE_128,
+                width,
+                height
+            )
+            val bmp = createBitmap(width, height)
+            val pixels = IntArray(width * height)
+            for (y in 0 until height) {
+                val rowOff = y * width
+                for (x in 0 until width) {
+                    pixels[rowOff + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
+                }
+            }
+            bmp.setPixels(pixels, 0, width, 0, 0, width, height)
+            bmp
+        } catch (_: Throwable) {
+            QrCodeGenerator.generateQrBitmap(safeContent, minOf(width, height))
+        }
+    }
+
+    suspend fun printThermalBarcodePriceLabels(
+        items: List<BarcodePriceLabelItem>,
+        prefs: AppPreferences
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val expanded = items
+            .filter { it.code.isNotBlank() }
+            .flatMap { item -> List(item.copies.coerceIn(1, 50)) { item } }
+        require(expanded.isNotEmpty()) { "لا توجد ملصقات أسعار صالحة للطباعة" }
+        val combined = ByteArrayOutputStream()
+        expanded.forEach { labelItem ->
+            val bmp = renderPriceBarcodeLabelBitmap(labelItem, prefs)
+            combined.write(buildEscPosRasterBytes(bmp))
+        }
+        sendRawEscPos(combined.toByteArray(), prefs)
+    }
+
+    fun renderDailyClosingReceiptBitmap(
+        dateKey: String,
+        salesCount: Int,
+        totalSalesUsd: Double,
+        totalCollectedUsd: Double,
+        totalCreditAddedUsd: Double,
+        totalExpensesUsd: Double,
+        totalWithdrawalsUsd: Double,
+        totalProfitUsd: Double,
+        netCashInDrawerUsd: Double,
+        exchangeRate: Double,
+        includeProfit: Boolean,
+        prefs: AppPreferences
+    ): Bitmap {
+        val width = prefs.printerPaperWidth.pixelWidth
+        val pad = 14
+        val contentWidth = width - pad * 2
+        val is58 = prefs.printerPaperWidth == PaperWidthMm.MM_58
+        val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 23f else 29f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 18.5f else 22.5f
+            color = Color.BLACK
+        }
+        val boldPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface
+            textSize = if (is58) 20f else 24f
+            color = Color.BLACK
+            isFakeBoldText = true
+        }
+        val usdSym = prefs.usdCurrencySymbol
+        val localSym = prefs.localCurrencySymbol
+        val ds = prefs.digitStyle
+        val header = "${prefs.storeName.ifBlank { "خردوات المامو" }}\nإقفال الصندوق اليومي\n$dateKey"
+        val details = buildString {
+            appendLine("عدد فواتير البيع: $salesCount")
+            appendLine("إجمالي المبيعات: ${NumberFormatter.formatDualCurrency(totalSalesUsd, exchangeRate, ds, usdSym, localSym)}")
+            appendLine("المحصّل نقداً: ${NumberFormatter.formatCurrency(totalCollectedUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            appendLine("مبيعات آجلة: ${NumberFormatter.formatCurrency(totalCreditAddedUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            appendLine("المصاريف اليومية: -${NumberFormatter.formatCurrency(totalExpensesUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            append("السحوبات الشخصية: -${NumberFormatter.formatCurrency(totalWithdrawalsUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            if (includeProfit) {
+                append("\nإجمالي الربح اليوم: ${NumberFormatter.formatCurrency(totalProfitUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            }
+        }
+        val netLine = "صافي النقد بالصندوق:\n${NumberFormatter.formatDualCurrency(netCashInDrawerUsd, exchangeRate, ds, usdSym, localSym)}"
+
+        val headerLayout = StaticLayout.Builder.obtain(header, 0, header.length, headerPaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(4f, 1.1f).build()
+        val bodyLayout = StaticLayout.Builder.obtain(details, 0, details.length, bodyPaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(6f, 1.15f).build()
+        val netLayout = StaticLayout.Builder.obtain(netLine, 0, netLine.length, boldPaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(4f, 1.15f).build()
+
+        val totalH = 20 + headerLayout.height + 16 + bodyLayout.height + 20 + netLayout.height + 36
+        val bmp = createBitmap(width, totalH)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; strokeWidth = 2f }
+        var y = 16f
+        canvas.withTranslation(pad.toFloat(), y) { headerLayout.draw(this) }
+        y += headerLayout.height + 10f
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, linePaint)
+        y += 10f
+        canvas.withTranslation(pad.toFloat(), y) { bodyLayout.draw(this) }
+        y += bodyLayout.height + 12f
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, linePaint)
+        y += 10f
+        canvas.withTranslation(pad.toFloat(), y) { netLayout.draw(this) }
+        return bmp
+    }
+
+    suspend fun printThermalDailyClosing(
+        dateKey: String,
+        salesCount: Int,
+        totalSalesUsd: Double,
+        totalCollectedUsd: Double,
+        totalCreditAddedUsd: Double,
+        totalExpensesUsd: Double,
+        totalWithdrawalsUsd: Double,
+        totalProfitUsd: Double,
+        netCashInDrawerUsd: Double,
+        exchangeRate: Double,
+        includeProfit: Boolean,
+        prefs: AppPreferences
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val bmp = renderDailyClosingReceiptBitmap(
+            dateKey = dateKey,
+            salesCount = salesCount,
+            totalSalesUsd = totalSalesUsd,
+            totalCollectedUsd = totalCollectedUsd,
+            totalCreditAddedUsd = totalCreditAddedUsd,
+            totalExpensesUsd = totalExpensesUsd,
+            totalWithdrawalsUsd = totalWithdrawalsUsd,
+            totalProfitUsd = totalProfitUsd,
+            netCashInDrawerUsd = netCashInDrawerUsd,
+            exchangeRate = exchangeRate,
+            includeProfit = includeProfit,
+            prefs = prefs
+        )
+        sendRawEscPos(buildEscPosRasterBytes(bmp), prefs)
     }
 
     suspend fun printTestPage(prefs: AppPreferences): Result<Unit> = withContext(Dispatchers.IO) {

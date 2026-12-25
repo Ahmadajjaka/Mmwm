@@ -7,14 +7,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,34 +22,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AddCircle
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -60,9 +43,9 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,37 +58,24 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.data.repository.AdminAuditLogRecord
+import com.example.data.repository.AppBroadcast
+import com.example.data.repository.BroadcastSeverity
 import com.example.data.repository.CloudLicenseRecord
 import com.example.data.repository.LicenseTypeOption
+import com.example.ui.components.BroadcastAdminSection
 import com.example.ui.theme.DeepEmeraldAction
 import com.example.ui.theme.HeroOrangeCta
-import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LocalMamoColors
-import com.example.ui.theme.VibrantEmerald
 import com.example.ui.viewmodel.LicenseAdminUiState
-import com.example.ui.viewmodel.OwnerGateLockUiState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
-private enum class LicenseFilterMode(val label: String) {
-    ALL("الكل"),
-    UNUSED("متاح"),
-    USED("مُفعّل"),
-    REVOKED("موقوف")
-}
-
 /**
- * Secret modal dialog invoked ONLY by a hidden long-press gesture when no active verified owner session exists.
- * Never reveals owner email or internal system details.
+ * Secret modal dialog invoked ONLY by the hidden triple-tap + right-swipe gesture
+ * when no active verified owner session exists (or on the owner's own pinned device).
  */
 @Composable
 fun SecretOwnerAuthDialog(
@@ -196,17 +166,28 @@ fun SecretOwnerAuthDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LicenseAdminScreen(
     uiState: LicenseAdminUiState,
     onBack: () -> Unit,
     onGenerateLicense: (String, LicenseTypeOption) -> Unit,
+    onGenerateBatch: (Int, String, LicenseTypeOption) -> Unit = { _, note, type ->
+        onGenerateLicense(note, type)
+    },
+    onTransferLicense: (CloudLicenseRecord) -> Unit = {},
+    onRenewLicense: (CloudLicenseRecord, Int, Boolean) -> Unit = { _, _, _ -> },
     onToggleRevokeLicense: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteUnusedLicense: (String) -> Unit,
     onSignOutOwner: () -> Unit = {},
     onRetryLockGate: () -> Unit = {},
-    onRecheckGate: () -> Unit = {}
+    onRecheckGate: () -> Unit = {},
+    broadcasts: List<AppBroadcast> = emptyList(),
+    isPublishingBroadcast: Boolean = false,
+    broadcastStatusMessage: String? = null,
+    broadcastErrorMessage: String? = null,
+    onPublishBroadcast: (String, String, BroadcastSeverity) -> Unit = { _, _, _ -> },
+    onDeleteBroadcast: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -217,11 +198,14 @@ fun LicenseAdminScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var noteInput by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(LicenseTypeOption.PERMANENT) }
+    var batchCount by remember { mutableIntStateOf(1) }
     var searchQuery by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf(LicenseFilterMode.ALL) }
     var copiedKey by remember { mutableStateOf<String?>(null) }
     var pendingDeleteKey by remember { mutableStateOf<String?>(null) }
     var pendingRevokeRecord by remember { mutableStateOf<CloudLicenseRecord?>(null) }
+    var pendingTransferRecord by remember { mutableStateOf<CloudLicenseRecord?>(null) }
+    var pendingRenewRecord by remember { mutableStateOf<CloudLicenseRecord?>(null) }
 
     val dateFormatter = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
 
@@ -239,22 +223,72 @@ fun LicenseAdminScreen(
         }
     }
 
+    val stats by remember(uiState.licenses) {
+        derivedStateOf {
+            var unused = 0
+            var used = 0
+            var revoked = 0
+            uiState.licenses.forEach { rec ->
+                when {
+                    rec.revoked -> revoked++
+                    rec.used -> used++
+                    else -> unused++
+                }
+            }
+            Triple(unused, used, revoked)
+        }
+    }
+
+    val filteredLicenses by remember(uiState.licenses, filterMode, searchQuery) {
+        derivedStateOf {
+            val q = searchQuery.trim().lowercase(Locale.US)
+            uiState.licenses.filter { rec ->
+                val matchesFilter = when (filterMode) {
+                    LicenseFilterMode.ALL -> true
+                    LicenseFilterMode.UNUSED -> !rec.used && !rec.revoked
+                    LicenseFilterMode.USED -> rec.used && !rec.revoked
+                    LicenseFilterMode.EXPIRING -> rec.isExpiringSoon || (rec.used && !rec.revoked && rec.isExpiredNow)
+                    LicenseFilterMode.REVOKED -> rec.revoked
+                }
+                val matchesSearch = q.isEmpty() ||
+                    rec.key.lowercase(Locale.US).contains(q) ||
+                    rec.note.lowercase(Locale.US).contains(q) ||
+                    rec.deviceFingerprint.orEmpty().lowercase(Locale.US).contains(q)
+                matchesFilter && matchesSearch
+            }
+        }
+    }
+
+    val shareTextIntent: (String, String) -> Unit = { text, chooserTitle ->
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, chooserTitle))
+        }
+    }
+
     val shareLicenseKey: (CloudLicenseRecord) -> Unit = { record ->
         val shareText = buildString {
             appendLine("مفتاح ترخيص تطبيق متجر خردوات المامو:")
             appendLine(record.key)
             appendLine("نوع الترخيص: ${record.licenseType.labelAr}")
-            if (record.note.isNotBlank()) {
-                appendLine("ملاحظة: ${record.note}")
-            }
+            if (record.note.isNotBlank()) appendLine("ملاحظة: ${record.note}")
             append("يُستخدم المفتاح لمرة واحدة فقط ويرتبط ببصمة جهازك.")
         }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, shareText)
-        }
-        runCatching {
-            context.startActivity(Intent.createChooser(intent, "إرسال مفتاح الترخيص"))
+        shareTextIntent(shareText, "إرسال مفتاح الترخيص")
+    }
+
+    val formatBatchShareText: (List<CloudLicenseRecord>) -> String = { batch ->
+        buildString {
+            appendLine("مفاتيح ترخيص متجر خردوات المامو (${batch.size} مفاتيح - ${batch.first().licenseType.labelAr}):")
+            batch.forEachIndexed { idx, rec ->
+                append("${idx + 1}) ${rec.key}")
+                if (rec.note.isNotBlank()) append(" — ${rec.note}")
+                appendLine()
+            }
+            append("يُستخدم كل مفتاح لمرة واحدة فقط ويرتبط ببصمة الجهاز.")
         }
     }
 
@@ -308,31 +342,17 @@ fun LicenseAdminScreen(
                             icon = { Icon(Icons.Filled.History, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             modifier = Modifier.testTag("license_admin_tab_audit")
                         )
+                        Tab(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            text = { Text("إشعارات (${broadcasts.size})") },
+                            icon = { Icon(Icons.Filled.Campaign, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.testTag("license_admin_tab_broadcasts")
+                        )
                     }
 
                     if (selectedTab == 0) {
-                        val totalCount = uiState.licenses.size
-                        val unusedCount = uiState.licenses.count { !it.used && !it.revoked }
-                        val usedCount = uiState.licenses.count { it.used && !it.revoked }
-                        val revokedCount = uiState.licenses.count { it.revoked }
-
-                        val filteredLicenses = remember(uiState.licenses, filterMode, searchQuery) {
-                            val q = searchQuery.trim().lowercase(Locale.US)
-                            uiState.licenses.filter { rec ->
-                                val matchesFilter = when (filterMode) {
-                                    LicenseFilterMode.ALL -> true
-                                    LicenseFilterMode.UNUSED -> !rec.used && !rec.revoked
-                                    LicenseFilterMode.USED -> rec.used && !rec.revoked
-                                    LicenseFilterMode.REVOKED -> rec.revoked
-                                }
-                                val matchesSearch = q.isEmpty() ||
-                                    rec.key.lowercase(Locale.US).contains(q) ||
-                                    rec.note.lowercase(Locale.US).contains(q) ||
-                                    rec.deviceFingerprint.orEmpty().lowercase(Locale.US).contains(q)
-                                matchesFilter && matchesSearch
-                            }
-                        }
-
+                        val (unusedCount, usedCount, revokedCount) = stats
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -340,7 +360,7 @@ fun LicenseAdminScreen(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            item {
+                            item(key = "owner_gate_banner") {
                                 OwnerGateStatusBanner(
                                     lockState = uiState.ownerGateLockState,
                                     onRetryLockGate = onRetryLockGate,
@@ -348,239 +368,69 @@ fun LicenseAdminScreen(
                                 )
                             }
 
-                            item {
+                            item(key = "stats_row") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    LicenseStatBox(
-                                        title = "الإجمالي",
-                                        value = totalCount.toString(),
-                                        accent = MamoGlassColors.BlueRoyal,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("license_stat_total")
-                                    )
-                                    LicenseStatBox(
-                                        title = "متاح",
-                                        value = unusedCount.toString(),
-                                        accent = DeepEmeraldAction,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("license_stat_unused")
-                                    )
-                                    LicenseStatBox(
-                                        title = "مُفعّل",
-                                        value = usedCount.toString(),
-                                        accent = HeroOrangeCta,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("license_stat_used")
-                                    )
-                                    LicenseStatBox(
-                                        title = "موقوف",
-                                        value = revokedCount.toString(),
-                                        accent = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("license_stat_revoked")
-                                    )
+                                    LicenseStatBox("الإجمالي", uiState.licenses.size.toString(), MamoGlassColors.BlueRoyal, Modifier.weight(1f).testTag("license_stat_total"))
+                                    LicenseStatBox("متاح", unusedCount.toString(), DeepEmeraldAction, Modifier.weight(1f).testTag("license_stat_unused"))
+                                    LicenseStatBox("مُفعّل", usedCount.toString(), HeroOrangeCta, Modifier.weight(1f).testTag("license_stat_used"))
+                                    LicenseStatBox("موقوف", revokedCount.toString(), MaterialTheme.colorScheme.error, Modifier.weight(1f).testTag("license_stat_revoked"))
                                 }
                             }
 
-                            item {
-                                Card(
-                                    shape = RoundedCornerShape(20.dp),
-                                    border = BorderStroke(1.dp, MamoGlassColors.BlueRoyal.copy(alpha = 0.28f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = "توليد مفتاح ترخيص جديد",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
-                                            uiState.signedInEmail?.takeIf { it.isNotBlank() }?.let { ownerMail ->
-                                                Surface(
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = MamoGlassColors.BlueTint
-                                                ) {
-                                                    Text(
-                                                        text = ownerMail,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MamoGlassColors.BlueRoyal,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                    )
-                                                }
-                                            }
+                            item(key = "generator_card") {
+                                LicenseGeneratorCard(
+                                    signedInEmail = uiState.signedInEmail,
+                                    selectedType = selectedType,
+                                    batchCount = batchCount,
+                                    noteInput = noteInput,
+                                    isGenerating = uiState.isGenerating,
+                                    onSelectType = { selectedType = it },
+                                    onSelectBatchCount = { batchCount = it },
+                                    onNoteChange = { noteInput = it },
+                                    onGenerate = {
+                                        if (batchCount > 1) {
+                                            onGenerateBatch(batchCount, noteInput, selectedType)
+                                        } else {
+                                            onGenerateLicense(noteInput, selectedType)
                                         }
-
-                                        Text(
-                                            text = "نوع الترخيص ومدته:",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            LicenseTypeOption.entries.forEach { option ->
-                                                FilterChip(
-                                                    selected = selectedType == option,
-                                                    onClick = { selectedType = option },
-                                                    label = { Text(option.labelAr) },
-                                                    modifier = Modifier
-                                                        .minimumInteractiveComponentSize()
-                                                        .testTag("license_type_chip_${option.name}")
-                                                )
-                                            }
-                                        }
-
-                                        OutlinedTextField(
-                                            value = noteInput,
-                                            onValueChange = { noteInput = it },
-                                            label = { Text("اسم الزبون / ملاحظة (اختياري)") },
-                                            placeholder = { Text("مثال: متجر النور - حلب") },
-                                            singleLine = true,
-                                            enabled = !uiState.isGenerating,
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("owner_license_note_input")
-                                        )
-
-                                        Button(
-                                            onClick = {
-                                                onGenerateLicense(noteInput, selectedType)
-                                                noteInput = ""
-                                            },
-                                            enabled = !uiState.isGenerating,
-                                            shape = RoundedCornerShape(14.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = HeroOrangeCta,
-                                                contentColor = Color.White
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(52.dp)
-                                                .testTag("generate_license_button")
-                                        ) {
-                                            if (uiState.isGenerating) {
-                                                CircularProgressIndicator(
-                                                    color = Color.White,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(Modifier.width(10.dp))
-                                                Text("جاري التوليد والحفظ...")
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Filled.AddCircle,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    text = "توليد مفتاح (${selectedType.labelAr})",
-                                                    fontWeight = FontWeight.ExtraBold
-                                                )
-                                            }
-                                        }
+                                        noteInput = ""
                                     }
-                                }
+                                )
                             }
 
-                            uiState.lastGeneratedLicense?.let { fresh ->
-                                item {
-                                    Card(
-                                        shape = RoundedCornerShape(18.dp),
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = DeepEmeraldAction.copy(alpha = 0.12f)
-                                        ),
-                                        border = BorderStroke(1.5.dp, VibrantEmerald),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = "جاهز للتسليم للزبون (${fresh.licenseType.labelAr}):",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = DeepEmeraldAction
-                                            )
-                                            Text(
-                                                text = fresh.key,
-                                                style = TextStyle(
-                                                    fontFamily = InterFontFamily,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 18.sp,
-                                                    letterSpacing = 1.sp,
-                                                    textDirection = TextDirection.Ltr
-                                                ),
-                                                modifier = Modifier.testTag("last_generated_license_key")
-                                            )
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        clipboard.setText(AnnotatedString(fresh.key))
-                                                        copiedKey = fresh.key
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .minimumInteractiveComponentSize()
-                                                        .testTag("copy_generated_license_button")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (copiedKey == fresh.key) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text(if (copiedKey == fresh.key) "تم النسخ" else "نسخ المفتاح")
-                                                }
-                                                Button(
-                                                    onClick = { shareLicenseKey(fresh) },
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = DeepEmeraldAction,
-                                                        contentColor = Color.White
-                                                    ),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .minimumInteractiveComponentSize()
-                                                        .testTag("share_generated_license_button")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Share,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text("إرسال للزبون")
-                                                }
-                                            }
+                            if (uiState.lastGeneratedBatch.size > 1) {
+                                item(key = "generated_batch_card") {
+                                    val batch = uiState.lastGeneratedBatch
+                                    GeneratedBatchCard(
+                                        batch = batch,
+                                        isCopied = copiedKey == "__BATCH__",
+                                        onCopyAll = {
+                                            clipboard.setText(AnnotatedString(batch.joinToString("\n") { it.key }))
+                                            copiedKey = "__BATCH__"
+                                        },
+                                        onShareAll = {
+                                            shareTextIntent(formatBatchShareText(batch), "مشاركة دفعة مفاتيح الترخيص")
                                         }
-                                    }
+                                    )
+                                }
+                            } else uiState.lastGeneratedLicense?.let { fresh ->
+                                item(key = "generated_single_card") {
+                                    SingleGeneratedLicenseCard(
+                                        fresh = fresh,
+                                        isCopied = copiedKey == fresh.key,
+                                        onCopy = {
+                                            clipboard.setText(AnnotatedString(fresh.key))
+                                            copiedKey = fresh.key
+                                        },
+                                        onShare = { shareLicenseKey(fresh) }
+                                    )
                                 }
                             }
 
-                            item {
+                            item(key = "status_banner") {
                                 AnimatedVisibility(visible = !uiState.errorMessage.isNullOrBlank() || !uiState.statusMessage.isNullOrBlank()) {
                                     val isError = !uiState.errorMessage.isNullOrBlank()
                                     Surface(
@@ -598,78 +448,24 @@ fun LicenseAdminScreen(
                                 }
                             }
 
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        label = { Text("بحث بالمفتاح أو اسم الزبون أو بصمة الجهاز") },
-                                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("license_search_input")
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        LicenseFilterMode.entries.forEach { mode ->
-                                            FilterChip(
-                                                selected = filterMode == mode,
-                                                onClick = { filterMode = mode },
-                                                label = { Text(mode.label) },
-                                                modifier = Modifier.minimumInteractiveComponentSize()
-                                            )
-                                        }
-                                    }
-                                }
+                            item(key = "filter_bar") {
+                                LicenseFilterBar(
+                                    searchQuery = searchQuery,
+                                    filterMode = filterMode,
+                                    onSearchChange = { searchQuery = it },
+                                    onFilterChange = { filterMode = it }
+                                )
                             }
 
                             if (uiState.isLoadingList && uiState.licenses.isEmpty()) {
-                                item {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 28.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                                item(key = "loading_licenses") {
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator()
                                     }
                                 }
                             } else if (filteredLicenses.isEmpty()) {
-                                item {
-                                    Card(
-                                        shape = RoundedCornerShape(16.dp),
-                                        border = BorderStroke(1.dp, ext.cardBorder),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(24.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Key,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(30.dp)
-                                            )
-                                            Text(
-                                                text = "لا توجد مفاتيح مطابقة بعد",
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "اضغط على زر التوليد أعلاه لإنشاء مفتاح فوري ومراقبة التفعيلات.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
+                                item(key = "empty_licenses") {
+                                    EmptyLicensesPlaceholder(extBorder = ext.cardBorder)
                                 }
                             } else {
                                 items(filteredLicenses, key = { it.key }) { record ->
@@ -678,19 +474,23 @@ fun LicenseAdminScreen(
                                         isCopied = copiedKey == record.key,
                                         isDeleting = uiState.deletingKey == record.key,
                                         isTogglingRevoke = uiState.togglingRevokeKey == record.key,
+                                        isTransferring = uiState.transferringKey == record.key,
+                                        isRenewing = uiState.renewingKey == record.key,
                                         dateFormatter = dateFormatter,
                                         onCopy = {
                                             clipboard.setText(AnnotatedString(record.key))
                                             copiedKey = record.key
                                         },
                                         onShare = { shareLicenseKey(record) },
+                                        onRequestRenew = { pendingRenewRecord = record },
+                                        onRequestTransfer = { pendingTransferRecord = record },
                                         onRequestToggleRevoke = { pendingRevokeRecord = record },
                                         onRequestDelete = { pendingDeleteKey = record.key }
                                     )
                                 }
                             }
                         }
-                    } else {
+                    } else if (selectedTab == 1) {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -699,44 +499,14 @@ fun LicenseAdminScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             if (uiState.isLoadingAuditLogs && uiState.auditLogs.isEmpty()) {
-                                item {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 28.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                                item(key = "loading_audit") {
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
                                         CircularProgressIndicator()
                                     }
                                 }
                             } else if (uiState.auditLogs.isEmpty()) {
-                                item {
-                                    Card(
-                                        shape = RoundedCornerShape(16.dp),
-                                        border = BorderStroke(1.dp, ext.cardBorder),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(24.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.History,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(30.dp)
-                                            )
-                                            Text("لا توجد عمليات مسجلة بعد", fontWeight = FontWeight.Bold)
-                                            Text(
-                                                "يتم تسجيل عمليات التوليد والإلغاء والحذف والمصادقة هنا تلقائياً.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
+                                item(key = "empty_audit") {
+                                    EmptyAuditPlaceholder(extBorder = ext.cardBorder)
                                 }
                             } else {
                                 items(uiState.auditLogs, key = { it.id }) { log ->
@@ -744,6 +514,16 @@ fun LicenseAdminScreen(
                                 }
                             }
                         }
+                    } else {
+                        BroadcastAdminSection(
+                            broadcasts = broadcasts,
+                            isPublishing = isPublishingBroadcast,
+                            statusMessage = broadcastStatusMessage,
+                            errorMessage = broadcastErrorMessage,
+                            onPublish = onPublishBroadcast,
+                            onDelete = onDeleteBroadcast,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
@@ -751,488 +531,92 @@ fun LicenseAdminScreen(
     }
 
     pendingDeleteKey?.let { keyToDelete ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteKey = null },
-            title = { Text("حذف المفتاح غير المستخدم؟") },
-            text = { Text("سيتم حذف المفتاح $keyToDelete نهائياً ولن يتمكن أي زبون من استخدامه.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDeleteKey = null
-                        onDeleteUnusedLicense(keyToDelete)
-                    }
-                ) {
-                    Text("حذف", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
-                }
+        DeleteLicenseDialog(
+            keyToDelete = keyToDelete,
+            onConfirm = {
+                pendingDeleteKey = null
+                onDeleteUnusedLicense(keyToDelete)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteKey = null }) {
-                    Text("إلغاء")
-                }
-            }
+            onDismiss = { pendingDeleteKey = null }
         )
     }
 
     pendingRevokeRecord?.let { target ->
-        val willRevoke = !target.revoked
-        AlertDialog(
-            onDismissRequest = { pendingRevokeRecord = null },
-            title = {
-                Text(if (willRevoke) "إيقاف / إلغاء الترخيص؟" else "إعادة تفعيل الترخيص؟")
+        ToggleRevokeLicenseDialog(
+            target = target,
+            onConfirm = { willRevoke ->
+                pendingRevokeRecord = null
+                onToggleRevokeLicense(target.key, willRevoke)
             },
-            text = {
-                Text(
-                    if (willRevoke) {
-                        "سيتم وضع علامة إيقاف على المفتاح ${target.key} في الخادم وسجل التراخيص."
-                    } else {
-                        "سيتم رفع الإيقاف عن المفتاح ${target.key}."
-                    }
-                )
+            onDismiss = { pendingRevokeRecord = null }
+        )
+    }
+
+    pendingTransferRecord?.let { target ->
+        TransferLicenseDialog(
+            target = target,
+            onConfirm = {
+                pendingTransferRecord = null
+                onTransferLicense(target)
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRevokeRecord = null
-                        onToggleRevokeLicense(target.key, willRevoke)
-                    }
-                ) {
-                    Text(
-                        text = if (willRevoke) "إيقاف الآن" else "إعادة تفعيل",
-                        color = if (willRevoke) MaterialTheme.colorScheme.error else DeepEmeraldAction,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+            onDismiss = { pendingTransferRecord = null }
+        )
+    }
+
+    pendingRenewRecord?.let { target ->
+        RenewLicenseDialog(
+            target = target,
+            onConfirm = { addDays, upgradePermanent ->
+                pendingRenewRecord = null
+                onRenewLicense(target, addDays, upgradePermanent)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingRevokeRecord = null }) {
-                    Text("إلغاء")
-                }
-            }
+            onDismiss = { pendingRenewRecord = null }
         )
     }
 }
 
-private data class OwnerGateBannerStyle(
-    val bg: Color,
-    val border: Color,
-    val iconTint: Color,
-    val title: String,
-    val subtitle: String
-)
-
 @Composable
-private fun OwnerGateStatusBanner(
-    lockState: OwnerGateLockUiState,
-    onRetryLockGate: () -> Unit,
-    onRecheckGate: () -> Unit
-) {
-    val errorColor = MaterialTheme.colorScheme.error
-    val style = when (lockState) {
-        OwnerGateLockUiState.LockedOnServer -> OwnerGateBannerStyle(
-            bg = DeepEmeraldAction.copy(alpha = 0.10f),
-            border = VibrantEmerald.copy(alpha = 0.45f),
-            iconTint = DeepEmeraldAction,
-            title = "بوابة الدخول مقفولة على الخادم ✓",
-            subtitle = "لن تظهر نافذة تسجيل دخول Google على أي هاتف آخر طالما أنك مسجّل دخول."
-        )
-        OwnerGateLockUiState.Syncing,
-        OwnerGateLockUiState.Unknown -> OwnerGateBannerStyle(
-            bg = MamoGlassColors.BlueTint,
-            border = MamoGlassColors.BlueRoyal.copy(alpha = 0.35f),
-            iconTint = MamoGlassColors.BlueRoyal,
-            title = "جاري تأكيد قفل البوابة على الخادم...",
-            subtitle = "يتم التحقق من منع ظهور نافذة الدخول على الهواتف الأخرى."
-        )
-        OwnerGateLockUiState.UnlockedOnServer -> OwnerGateBannerStyle(
-            bg = HeroOrangeCta.copy(alpha = 0.12f),
-            border = HeroOrangeCta.copy(alpha = 0.50f),
-            iconTint = HeroOrangeCta,
-            title = "تنبيه: البوابة غير مقفولة حالياً",
-            subtitle = "اضغط على زر التفعيل الآن لمنع ظهور نافذة الدخول على الأجهزة الأخرى."
-        )
-        is OwnerGateLockUiState.Error -> OwnerGateBannerStyle(
-            bg = errorColor.copy(alpha = 0.10f),
-            border = errorColor.copy(alpha = 0.45f),
-            iconTint = errorColor,
-            title = "تعذر تأكيد قفل البوابة على الخادم",
-            subtitle = lockState.message
-        )
-    }
-
+private fun EmptyLicensesPlaceholder(extBorder: Color) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = style.bg),
-        border = BorderStroke(1.dp, style.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("owner_gate_status_banner")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (lockState is OwnerGateLockUiState.Syncing) {
-                CircularProgressIndicator(
-                    strokeWidth = 2.dp,
-                    color = style.iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.Lock,
-                    contentDescription = null,
-                    tint = style.iconTint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = style.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = style.iconTint
-                )
-                Text(
-                    text = style.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            when (lockState) {
-                is OwnerGateLockUiState.Error,
-                OwnerGateLockUiState.UnlockedOnServer -> {
-                    TextButton(
-                        onClick = onRetryLockGate,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("owner_gate_retry_lock_btn")
-                    ) {
-                        Text("تفعيل القفل", fontWeight = FontWeight.Bold)
-                    }
-                }
-                OwnerGateLockUiState.LockedOnServer -> {
-                    IconButton(
-                        onClick = onRecheckGate,
-                        modifier = Modifier.testTag("owner_gate_recheck_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "إعادة التحقق من حالة القفل",
-                            tint = style.iconTint
-                        )
-                    }
-                }
-                else -> Unit
-            }
-        }
-    }
-}
-
-@Composable
-private fun LicenseStatBox(
-    title: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold,
-                color = accent
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun LicenseMonitorCard(
-    record: CloudLicenseRecord,
-    isCopied: Boolean,
-    isDeleting: Boolean,
-    isTogglingRevoke: Boolean,
-    dateFormatter: SimpleDateFormat,
-    onCopy: () -> Unit,
-    onShare: () -> Unit,
-    onRequestToggleRevoke: () -> Unit,
-    onRequestDelete: () -> Unit
-) {
-    val errorColor = MaterialTheme.colorScheme.error
-    val (statusLabel, statusBg, statusFg) = when {
-        record.revoked -> Triple("موقوف ⛔", errorColor.copy(alpha = 0.14f), errorColor)
-        record.used && record.isExpiredNow -> Triple("منتهي ⌛", errorColor.copy(alpha = 0.14f), errorColor)
-        record.used -> Triple("مُفعّل ✓", HeroOrangeCta.copy(alpha = 0.14f), HeroOrangeCta)
-        else -> Triple("متاح", DeepEmeraldAction.copy(alpha = 0.14f), DeepEmeraldAction)
-    }
-
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, statusFg.copy(alpha = 0.30f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("license_item_${record.key}")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = record.key,
-                    style = TextStyle(
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp,
-                        letterSpacing = 0.8.sp,
-                        textDirection = TextDirection.Ltr
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MamoGlassColors.BlueTint
-                    ) {
-                        Text(
-                            text = record.licenseType.labelAr,
-                            color = MamoGlassColors.BlueRoyal,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = statusBg
-                    ) {
-                        Text(
-                            text = statusLabel,
-                            color = statusFg,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            if (record.note.isNotBlank()) {
-                Text(
-                    text = "الزبون / الملاحظة: ${record.note}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            record.createdAtMillis?.let { created ->
-                Text(
-                    text = "تاريخ الإنشاء: ${dateFormatter.format(Date(created))}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            if (record.used) {
-                record.activatedAtMillis?.let { activated ->
-                    Text(
-                        text = "تاريخ التفعيل: ${dateFormatter.format(Date(activated))}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = HeroOrangeCta,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                record.lastSeenAtMillis?.let { lastSeen ->
-                    Text(
-                        text = "آخر اتصال بالجهاز: ${dateFormatter.format(Date(lastSeen))}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = DeepEmeraldAction,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                record.expiresAtMillis?.let { expires ->
-                    Text(
-                        text = "تاريخ الانتهاء: ${dateFormatter.format(Date(expires))}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (record.isExpiredNow) errorColor else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (!record.deviceFingerprint.isNullOrBlank()) {
-                    val shortFp = record.deviceFingerprint.take(12).uppercase(Locale.US).chunked(4).joinToString("-")
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Devices,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "بصمة الجهاز: $shortFp (${record.deviceFingerprint.take(16)}…)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onCopy) {
-                    Icon(
-                        imageVector = if (isCopied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                        contentDescription = "نسخ المفتاح",
-                        tint = if (isCopied) VibrantEmerald else MamoGlassColors.BlueRoyal,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                if (!record.used) {
-                    IconButton(onClick = onShare) {
-                        Icon(
-                            imageVector = Icons.Filled.Share,
-                            contentDescription = "إرسال المفتاح",
-                            tint = DeepEmeraldAction,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onRequestDelete,
-                        enabled = !isDeleting
-                    ) {
-                        if (isDeleting) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.DeleteOutline,
-                                contentDescription = "حذف المفتاح غير المستخدم",
-                                tint = errorColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                } else {
-                    IconButton(
-                        onClick = onRequestToggleRevoke,
-                        enabled = !isTogglingRevoke,
-                        modifier = Modifier.testTag("toggle_revoke_license_${record.key}")
-                    ) {
-                        if (isTogglingRevoke) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        } else {
-                            Icon(
-                                imageVector = if (record.revoked) Icons.Filled.Restore else Icons.Filled.Block,
-                                contentDescription = if (record.revoked) "إعادة تفعيل الترخيص" else "إيقاف / إلغاء الترخيص",
-                                tint = if (record.revoked) DeepEmeraldAction else errorColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminAuditLogCard(
-    log: AdminAuditLogRecord,
-    dateFormatter: SimpleDateFormat,
-    extBorder: Color
-) {
-    val (accent, badgeLabel) = when (log.action) {
-        "GENERATE_LICENSE" -> DeepEmeraldAction to "توليد مفتاح"
-        "REVOKE_LICENSE" -> MaterialTheme.colorScheme.error to "إيقاف ترخيص"
-        "RESTORE_LICENSE" -> MamoGlassColors.BlueRoyal to "إعادة تفعيل"
-        "DELETE_UNUSED_LICENSE" -> HeroOrangeCta to "حذف غير مستخدم"
-        else -> MamoGlassColors.BlueRoyal to "توثيق جلسة"
-    }
-
-    Card(
-        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, extBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("admin_audit_item_${log.id}")
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = accent.copy(alpha = 0.14f)
-                ) {
-                    Text(
-                        text = badgeLabel,
-                        color = accent,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-                log.createdAtMillis?.let { ts ->
-                    Text(
-                        text = dateFormatter.format(Date(ts)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            Icon(Icons.Filled.Key, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(30.dp))
+            Text("لا توجد مفاتيح مطابقة بعد", fontWeight = FontWeight.Bold)
             Text(
-                text = log.details,
+                "اضغط على زر التوليد أعلاه لإنشاء مفتاح فوري أو دفعة مفاتيح.",
                 style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (!log.licenseKey.isNullOrBlank()) {
-                Text(
-                    text = log.licenseKey,
-                    style = TextStyle(
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        textDirection = TextDirection.Ltr
-                    ),
-                    color = MamoGlassColors.SlateMute
-                )
-            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyAuditPlaceholder(extBorder: Color) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, extBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(30.dp))
+            Text("لا توجد عمليات مسجلة بعد", fontWeight = FontWeight.Bold)
+            Text(
+                "يتم تسجيل عمليات التوليد والدفعات والنقل والتجديد والإلغاء هنا تلقائياً.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

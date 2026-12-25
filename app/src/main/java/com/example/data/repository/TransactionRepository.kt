@@ -1158,6 +1158,24 @@ class TransactionRepository @Inject constructor(
         customer
     }
 
+    suspend fun updateCustomerCreditLimit(
+        customerId: String,
+        newLimitUsd: Double?,
+        userId: String
+    ): Result<CustomerEntity> = runCatching {
+        require(newLimitUsd == null || (newLimitUsd.isFinite() && newLimitUsd >= 0.0)) {
+            "سقف الدين غير صالح"
+        }
+        val existing = partyDao.getCustomerById(customerId)
+            ?: error("الزبون غير موجود")
+        val updated = existing.copy(
+            creditLimitUsd = newLimitUsd?.takeIf { it > 0.0 },
+            updatedAt = System.currentTimeMillis()
+        )
+        partyDao.updateCustomer(updated)
+        updated
+    }
+
     suspend fun saveSupplier(
         name: String,
         phone: String?,

@@ -106,7 +106,10 @@ service cloud.firestore {
                'createdBy',
                'licenseType',
                'durationDays',
-               'revoked'
+               'revoked',
+               'transferCount',
+               'transferredAt',
+               'renewedAt'
              ]) &&
              data.used is bool &&
              data.used == true &&
@@ -122,7 +125,10 @@ service cloud.firestore {
              (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160)) &&
              (!('licenseType' in data) || isValidLicenseType(data.licenseType)) &&
              (!('durationDays' in data) || (data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650)) &&
-             (!('revoked' in data) || (data.revoked is bool && data.revoked == false));
+             (!('revoked' in data) || (data.revoked is bool && data.revoked == false)) &&
+             (!('transferCount' in data) || (data.transferCount is int && data.transferCount >= 0 && data.transferCount <= 1000)) &&
+             (!('transferredAt' in data) || (data.transferredAt is timestamp && data.transferredAt <= request.time)) &&
+             (!('renewedAt' in data) || (data.renewedAt is timestamp && data.renewedAt <= request.time));
     }
 
     // Immutable server-pinned owner authorization registry.
@@ -145,20 +151,45 @@ service cloud.firestore {
 
     function isValidOwnerGate(data) {
       return data.keys().hasAll(['ownerSessionActive', 'updatedAt']) &&
-             data.keys().hasOnly(['ownerSessionActive', 'updatedAt']) &&
+             data.keys().hasOnly(['ownerSessionActive', 'updatedAt', 'ownerDeviceFingerprint']) &&
              data.ownerSessionActive is bool &&
              data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.updatedAt <= request.time &&
+             (!('ownerDeviceFingerprint' in data) || isValidSha256Hex(data.ownerDeviceFingerprint));
     }
 
     // Zero-PII global gate indicating whether the verified owner currently holds an active admin session.
-    // Single-doc get is readable pre-auth so customer phones stay silent while locked; writes are owner-only.
+    // Optional ownerDeviceFingerprint (SHA-256 hash only) lets the owner's own phone recover after storage wipe.
     match /app_config/owner_gate {
       allow get: if true;
       allow list: if false;
       allow create, update: if isOwnerAdmin() &&
                                isValidOwnerGate(incoming());
       allow delete: if false;
+    }
+
+    function isValidLicenseSync(data) {
+      return data.keys().hasAll(['licenseType', 'durationDays', 'revoked', 'updatedAt']) &&
+             data.keys().hasOnly(['licenseType', 'durationDays', 'expiresAtMillis', 'revoked', 'updatedAt']) &&
+             isValidLicenseType(data.licenseType) &&
+             data.durationDays is int &&
+             data.durationDays >= 0 &&
+             data.durationDays <= 3650 &&
+             data.revoked is bool &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time &&
+             (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis >= 0));
+    }
+
+    // Zero-PII per-key renewal/revocation sync mirror readable ONLY by exact high-entropy key (never listable).
+    // Keeps /licenses/{licenseKey} completely locked from post-redemption reads while enabling remote renewal.
+    match /license_sync/{licenseKey} {
+      allow get: if isOwnerAdmin() || isValidLicenseId(licenseKey);
+      allow list: if false;
+      allow create, update: if isOwnerAdmin() &&
+                               isValidLicenseId(licenseKey) &&
+                               isValidLicenseSync(incoming());
+      allow delete: if isOwnerAdmin() && isValidLicenseId(licenseKey);
     }
 
     match /licenses/{licenseKey} {
@@ -189,6 +220,8 @@ service cloud.firestore {
       // 1) Atomic one-time customer redemption (false -> true)
       // 2) Licensed device lastSeenAt heartbeat (requires matching hardware deviceFingerprint)
       // 3) Owner suspension/revocation toggle on activated licenses
+      // 4) Owner device-transfer reset on an activated license (clears hardware binding for new phone)
+      // 5) Owner remote renewal/extension (durationDays / licenseType / renewedAt)
       allow update: if isValidLicenseId(licenseKey) &&
                        resource != null &&
                        (
@@ -211,7 +244,10 @@ service cloud.firestore {
                           (!('createdBy' in existing()) || ('createdBy' in incoming() && incoming().createdBy == existing().createdBy)) &&
                           (!('licenseType' in existing()) || ('licenseType' in incoming() && incoming().licenseType == existing().licenseType)) &&
                           (!('durationDays' in existing()) || ('durationDays' in incoming() && incoming().durationDays == existing().durationDays)) &&
-                          (!('revoked' in existing()) || ('revoked' in incoming() && incoming().revoked == existing().revoked)))
+                          (!('revoked' in existing()) || ('revoked' in incoming() && incoming().revoked == existing().revoked)) &&
+                          (!('transferCount' in existing()) || ('transferCount' in incoming() && incoming().transferCount == existing().transferCount)) &&
+                          (!('transferredAt' in existing()) || ('transferredAt' in incoming() && incoming().transferredAt == existing().transferredAt)) &&
+                          (!('renewedAt' in existing()) || ('renewedAt' in incoming() && incoming().renewedAt == existing().renewedAt)))
                          ||
                          // Branch 2: Licensed device online heartbeat (lastSeenAt only, hardware-fingerprint verified)
                          (('used' in existing()) &&
@@ -236,6 +272,54 @@ service cloud.firestore {
                           ('revoked' in incoming()) &&
                           incoming().revoked is bool &&
                           (!('revokedAt' in incoming()) || (incoming().revokedAt is timestamp && incoming().revokedAt <= request.time)))
+                         ||
+                         // Branch 4: Owner device transfer reset (unbind old hardware so customer activates on new phone)
+                         (isOwnerAdmin() &&
+                          ('used' in existing()) &&
+                          existing().used is bool &&
+                          existing().used == true &&
+                          incoming().used is bool &&
+                          incoming().used == false &&
+                          (!('revoked' in incoming()) || (incoming().revoked is bool && incoming().revoked == false)) &&
+                          !('deviceFingerprint' in incoming()) &&
+                          !('activatedAt' in incoming()) &&
+                          !('lastSeenAt' in incoming()) &&
+                          !('appPackage' in incoming()) &&
+                          !('appSignatureSha256' in incoming()) &&
+                          !('revokedAt' in incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'used',
+                            'deviceFingerprint',
+                            'activatedAt',
+                            'lastSeenAt',
+                            'appPackage',
+                            'appSignatureSha256',
+                            'revoked',
+                            'revokedAt',
+                            'transferCount',
+                            'transferredAt'
+                          ]) &&
+                          ('transferCount' in incoming()) &&
+                          incoming().transferCount is int &&
+                          incoming().transferCount >= 1 &&
+                          incoming().transferCount <= 1000 &&
+                          (!('transferCount' in existing()) || incoming().transferCount >= existing().transferCount) &&
+                          ('transferredAt' in incoming()) &&
+                          incoming().transferredAt is timestamp &&
+                          incoming().transferredAt <= request.time)
+                         ||
+                         // Branch 5: Owner remote duration renewal or upgrade to PERMANENT
+                         (isOwnerAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['licenseType', 'durationDays', 'renewedAt']) &&
+                          ('licenseType' in incoming()) &&
+                          isValidLicenseType(incoming().licenseType) &&
+                          ('durationDays' in incoming()) &&
+                          incoming().durationDays is int &&
+                          incoming().durationDays >= 0 &&
+                          incoming().durationDays <= 3650 &&
+                          ('renewedAt' in incoming()) &&
+                          incoming().renewedAt is timestamp &&
+                          incoming().renewedAt <= request.time)
                        );
     }
 
@@ -259,6 +343,36 @@ service cloud.firestore {
                        incoming().createdAt <= request.time &&
                        (!('licenseKey' in incoming()) || (incoming().licenseKey is string && incoming().licenseKey.size() <= 64));
       allow update, delete: if false;
+    }
+
+    function isValidAppBroadcast(data) {
+      return data.keys().hasAll(['title', 'message', 'severity', 'createdAt', 'createdBy']) &&
+             data.keys().hasOnly(['title', 'message', 'severity', 'createdAt', 'createdBy']) &&
+             data.title is string &&
+             data.title.size() >= 2 &&
+             data.title.size() <= 120 &&
+             data.message is string &&
+             data.message.size() >= 2 &&
+             data.message.size() <= 600 &&
+             data.severity is string &&
+             data.severity in ['INFO', 'WARNING', 'IMPORTANT'] &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.createdBy is string &&
+             data.createdBy == request.auth.token.email;
+    }
+
+    // Zero-PII public announcements published exclusively by the verified owner to all app installations.
+    // Never stores user identifiers, emails of customers, or device IDs.
+    match /app_broadcasts/{broadcastId} {
+      allow get, list: if true;
+      allow create: if isOwnerAdmin() &&
+                       broadcastId is string &&
+                       broadcastId.size() >= 8 &&
+                       broadcastId.size() <= 80 &&
+                       isValidAppBroadcast(incoming());
+      allow update: if false;
+      allow delete: if isOwnerAdmin();
     }
   }
 }

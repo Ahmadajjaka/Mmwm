@@ -217,16 +217,7 @@ class LicenseSecurityVault @Inject constructor(
                 expiresAtMillis = expiresAt,
                 licenseKeyPlaintext = normalizedKey
             )
-            val plainBytes = json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
-            val sealedBytes = aeadCipher.encrypt(plainBytes)
-            val target = licenseProofFile()
-            target.parentFile?.mkdirs()
-            val temp = File(target.parentFile, "${target.name}.tmp")
-            temp.writeBytes(sealedBytes)
-            if (!temp.renameTo(target)) {
-                target.writeBytes(sealedBytes)
-                temp.delete()
-            }
+            writeSealedEnvelope(envelope)
             clearFailedAttempts()
             return envelope
         }
@@ -238,6 +229,18 @@ class LicenseSecurityVault @Inject constructor(
      * Fails closed on ANY mismatch or tampering.
      */
     fun verifyLocalProof(): LicenseProofEnvelope? {
+        val envelope = readEnvelopeForRenewalSync() ?: return null
+        val notExpired = envelope.expiresAtMillis <= 0L ||
+            System.currentTimeMillis() <= envelope.expiresAtMillis
+        return if (notExpired) envelope else null
+    }
+
+    /**
+     * Reads and strictly authenticates the sealed proof (GCM tag, hardware fingerprint,
+     * package name, APK signing cert, hashes, nonce, version) while allowing expired terms
+     * so remote renewals can unlock the device seamlessly without re-entering the key.
+     */
+    fun readEnvelopeForRenewalSync(): LicenseProofEnvelope? {
         synchronized(lock) {
             val target = licenseProofFile()
             if (!target.exists() || !target.isFile) return null
@@ -257,8 +260,6 @@ class LicenseSecurityVault @Inject constructor(
                     envelope.appSignatureSha256.toByteArray(Charsets.US_ASCII),
                     live.appSignatureSha256.toByteArray(Charsets.US_ASCII)
                 )
-                val notExpired = envelope.expiresAtMillis <= 0L ||
-                    System.currentTimeMillis() <= envelope.expiresAtMillis
                 val keyHashValid = isLowerHex(envelope.licenseKeyHash, 64) &&
                     isLowerHex(envelope.deviceFingerprint, 64) &&
                     isLowerHex(envelope.appSignatureSha256, 64) &&
@@ -266,12 +267,52 @@ class LicenseSecurityVault @Inject constructor(
                     envelope.activatedAtMillis > 0L &&
                     envelope.version == 1
 
-                if (fingerprintMatches && packageMatches && sigMatches && notExpired && keyHashValid) {
+                if (fingerprintMatches && packageMatches && sigMatches && keyHashValid) {
                     envelope
                 } else {
                     null
                 }
             }.getOrNull()
+        }
+    }
+
+    /**
+     * Atomically updates the license term on an existing hardware-bound proof after
+     * confirming a remote renewal or permanent upgrade from the server sync mirror.
+     */
+    fun updateProofTerm(
+        licenseType: String,
+        durationDays: Int,
+        serverExpiresAtMillis: Long
+    ): LicenseProofEnvelope? {
+        synchronized(lock) {
+            val current = readEnvelopeForRenewalSync() ?: return null
+            val resolvedDuration = durationDays.coerceAtLeast(0)
+            val resolvedExpiry = when {
+                resolvedDuration == 0 || licenseType == "PERMANENT" -> 0L
+                serverExpiresAtMillis > 0L -> serverExpiresAtMillis
+                else -> current.activatedAtMillis + resolvedDuration.toLong() * MS_PER_DAY
+            }
+            val updated = current.copy(
+                licenseType = licenseType,
+                durationDays = resolvedDuration,
+                expiresAtMillis = resolvedExpiry
+            )
+            writeSealedEnvelope(updated)
+            return updated
+        }
+    }
+
+    private fun writeSealedEnvelope(envelope: LicenseProofEnvelope) {
+        val plainBytes = json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
+        val sealedBytes = aeadCipher.encrypt(plainBytes)
+        val target = licenseProofFile()
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        temp.writeBytes(sealedBytes)
+        if (!temp.renameTo(target)) {
+            target.writeBytes(sealedBytes)
+            temp.delete()
         }
     }
 
@@ -349,6 +390,26 @@ class LicenseSecurityVault @Inject constructor(
     companion object {
         private const val LICENSE_FILE_NAME = ".mamo_lic_v1.bin"
         private const val THROTTLE_FILE_NAME = ".mamo_lic_throttle.bin"
+        const val MS_PER_DAY = 86_400_000L
+        const val EXPIRY_WARNING_THRESHOLD_DAYS = 7
+
+        fun daysUntilExpiry(
+            envelope: LicenseProofEnvelope,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Int? {
+            if (envelope.expiresAtMillis <= 0L) return null
+            val remainingMs = envelope.expiresAtMillis - nowMillis
+            if (remainingMs <= 0L) return 0
+            return ((remainingMs + MS_PER_DAY - 1L) / MS_PER_DAY).toInt()
+        }
+
+        fun shouldWarnExpiry(
+            envelope: LicenseProofEnvelope,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Boolean {
+            val days = daysUntilExpiry(envelope, nowMillis) ?: return false
+            return days in 0..EXPIRY_WARNING_THRESHOLD_DAYS
+        }
 
         fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))

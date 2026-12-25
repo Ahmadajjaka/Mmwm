@@ -38,6 +38,10 @@
           "type": "boolean",
           "description": "True while a verified owner session is active on the admin device; false after explicit sign-out or console reset."
         },
+        "ownerDeviceFingerprint": {
+          "type": "string",
+          "description": "Optional 64-char SHA-256 hash of the owner device fingerprint so clearing app storage on the owner's own phone does not lock the owner out."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -45,6 +49,19 @@
         }
       },
       "required": ["ownerSessionActive", "updatedAt"]
+    },
+    "LicenseSync": {
+      "title": "LicenseSync",
+      "description": "Zero-PII per-key renewal and revocation sync mirror readable only by exact high-entropy key.",
+      "type": "object",
+      "properties": {
+        "licenseType": { "type": "string", "description": "License tier." },
+        "durationDays": { "type": "integer", "description": "Validity duration in days (0 for permanent)." },
+        "expiresAtMillis": { "type": "integer", "description": "Computed expiry epoch millis when active." },
+        "revoked": { "type": "boolean", "description": "True when suspended/revoked by the owner." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Latest update timestamp." }
+      },
+      "required": ["licenseType", "durationDays", "revoked", "updatedAt"]
     },
     "LicenseKey": {
       "title": "LicenseKey",
@@ -106,6 +123,20 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of the latest revocation or restoration change."
+        },
+        "transferCount": {
+          "type": "integer",
+          "description": "Number of times the owner transferred/reset this license to a new device."
+        },
+        "transferredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest device transfer reset."
+        },
+        "renewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest remote duration renewal or upgrade."
         }
       },
       "required": ["used"]
@@ -162,6 +193,12 @@
         "$ref": "#/entities/LicenseKey"
       },
       "description": "One-time license keys keyed by the secret license code document ID."
+    },
+    "/license_sync/{licenseKey}": {
+      "schema": {
+        "$ref": "#/entities/LicenseSync"
+      },
+      "description": "Zero-PII renewal and revocation sync state readable strictly by exact key ID."
     },
     "/admin_audit_logs/{logId}": {
       "schema": {

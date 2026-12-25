@@ -42,9 +42,12 @@ data class LicenseAdminUiState(
     val isGenerating: Boolean = false,
     val deletingKey: String? = null,
     val togglingRevokeKey: String? = null,
+    val transferringKey: String? = null,
+    val renewingKey: String? = null,
     val licenses: List<CloudLicenseRecord> = emptyList(),
     val auditLogs: List<AdminAuditLogRecord> = emptyList(),
     val lastGeneratedLicense: CloudLicenseRecord? = null,
+    val lastGeneratedBatch: List<CloudLicenseRecord> = emptyList(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val unauthorizedAlertMessage: String? = null
@@ -80,7 +83,7 @@ class LicenseAdminViewModel @Inject constructor(
             if (authRepository.getCurrentFirebaseUser() == null) {
                 if (_uiState.value.showSecretAuthDialog) {
                     val gateStatus = licenseRepository.fetchOwnerGateStatus()
-                    if (gateStatus != OwnerGateStatus.Unlocked) {
+                    if (!isGateOpenForCurrentDevice(gateStatus)) {
                         dismissSecretAuthDialog()
                     }
                 }
@@ -190,7 +193,8 @@ class LicenseAdminViewModel @Inject constructor(
         if (secretGateCheckJob?.isActive == true) return
         secretGateCheckJob = viewModelScope.launch {
             when (licenseRepository.fetchOwnerGateStatus()) {
-                OwnerGateStatus.Unlocked -> {
+                OwnerGateStatus.Unlocked,
+                OwnerGateStatus.UnlockedForOwnerDevice -> {
                     pendingFromLockScreen = fromLockScreen
                     _uiState.update {
                         it.copy(
@@ -247,7 +251,7 @@ class LicenseAdminViewModel @Inject constructor(
             }
 
             // Re-verify global gate right before invoking Google Sign-In to close TOCTOU windows.
-            if (licenseRepository.fetchOwnerGateStatus() != OwnerGateStatus.Unlocked) {
+            if (!isGateOpenForCurrentDevice(licenseRepository.fetchOwnerGateStatus())) {
                 pendingFromLockScreen = false
                 _uiState.update {
                     it.copy(
@@ -392,11 +396,130 @@ class LicenseAdminViewModel @Inject constructor(
         }
     }
 
+    fun generateLicenseBatch(
+        count: Int,
+        notePrefix: String,
+        licenseType: LicenseTypeOption = LicenseTypeOption.PERMANENT
+    ) {
+        val safeCount = count.coerceIn(1, 25)
+        if (safeCount == 1) {
+            generateLicenseKey(notePrefix, licenseType)
+            return
+        }
+        viewModelScope.launch {
+            if (_uiState.value.isGenerating) return@launch
+            _uiState.update { it.copy(isGenerating = true, errorMessage = null, statusMessage = null) }
+            licenseRepository.generateBatchCloudLicenseKeys(safeCount, notePrefix, licenseType)
+                .onSuccess { createdList ->
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            lastGeneratedLicense = createdList.firstOrNull(),
+                            lastGeneratedBatch = createdList,
+                            statusMessage = "تم توليد ${createdList.size} مفاتيح (${licenseType.labelAr}) وحفظها على الخادم بنجاح."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err.message == LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE) {
+                        evictOwnerSession(
+                            signOutFirebase = true,
+                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isGenerating = false,
+                                errorMessage = err.message ?: "تعذر توليد دفعة المفاتيح."
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun transferLicenseReset(record: CloudLicenseRecord) {
+        viewModelScope.launch {
+            if (_uiState.value.transferringKey != null) return@launch
+            _uiState.update { it.copy(transferringKey = record.key, errorMessage = null, statusMessage = null) }
+            licenseRepository.transferLicenseToNewDevice(record)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            transferringKey = null,
+                            statusMessage = "تم فك ارتباط الجهاز القديم للمفتاح ${record.key}. يمكن للزبون التفعيل على جهازه الجديد الآن."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err.message == LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE) {
+                        evictOwnerSession(
+                            signOutFirebase = true,
+                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                transferringKey = null,
+                                errorMessage = err.message ?: "تعذر تحرير الترخيص للنقل."
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun renewLicenseDuration(
+        record: CloudLicenseRecord,
+        addDays: Int,
+        upgradeToPermanent: Boolean = false
+    ) {
+        viewModelScope.launch {
+            if (_uiState.value.renewingKey != null) return@launch
+            _uiState.update { it.copy(renewingKey = record.key, errorMessage = null, statusMessage = null) }
+            licenseRepository.renewLicenseDuration(record, addDays, upgradeToPermanent)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            renewingKey = null,
+                            statusMessage = if (upgradeToPermanent) {
+                                "تمت ترقية المفتاح ${record.key} إلى ترخيص دائم."
+                            } else {
+                                "تم تمديد صلاحية المفتاح ${record.key} بمقدار +$addDays يوم."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err.message == LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE) {
+                        evictOwnerSession(
+                            signOutFirebase = true,
+                            alertMessage = LicenseRepository.GENERIC_UNAUTHORIZED_MESSAGE
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                renewingKey = null,
+                                errorMessage = err.message ?: "تعذر تجديد مدة الترخيص."
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
     fun setLicenseRevoked(key: String, revoked: Boolean) {
         viewModelScope.launch {
             if (_uiState.value.togglingRevokeKey != null) return@launch
+            val existing = _uiState.value.licenses.firstOrNull { it.key == key }
             _uiState.update { it.copy(togglingRevokeKey = key, errorMessage = null, statusMessage = null) }
-            licenseRepository.setLicenseRevoked(key, revoked)
+            licenseRepository.setLicenseRevoked(
+                licenseKey = key,
+                revoked = revoked,
+                licenseType = existing?.licenseType ?: LicenseTypeOption.PERMANENT,
+                durationDays = existing?.durationDays ?: 0,
+                expiresAtMillis = existing?.expiresAtMillis ?: 0L
+            )
                 .onSuccess {
                     _uiState.update {
                         it.copy(
@@ -475,7 +598,8 @@ class LicenseAdminViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(ownerGateLockState = OwnerGateLockUiState.Syncing) }
             when (licenseRepository.fetchOwnerGateStatus()) {
-                OwnerGateStatus.LockedByActiveAdmin -> {
+                OwnerGateStatus.LockedByActiveAdmin,
+                OwnerGateStatus.UnlockedForOwnerDevice -> {
                     ownerGateLockConfirmed = true
                     _uiState.update { it.copy(ownerGateLockState = OwnerGateLockUiState.LockedOnServer) }
                 }
@@ -540,6 +664,8 @@ class LicenseAdminViewModel @Inject constructor(
                 isGenerating = false,
                 deletingKey = null,
                 togglingRevokeKey = null,
+                transferringKey = null,
+                renewingKey = null,
                 isOwnerVerified = false,
                 signedInEmail = null,
                 showSecretAuthDialog = if (preserveDialog) it.showSecretAuthDialog else false,
@@ -550,6 +676,9 @@ class LicenseAdminViewModel @Inject constructor(
             )
         }
     }
+
+    private fun isGateOpenForCurrentDevice(status: OwnerGateStatus): Boolean =
+        status == OwnerGateStatus.Unlocked || status == OwnerGateStatus.UnlockedForOwnerDevice
 
     private fun startListeningAll() {
         if (licenseListenerJob?.isActive != true) {
@@ -613,7 +742,8 @@ class LicenseAdminViewModel @Inject constructor(
                 isLoadingAuditLogs = false,
                 licenses = emptyList(),
                 auditLogs = emptyList(),
-                lastGeneratedLicense = null
+                lastGeneratedLicense = null,
+                lastGeneratedBatch = emptyList()
             )
         }
     }

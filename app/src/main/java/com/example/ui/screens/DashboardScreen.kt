@@ -102,7 +102,10 @@ fun DashboardScreen(
     onOpenCategoryInInventory: (String?) -> Unit = { onNavigateToInventory() },
     onOpenProductSearchInInventory: (String) -> Unit = { onNavigateToInventory() },
     onOpenCategoriesTab: () -> Unit = { onOpenCategoryInInventory(null) },
-    onAddProductToCart: (ProductEntity) -> Unit = { onNavigateToPos() }
+    onAddProductToCart: (ProductEntity) -> Unit = { onNavigateToPos() },
+    monthlyInsights: MonthlyProductInsights? = null,
+    onQuickExpense: (() -> Unit)? = null,
+    onOpenDailyClosing: (() -> Unit)? = null
 ) {
     val ext = LocalMamoColors.current
     val canSeeReports = session.role == UserRole.ADMIN || session.permissions.canViewReports
@@ -506,6 +509,19 @@ fun DashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     // Best Selling / Recent Products Header
+                    if (onQuickExpense != null && onOpenDailyClosing != null) {
+                        DashboardQuickActionsRow(
+                            onQuickExpense = onQuickExpense,
+                            onDailyClosing = onOpenDailyClosing
+                        )
+                    }
+                    if (monthlyInsights != null && (monthlyInsights.topSelling.isNotEmpty() || monthlyInsights.lowestProfit.isNotEmpty())) {
+                        MonthlyProductInsightsCard(
+                            insights = monthlyInsights,
+                            prefs = prefs,
+                            canSeeProfit = canSeeProfits
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

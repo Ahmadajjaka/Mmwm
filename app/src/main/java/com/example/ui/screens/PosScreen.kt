@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -164,6 +166,16 @@ fun PosScreen(
         fullScreenCategoryId = null
     }
 
+    val cartQtyByProductId = remember(uiState.cart) {
+        uiState.cart.associate { it.productId to it.quantity }
+    }
+    val productImageById = remember(uiState.products, uiState.filteredProducts) {
+        buildMap {
+            uiState.filteredProducts.forEach { if (!it.imageUri.isNullOrBlank()) put(it.id, it.imageUri) }
+            uiState.products.forEach { if (!it.imageUri.isNullOrBlank()) put(it.id, it.imageUri) }
+        }
+    }
+
     val matchingCategories = remember(uiState.categories, categoryQuery) {
         if (categoryQuery.isBlank()) uiState.categories
         else uiState.categories.filter { it.name.contains(categoryQuery.trim(), ignoreCase = true) }
@@ -281,7 +293,7 @@ fun PosScreen(
                 } else {
                     items(displayedProducts, key = { it.id }) { prod ->
                         val outOfStock = prod.quantity <= 0.0
-                        val inCartQty = uiState.cart.firstOrNull { it.productId == prod.id }?.quantity ?: 0.0
+                        val inCartQty = cartQtyByProductId[prod.id] ?: 0.0
                         val isWholesale = uiState.salePriceMode == SalePriceMode.WHOLESALE
                         val price = if (isWholesale) prod.wholesalePrice else prod.retailPrice
                         val priceCurr = CurrencyCode.fromCode(if (isWholesale) prod.wholesaleCurrency else prod.retailCurrency)
@@ -411,6 +423,7 @@ fun PosScreen(
                     color = ext.darkElevated,
                     border = BorderStroke(1.dp, ext.darkBorder),
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { onOpenCategories() }
                 ) {
@@ -419,7 +432,7 @@ fun PosScreen(
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     )
                 }
                 if (uiState.cart.isNotEmpty()) {
@@ -427,6 +440,7 @@ fun PosScreen(
                         shape = RoundedCornerShape(12.dp),
                         color = DeepEmeraldAction,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 if (uiState.cart.isNotEmpty()) {
@@ -437,7 +451,7 @@ fun PosScreen(
                             .testTag("pos_clear_cart_btn")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -540,29 +554,28 @@ fun PosScreen(
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 uiState.cart.forEachIndexed { idx, item ->
                                     val lineTotal = item.unitPrice * item.quantity - item.discountAmount
-                                    val itemThumb = uiState.products.firstOrNull { it.id == item.productId }?.imageUri
-                                        ?: uiState.filteredProducts.firstOrNull { it.id == item.productId }?.imageUri
+                                    val itemThumb = productImageById[item.productId]
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        PosProductWhiteBgThumb(imageUri = itemThumb, name = item.productName, sizeDp = 62)
+                                        PosProductWhiteBgThumb(imageUri = itemThumb, name = item.productName, sizeDp = 58)
 
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 text = item.productName,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                color = Color(0xFF12183A),
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 text = "${item.unitName} • الإجمالي: ${NumberFormatter.formatCurrency(lineTotal, item.priceCurrency, prefs.digitStyle)}",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFF64748B),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -576,9 +589,9 @@ fun PosScreen(
 
                                         Column(
                                             horizontalAlignment = Alignment.End,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            // Signature green +/- pill stepper
+                                            // Signature green +/- pill stepper with 48dp accessible hit targets
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
                                                 color = Color(0xFFF1F5F9),
@@ -586,57 +599,67 @@ fun PosScreen(
                                             ) {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+                                                    modifier = Modifier.padding(horizontal = 2.dp)
                                                 ) {
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = DeepEmeraldAction,
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
                                                         modifier = Modifier
-                                                            .size(28.dp)
+                                                            .minimumInteractiveComponentSize()
+                                                            .size(48.dp)
                                                             .clip(CircleShape)
                                                             .clickable { onUpdateQty(item.productId, item.quantity + 1.0) }
                                                             .testTag("pos_cart_plus_${item.productId}")
                                                     ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(15.dp))
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = DeepEmeraldAction,
+                                                            modifier = Modifier.size(30.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                                            }
                                                         }
                                                     }
                                                     Text(
                                                         text = NumberFormatter.formatNumber(item.quantity, 0, prefs.digitStyle),
                                                         fontWeight = FontWeight.ExtraBold,
                                                         color = Color(0xFF12183A),
-                                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                                        modifier = Modifier.padding(horizontal = 2.dp)
                                                     )
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = DeepEmeraldAction,
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
                                                         modifier = Modifier
-                                                            .size(28.dp)
+                                                            .minimumInteractiveComponentSize()
+                                                            .size(48.dp)
                                                             .clip(CircleShape)
                                                             .clickable { onUpdateQty(item.productId, item.quantity - 1.0) }
                                                             .testTag("pos_cart_minus_${item.productId}")
                                                     ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Icon(Icons.Filled.Remove, contentDescription = "إنقاص", tint = Color.White, modifier = Modifier.size(15.dp))
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = DeepEmeraldAction,
+                                                            modifier = Modifier.size(30.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(Icons.Filled.Remove, contentDescription = "إنقاص", tint = Color.White, modifier = Modifier.size(16.dp))
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
 
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                                                 if (canEditPrice) {
                                                     IconButton(
-                                                        onClick = { editingCartItem = item },
-                                                        modifier = Modifier.size(28.dp)
+                                                        onClick = { editingCartItem = item }
                                                     ) {
-                                                        Icon(Icons.Filled.Edit, contentDescription = "تعديل السعر", tint = Color(0xFF475569), modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Filled.Edit, contentDescription = "تعديل السعر", tint = Color(0xFF475569), modifier = Modifier.size(18.dp))
                                                     }
                                                 }
                                                 IconButton(
-                                                    onClick = { onUpdateQty(item.productId, 0.0) },
-                                                    modifier = Modifier.size(28.dp)
+                                                    onClick = { onUpdateQty(item.productId, 0.0) }
                                                 ) {
-                                                    Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss, modifier = Modifier.size(16.dp))
+                                                    Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = ext.loss, modifier = Modifier.size(18.dp))
                                                 }
                                             }
                                         }
@@ -773,7 +796,7 @@ fun PosScreen(
                 } else {
                     items(displayedProducts, key = { it.id }) { prod ->
                         val outOfStock = prod.quantity <= 0.0
-                        val inCartQty = uiState.cart.firstOrNull { it.productId == prod.id }?.quantity ?: 0.0
+                        val inCartQty = cartQtyByProductId[prod.id] ?: 0.0
                         val isWholesale = uiState.salePriceMode == SalePriceMode.WHOLESALE
                         val price = if (isWholesale) prod.wholesalePrice else prod.retailPrice
                         val priceCurr = CurrencyCode.fromCode(if (isWholesale) prod.wholesaleCurrency else prod.retailCurrency)
@@ -966,6 +989,27 @@ fun PosScreen(
             }
         }
 
+        val posSelectedCustomer = remember(uiState.customers, uiState.selectedCustomerId) {
+            uiState.customers.firstOrNull { it.id == uiState.selectedCustomerId }
+        }
+        if (posSelectedCustomer != null && uiState.paymentMethod != PaymentMethodType.CASH) {
+            val totalUsd = CurrencyConverter.toUsd(uiState.totalInDisplayCurrency, uiState.displayCurrency, uiState.currentExchangeRate)
+            val paidUsd = if (uiState.paymentMethod == PaymentMethodType.PARTIAL) {
+                CurrencyConverter.toUsd(uiState.paidAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0, uiState.displayCurrency, uiState.currentExchangeRate)
+            } else {
+                0.0
+            }
+            val creditEval = evaluateCreditLimitStatus(posSelectedCustomer, (totalUsd - paidUsd).coerceAtLeast(0.0))
+            if (creditEval.level == CreditLimitLevel.NEAR_LIMIT || creditEval.level == CreditLimitLevel.EXCEEDED) {
+                CreditLimitWarningBanner(
+                    customerName = posSelectedCustomer.name,
+                    evaluation = creditEval,
+                    prefs = prefs,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
+        }
+
         // Sticky Dark Petrol Bottom Checkout Bar matching Screenshot #2
         Surface(
             color = ext.darkCanvasStart,
@@ -1023,7 +1067,7 @@ fun PosScreen(
                             disabledContentColor = Color.White.copy(alpha = 0.85f)
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                        modifier = Modifier.height(40.dp).testTag("pos_complete_btn")
+                        modifier = Modifier.height(48.dp).testTag("pos_complete_btn")
                     ) {
                         Icon(Icons.Filled.ShoppingCart, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
@@ -1032,12 +1076,13 @@ fun PosScreen(
                 }
             } else {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
                             .clickable { showCartSheet = true }
                             .testTag("pos_cart_summary_bar"),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1047,10 +1092,10 @@ fun PosScreen(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = DeepEmeraldAction,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.ShoppingBag, contentDescription = "السلة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Filled.ShoppingBag, contentDescription = "السلة", tint = Color.White, modifier = Modifier.size(17.dp))
                                 }
                             }
                             Text(
@@ -1077,7 +1122,7 @@ fun PosScreen(
                                 containerColor = HeroOrangeCta,
                                 contentColor = Color.White
                             ),
-                            modifier = Modifier.weight(1.4f).height(44.dp).testTag("pos_complete_btn")
+                            modifier = Modifier.weight(1.4f).height(48.dp).testTag("pos_complete_btn")
                         ) {
                             Icon(Icons.Filled.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1090,7 +1135,7 @@ fun PosScreen(
                             border = BorderStroke(1.dp, ext.darkBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                             contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.weight(1f).height(44.dp).testTag("pos_complete_print_btn")
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("pos_complete_print_btn")
                         ) {
                             Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1103,9 +1148,9 @@ fun PosScreen(
                             border = BorderStroke(1.dp, ext.darkBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = VibrantEmerald),
                             contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.height(44.dp).testTag("pos_save_pdf_btn")
+                            modifier = Modifier.widthIn(min = 48.dp).height(48.dp).testTag("pos_save_pdf_btn")
                         ) {
-                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -1152,8 +1197,7 @@ fun PosScreen(
                     ) {
                         items(uiState.cart, key = { it.productId }) { item ->
                             val lineTotal = item.unitPrice * item.quantity - item.discountAmount
-                            val itemThumb = uiState.products.firstOrNull { it.id == item.productId }?.imageUri
-                                ?: uiState.filteredProducts.firstOrNull { it.id == item.productId }?.imageUri
+                            val itemThumb = productImageById[item.productId]
                             Card(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1176,29 +1220,33 @@ fun PosScreen(
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                                     ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            IconButton(onClick = { onUpdateQty(item.productId, item.quantity - 1.0) }) {
-                                                Icon(Icons.Filled.Remove, contentDescription = "إنقاص", modifier = Modifier.size(16.dp))
+                                        IconButton(onClick = { onUpdateQty(item.productId, item.quantity - 1.0) }) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Filled.Remove, contentDescription = "إنقاص", modifier = Modifier.size(16.dp))
+                                                }
                                             }
                                         }
                                         Text(
                                             NumberFormatter.formatNumber(item.quantity, 1, prefs.digitStyle),
                                             fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                            modifier = Modifier.padding(horizontal = 2.dp)
                                         )
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = ext.profit,
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            IconButton(onClick = { onUpdateQty(item.productId, item.quantity + 1.0) }) {
-                                                Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                        IconButton(onClick = { onUpdateQty(item.productId, item.quantity + 1.0) }) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = ext.profit,
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                                }
                                             }
                                         }
                                         if (canEditPrice) {

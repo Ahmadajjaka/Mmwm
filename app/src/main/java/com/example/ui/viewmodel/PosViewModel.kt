@@ -547,6 +547,88 @@ class PosViewModel @Inject constructor(
         currentTxUuid = UUID.randomUUID().toString()
     }
 
+    fun loadInvoiceForRepeat(
+        invoice: SalesInvoiceEntity,
+        items: List<SalesInvoiceItemEntity>,
+        onLoaded: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val rate = uiState.value.currentExchangeRate
+            val isWholesale = invoice.saleType.equals("WHOLESALE", ignoreCase = true)
+            val prodMap = if (items.isNotEmpty()) {
+                inventoryRepository.getProductsByIds(items.map { it.productId }).associateBy { it.id }
+            } else emptyMap()
+
+            val loadedCart = mutableListOf<SaleCartItem>()
+            var skippedCount = 0
+            items.forEach { line ->
+                val prod = prodMap[line.productId]
+                if (prod == null || prod.quantity <= 0.0) {
+                    skippedCount++
+                    return@forEach
+                }
+                val qty = line.quantity.coerceAtLeast(1.0).coerceAtMost(prod.quantity)
+                val lineCurrency = CurrencyCode.fromCode(line.priceCurrency)
+                val costUsd = CurrencyConverter.toUsd(
+                    prod.purchasePrice,
+                    CurrencyCode.fromCode(prod.purchaseCurrency),
+                    rate
+                )
+                loadedCart += SaleCartItem(
+                    productId = prod.id,
+                    productName = prod.name,
+                    sku = prod.sku,
+                    unitName = line.unitName.ifBlank { if (isWholesale) prod.wholesaleUnit else prod.retailUnit },
+                    quantity = qty,
+                    availableQuantity = prod.quantity,
+                    unitPrice = line.unitPriceOriginal,
+                    priceCurrency = lineCurrency,
+                    discountAmount = CurrencyConverter.convert(
+                        line.discountUsd,
+                        CurrencyCode.USD,
+                        lineCurrency,
+                        rate
+                    ),
+                    costPriceInUsd = costUsd,
+                    costPriceOriginal = prod.purchasePrice,
+                    costCurrency = CurrencyCode.fromCode(prod.purchaseCurrency),
+                    isWholesale = isWholesale
+                )
+            }
+
+            _saleMode.value = if (isWholesale) SalePriceMode.WHOLESALE else SalePriceMode.RETAIL
+            _displayCurrency.value = CurrencyCode.fromCode(invoice.displayCurrency)
+            _paymentMethod.value = runCatching { PaymentMethodType.valueOf(invoice.paymentMethod) }
+                .getOrDefault(PaymentMethodType.CASH)
+            _customer.value = invoice.customerId to invoice.customerName.ifBlank { "زبون نقدي" }
+            _notes.value = invoice.notes.orEmpty()
+            _discount.value = if (invoice.discountUsd > 0.005) {
+                val discDisp = CurrencyConverter.convert(
+                    invoice.discountUsd,
+                    CurrencyCode.USD,
+                    _displayCurrency.value,
+                    rate
+                )
+                if (discDisp == discDisp.toLong().toDouble()) discDisp.toLong().toString()
+                else String.format(java.util.Locale.US, "%.2f", discDisp)
+            } else ""
+            _paidAmount.value = ""
+            _debtDueDateAt.value = null
+            _cart.value = loadedCart
+            currentTxUuid = UUID.randomUUID().toString()
+
+            _statusMessage.value = when {
+                loadedCart.isEmpty() && items.isNotEmpty() ->
+                    "تعذر تكرار الفاتورة #${invoice.invoiceNumber}: جميع أصنافها غير متوفرة حالياً في المخزون"
+                skippedCount > 0 ->
+                    "تم نسخ الفاتورة #${invoice.invoiceNumber} (${loadedCart.size} صنف • تم تخطي $skippedCount صنف غير متوفر)"
+                else ->
+                    "تم تحميل الفاتورة #${invoice.invoiceNumber} للتعديل أو التكرار"
+            }
+            onLoaded()
+        }
+    }
+
     fun quickAddCustomer(name: String, phone: String?) {
         viewModelScope.launch {
             val user = authRepository.activeSession.value?.user ?: return@launch

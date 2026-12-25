@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
@@ -297,7 +298,8 @@ fun ColorCodedSaleInvoiceCard(
     prefs: AppPreferences,
     canSeeProfit: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRepeat: (() -> Unit)? = null
 ) {
     val kind = resolveSaleColorKind(inv, ledgerStatus)
     val style = rememberInvoiceVisualStyle(kind)
@@ -474,6 +476,32 @@ fun ColorCodedSaleInvoiceCard(
                         color = ext.profit,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+
+                if (onRepeat != null && !inv.isCancelled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = onRepeat,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("invoice_repeat_btn_${inv.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Replay,
+                                contentDescription = "تكرار وتعديل الفاتورة",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "تكرار / تعديل",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }

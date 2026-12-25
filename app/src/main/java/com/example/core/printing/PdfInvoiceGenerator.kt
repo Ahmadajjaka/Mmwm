@@ -421,40 +421,48 @@ class PdfInvoiceGenerator @Inject constructor(
         val paidDisp = CurrencyConverter.fromUsd(invoice.paidUsd, dispCurr, invoice.exchangeRateAtCreation)
         val remDisp = CurrencyConverter.fromUsd(invoice.remainingUsd, dispCurr, invoice.exchangeRateAtCreation)
 
-        val totalsRows = listOf(
-            Triple("إجمالي قيمة المواد:", NumberFormatter.formatInvoiceCurrency(subtotalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false),
-            Triple("المجموع النهائي:", NumberFormatter.formatInvoiceCurrency(totalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), true),
-            Triple("المبلغ المدفوع:", NumberFormatter.formatInvoiceCurrency(paidDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false),
-            Triple("المبلغ المتبقي:", NumberFormatter.formatInvoiceCurrency(remDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false)
-        )
+        val totalsRows = buildList {
+            add(Triple("إجمالي قيمة المواد:", NumberFormatter.formatInvoiceCurrency(subtotalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false))
+            if (invoice.discountUsd > 0.0) {
+                val discDisp = CurrencyConverter.fromUsd(invoice.discountUsd, dispCurr, invoice.exchangeRateAtCreation)
+                add(Triple("خصم الفاتورة:", NumberFormatter.formatInvoiceCurrency(discDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false))
+            }
+            add(Triple("المجموع النهائي:", NumberFormatter.formatInvoiceCurrency(totalDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), true))
+            add(Triple("المبلغ المدفوع:", NumberFormatter.formatInvoiceCurrency(paidDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false))
+            add(Triple("المبلغ المتبقي:", NumberFormatter.formatInvoiceCurrency(remDisp, dispCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol), false))
+        }
 
         val totLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = invoiceTypeface; textSize = 11f; color = Color.WHITE
         }
         val totLabelGoldPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = invoiceTypeface; textSize = 11f; color = softGoldColor
+            typeface = invoiceTypeface; textSize = 11.2f; color = softGoldColor
         }
         val totValPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = invoiceTypeface; textSize = 11.5f; color = navyColor
+        }
+        val totValHighlightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 12.2f; color = navyColor; isFakeBoldText = true
         }
         val goldRowPaint = Paint().apply { color = "#FFE7D9".toColorInt(); style = Paint.Style.FILL }
 
         var ty = y
         totalsRows.forEach { (lbl, valStr, isHighlight) ->
-            val rH = 24f
+            val rH = if (isHighlight) 27f else 23f
             val lblRect = RectF(445f, ty, 567f, ty + rH)
             val valRect = RectF(314f, ty, 445f, ty + rH)
             canvas.drawRect(lblRect, navyFillPaint)
             canvas.drawRect(valRect, if (isHighlight) goldRowPaint else rowWhitePaint)
             canvas.drawRect(RectF(314f, ty, 567f, ty + rH), gridPaint)
             canvas.drawLine(445f, ty, 445f, ty + rH, gridPaint)
-            drawRtlText(canvas, lbl, if (isHighlight) totLabelGoldPaint else totLabelPaint, 114, 449f, ty + 5f, Layout.Alignment.ALIGN_CENTER)
-            drawRtlText(canvas, valStr, totValPaint, 125, 317f, ty + 5f, Layout.Alignment.ALIGN_CENTER)
+            val textOffsetY = ty + (rH - 13f) / 2f
+            drawRtlText(canvas, lbl, if (isHighlight) totLabelGoldPaint else totLabelPaint, 114, 449f, textOffsetY, Layout.Alignment.ALIGN_CENTER)
+            drawRtlText(canvas, valStr, if (isHighlight) totValHighlightPaint else totValPaint, 125, 317f, textOffsetY, Layout.Alignment.ALIGN_CENTER)
             ty += rH
         }
 
-        // Left: "المبلغ المستحق كتابة:"
-        val wordsBox = RectF(28f, y + 6f, 296f, y + 90f)
+        // Left: "المبلغ المستحق كتابة:" + Dual-currency equivalent
+        val wordsBox = RectF(28f, y + 6f, 296f, y + 104f)
         canvas.drawRoundRect(wordsBox, 8f, 8f, rowWhitePaint)
         canvas.drawRoundRect(wordsBox, 8f, 8f, navyStrokePaint.apply { strokeWidth = 1.2f })
         val wordsHdr = Path().apply {
@@ -464,7 +472,13 @@ class PdfInvoiceGenerator @Inject constructor(
         drawRtlText(canvas, "المبلغ المستحق كتابة:", whiteHeaderPaint, 250, 38f, y + 11f, Layout.Alignment.ALIGN_CENTER)
         val activeCurrSymbol = if (dispCurr == CurrencyCode.USD) prefs.usdCurrencySymbol else prefs.localCurrencySymbol
         val tafqeet = ArabicNumberToWords.formatAmountInWords(totalDisp, dispCurr, customSymbol = activeCurrSymbol)
-        drawRtlText(canvas, tafqeet, valuePaint, 252, 36f, y + 44f, Layout.Alignment.ALIGN_CENTER)
+        drawRtlText(canvas, tafqeet, valuePaint, 252, 36f, y + 42f, Layout.Alignment.ALIGN_CENTER)
+        if (invoice.exchangeRateAtCreation > 0.0) {
+            val altCurr = if (dispCurr == CurrencyCode.USD) CurrencyCode.SYP else CurrencyCode.USD
+            val altTotal = CurrencyConverter.fromUsd(invoice.totalUsd, altCurr, invoice.exchangeRateAtCreation)
+            val altText = "المعادل: ${NumberFormatter.formatInvoiceCurrency(altTotal, altCurr, prefs.digitStyle, prefs.usdCurrencySymbol, prefs.localCurrencySymbol)}"
+            drawRtlText(canvas, altText, smallPaint, 252, 36f, y + 81f, Layout.Alignment.ALIGN_CENTER)
+        }
 
         // Anchor Official Circular Blue Store Stamp + Notes + Footer cleanly to the bottom of the page (No Signatures)
         val stampY = maxOf(ty + 18f, logicalH - 196f)
@@ -487,7 +501,7 @@ class PdfInvoiceGenerator @Inject constructor(
         canvas.drawRoundRect(RectF(468f, notesY, 567f, notesY + 20f), 10f, 10f, navyFillPaint)
         drawRtlText(canvas, "ملاحظات إضافية:", pillWhitePaint, 95, 470f, notesY + 3f, Layout.Alignment.ALIGN_CENTER)
         if (!invoice.notes.isNullOrBlank()) {
-            drawRtlText(canvas, invoice.notes, smallPaint, 430, 28f, notesY + 15f, Layout.Alignment.ALIGN_NORMAL)
+            drawRtlText(canvas, invoice.notes, smallPaint, 430, 28f, notesY + 23f, Layout.Alignment.ALIGN_NORMAL)
         }
 
         val footerTextY = logicalH - 60f
@@ -899,6 +913,84 @@ class PdfInvoiceGenerator @Inject constructor(
 
         doc.finishPage(page)
         val outFile = File(exportsDir(), "stock_movements_${System.currentTimeMillis()}.pdf")
+        FileOutputStream(outFile).use { doc.writeTo(it) }
+        doc.close()
+        return outFile
+    }
+
+    fun generateDailyClosingPdf(
+        dateKey: String,
+        salesCount: Int,
+        totalSalesUsd: Double,
+        totalCollectedUsd: Double,
+        totalCreditAddedUsd: Double,
+        totalExpensesUsd: Double,
+        totalWithdrawalsUsd: Double,
+        totalProfitUsd: Double,
+        netCashInDrawerUsd: Double,
+        exchangeRate: Double,
+        includeProfit: Boolean,
+        prefs: AppPreferences
+    ): File {
+        val doc = PdfDocument()
+        val pageWidth = 595
+        val pageHeight = 842
+        val page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create())
+        val canvas = page.canvas
+        val contentWidth = pageWidth - 72
+        val usdSym = prefs.usdCurrencySymbol
+        val localSym = prefs.localCurrencySymbol
+        val ds = prefs.digitStyle
+
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 19f; color = "#0A35E8".toColorInt(); isFakeBoldText = true
+        }
+        val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 12f; color = "#475569".toColorInt()
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 13f; color = "#0F172A".toColorInt()
+        }
+        val highlightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 15f; color = "#0A35E8".toColorInt(); isFakeBoldText = true
+        }
+        val divider = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = "#CBD5E1".toColorInt(); strokeWidth = 1f }
+
+        var y = 40f
+        y = drawRtlText(canvas, "${prefs.storeName.ifBlank { "خردوات المامو" }} — ملخص إقفال الصندوق اليومي", titlePaint, contentWidth, 36f, y, Layout.Alignment.ALIGN_CENTER)
+        y = drawRtlText(canvas, "التاريخ: $dateKey  •  سعر الصرف: ${NumberFormatter.formatNumber(exchangeRate, 0, ds)} $localSym", subtitlePaint, contentWidth, 36f, y + 8f, Layout.Alignment.ALIGN_CENTER)
+        y += 16f
+        canvas.drawLine(36f, y, (pageWidth - 36).toFloat(), y, divider)
+        y += 18f
+
+        val rows = buildList {
+            add("عدد فواتير البيع" to "$salesCount")
+            add("إجمالي المبيعات" to NumberFormatter.formatDualCurrency(totalSalesUsd, exchangeRate, ds, usdSym, localSym))
+            add("المحصّل نقداً" to NumberFormatter.formatCurrency(totalCollectedUsd, CurrencyCode.USD, ds, usdSym, localSym))
+            add("المبيعات الآجلة (ديون جديدة)" to NumberFormatter.formatCurrency(totalCreditAddedUsd, CurrencyCode.USD, ds, usdSym, localSym))
+            add("المصاريف اليومية" to "-${NumberFormatter.formatCurrency(totalExpensesUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            add("السحوبات الشخصية" to "-${NumberFormatter.formatCurrency(totalWithdrawalsUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            if (includeProfit) {
+                add("إجمالي ربح الفواتير" to NumberFormatter.formatCurrency(totalProfitUsd, CurrencyCode.USD, ds, usdSym, localSym))
+            }
+        }
+        rows.forEach { (label, value) ->
+            y = drawRtlText(canvas, "$label: $value", bodyPaint, contentWidth, 36f, y + 6f, Layout.Alignment.ALIGN_NORMAL)
+            canvas.drawLine(36f, y + 6f, (pageWidth - 36).toFloat(), y + 6f, divider)
+            y += 12f
+        }
+        y += 10f
+        drawRtlText(
+            canvas,
+            "صافي النقد المتوقع في الصندوق: ${NumberFormatter.formatDualCurrency(netCashInDrawerUsd, exchangeRate, ds, usdSym, localSym)}",
+            highlightPaint,
+            contentWidth,
+            36f,
+            y,
+            Layout.Alignment.ALIGN_CENTER
+        )
+        doc.finishPage(page)
+        val outFile = File(exportsDir(), "daily_closing_${dateKey}_${System.currentTimeMillis()}.pdf")
         FileOutputStream(outFile).use { doc.writeTo(it) }
         doc.close()
         return outFile

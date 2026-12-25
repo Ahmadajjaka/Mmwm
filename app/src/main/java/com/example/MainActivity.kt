@@ -93,9 +93,11 @@ import com.example.core.security.SecurityCameraCaptureManager
 import com.example.data.backup.BackupManager
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
+import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
 import com.example.domain.model.DigitStyle
 import com.example.domain.model.UserRole
+import com.example.ui.components.BroadcastAnnouncementBanner
 import com.example.ui.components.FormattedSalesInvoiceDialog
 import com.example.ui.components.MamoBrandLogo
 import com.example.ui.components.SeasonalGreetingRibbon
@@ -106,6 +108,7 @@ import com.example.ui.components.seasonalTopBarStoreTitleColor
 import com.example.ui.screens.BackupAndRestoreScreen
 import com.example.ui.screens.CashLedgerAndExpensesScreen
 import com.example.ui.screens.CategoriesScreen
+import com.example.ui.screens.DailyClosingReportDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FirstRunSetupScreen
 import com.example.ui.screens.InventoryScreen
@@ -118,6 +121,10 @@ import com.example.ui.screens.MoreSubScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.PartiesAndDebtsScreen
 import com.example.ui.screens.PosScreen
+import com.example.ui.screens.QuickExpenseDialog
+import com.example.ui.screens.computeDailyClosingSummary
+import com.example.ui.screens.computeMonthlyProductInsights
+import com.example.ui.viewmodel.BroadcastViewModel
 import com.example.ui.screens.QuickSaleDialog
 import com.example.ui.screens.RestoreAndImportScreen
 import com.example.ui.screens.SettingsScreen
@@ -134,6 +141,7 @@ import com.example.ui.theme.SeasonalThemeResolver
 import com.example.ui.theme.VibrantEmerald
 import com.example.data.repository.LicenseStatus
 import com.example.ui.screens.LicenseActivationScreen
+import com.example.ui.components.LicenseExpiryWarningRibbon
 import com.example.ui.screens.LicenseAdminScreen
 import com.example.ui.screens.SecretOwnerAuthDialog
 import com.example.ui.viewmodel.AuthGateState
@@ -195,8 +203,11 @@ class MainActivity : FragmentActivity() {
             val isLicenseBusy by sessionViewModel.isLicenseBusy.collectAsStateWithLifecycle()
             val licenseError by sessionViewModel.licenseErrorMessage.collectAsStateWithLifecycle()
             val licenseCooldown by sessionViewModel.licenseCooldownSeconds.collectAsStateWithLifecycle()
+            val hasRecoverableExpired by sessionViewModel.hasRecoverableExpiredLicense.collectAsStateWithLifecycle()
             val licenseAdminVm: LicenseAdminViewModel = hiltViewModel()
             val licenseAdminState by licenseAdminVm.uiState.collectAsStateWithLifecycle()
+            val broadcastVm: BroadcastViewModel = hiltViewModel()
+            val broadcastState by broadcastVm.uiState.collectAsStateWithLifecycle()
             var seasonalSpec by remember { mutableStateOf(SeasonalThemeResolver.resolveCurrent()) }
             val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -214,7 +225,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            LaunchedEffect(licenseStatus) {
+            LaunchedEffect(licenseStatus is LicenseStatus.Verified) {
                 if (licenseStatus is LicenseStatus.Verified) {
                     sessionViewModel.pingLicensedDeviceHeartbeatIfOnline()
                 }
@@ -322,11 +333,22 @@ class MainActivity : FragmentActivity() {
                                         uiState = licenseAdminState,
                                         onBack = { licenseAdminVm.closeConsoleFromLockScreen() },
                                         onGenerateLicense = { note, type -> licenseAdminVm.generateLicenseKey(note, type) },
+                                        onGenerateBatch = { count, note, type -> licenseAdminVm.generateLicenseBatch(count, note, type) },
+                                        onTransferLicense = { rec -> licenseAdminVm.transferLicenseReset(rec) },
+                                        onRenewLicense = { rec, days, perm -> licenseAdminVm.renewLicenseDuration(rec, days, perm) },
                                         onToggleRevokeLicense = { key, revoked -> licenseAdminVm.setLicenseRevoked(key, revoked) },
                                         onDeleteUnusedLicense = { key -> licenseAdminVm.deleteUnusedLicense(key) },
                                         onSignOutOwner = { licenseAdminVm.signOutOwnerSession() },
                                         onRetryLockGate = { licenseAdminVm.retryLockOwnerGate() },
-                                        onRecheckGate = { licenseAdminVm.recheckOwnerGateStatus() }
+                                        onRecheckGate = { licenseAdminVm.recheckOwnerGateStatus() },
+                                        broadcasts = broadcastState.broadcasts,
+                                        isPublishingBroadcast = broadcastState.isPublishing,
+                                        broadcastStatusMessage = broadcastState.statusMessage,
+                                        broadcastErrorMessage = broadcastState.errorMessage,
+                                        onPublishBroadcast = { title, msg, sev ->
+                                            broadcastVm.publishBroadcast(title, msg, sev, licenseAdminState.signedInEmail.orEmpty())
+                                        },
+                                        onDeleteBroadcast = { id -> broadcastVm.deleteBroadcast(id) }
                                     )
                                 } else {
                                     val combinedError = licenseAdminState.unauthorizedAlertMessage ?: licenseError
@@ -341,6 +363,8 @@ class MainActivity : FragmentActivity() {
                                             licenseAdminVm.consumeUnauthorizedAlert()
                                         },
                                         onExitApp = { finish() },
+                                        hasRecoverableExpiredLicense = hasRecoverableExpired,
+                                        onCheckRenewal = { sessionViewModel.checkRemoteLicenseRenewal() },
                                         onSecretOwnerGesture = {
                                             licenseAdminVm.onSecretOwnerGestureTriggered(fromLockScreen = true)
                                         }
@@ -471,6 +495,8 @@ private fun MainAppShell(
     val backofficeVm: InvoicesAndFinanceViewModel = hiltViewModel()
     val portabilityVm: JsonPortabilityViewModel = hiltViewModel()
     val advisorVm: LocalSmartAdvisorViewModel = hiltViewModel()
+    val broadcastVm: BroadcastViewModel = hiltViewModel()
+    val broadcastState by broadcastVm.uiState.collectAsStateWithLifecycle()
 
     val homeState by dashVm.homeState.collectAsStateWithLifecycle()
     val dashBusy by dashVm.isBusy.collectAsStateWithLifecycle()
@@ -704,6 +730,8 @@ private fun MainAppShell(
     var generalSubScreenReturn by rememberSaveable { mutableStateOf(MoreSubScreen.MENU) }
     var openAdvisorModelManager by rememberSaveable { mutableStateOf(false) }
     var showQuickSaleDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickExpenseDialog by rememberSaveable { mutableStateOf(false) }
+    var showDailyClosingDialog by rememberSaveable { mutableStateOf(false) }
     var pendingAdminGate by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
     val verifyAdminPinFn: suspend (String, String) -> Boolean = { pin, action ->
         sessionViewModel.verifyAdminPin(pin, action) {
@@ -919,6 +947,9 @@ private fun MainAppShell(
                     onVerifyAdminPin = verifyAdminPinFn,
                     onShareStatementWhatsApp = { id, name, isCust, bal, phone ->
                         backofficeVm.sharePartyStatementToWhatsApp(id, name, isCust, bal, phone)
+                    },
+                    onUpdateCustomerCreditLimit = { custId, newLimit ->
+                        backofficeVm.updateCustomerCreditLimit(custId, newLimit)
                     }
                 )
                 MoreSubScreen.FINANCE_LEDGER -> CashLedgerAndExpensesScreen(
@@ -932,7 +963,8 @@ private fun MainAppShell(
                         backofficeVm.addExpense(cat, amt, curr, loss, uri, note, payMethod, attName)
                     },
                     onAddWithdrawal = { amt, curr, note -> backofficeVm.addWithdrawal(amt, curr, note) },
-                    onAddCapital = { type, amt, curr, note -> backofficeVm.addCapital(type, amt, curr, note) }
+                    onAddCapital = { type, amt, curr, note -> backofficeVm.addCapital(type, amt, curr, note) },
+                    onOpenDailyClosing = { showDailyClosingDialog = true }
                 )
                 MoreSubScreen.RESTORE_AND_IMPORT -> {
                     val dashState by dashVm.uiState.collectAsStateWithLifecycle()
@@ -1065,7 +1097,8 @@ private fun MainAppShell(
                     onRunChecksNow = { backofficeVm.runNotificationChecksNow() },
                     onToggleLowStockAlerts = { backofficeVm.setLowStockNotificationsEnabled(it) },
                     onToggleDebtAlerts = { backofficeVm.setDebtReminderNotificationsEnabled(it) },
-                    onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) }
+                    onChangeDebtReminderDays = { backofficeVm.setDebtReminderDaysAhead(it) },
+                    broadcasts = broadcastState.broadcasts
                 )
                 MoreSubScreen.SETTINGS -> {
                     val advisorState by advisorVm.uiState.collectAsStateWithLifecycle()
@@ -1184,6 +1217,9 @@ private fun MainAppShell(
                                 generalSubScreenReturn = MoreSubScreen.MENU
                             },
                             onGenerateLicense = { note, type -> licenseAdminVm.generateLicenseKey(note, type) },
+                            onGenerateBatch = { count, note, type -> licenseAdminVm.generateLicenseBatch(count, note, type) },
+                            onTransferLicense = { rec -> licenseAdminVm.transferLicenseReset(rec) },
+                            onRenewLicense = { rec, days, perm -> licenseAdminVm.renewLicenseDuration(rec, days, perm) },
                             onToggleRevokeLicense = { key, revoked -> licenseAdminVm.setLicenseRevoked(key, revoked) },
                             onDeleteUnusedLicense = { key -> licenseAdminVm.deleteUnusedLicense(key) },
                             onSignOutOwner = {
@@ -1191,7 +1227,15 @@ private fun MainAppShell(
                                 moreSubScreen = MoreSubScreen.MENU
                             },
                             onRetryLockGate = { licenseAdminVm.retryLockOwnerGate() },
-                            onRecheckGate = { licenseAdminVm.recheckOwnerGateStatus() }
+                            onRecheckGate = { licenseAdminVm.recheckOwnerGateStatus() },
+                            broadcasts = broadcastState.broadcasts,
+                            isPublishingBroadcast = broadcastState.isPublishing,
+                            broadcastStatusMessage = broadcastState.statusMessage,
+                            broadcastErrorMessage = broadcastState.errorMessage,
+                            onPublishBroadcast = { title, msg, sev ->
+                                broadcastVm.publishBroadcast(title, msg, sev, licenseAdminState.signedInEmail.orEmpty())
+                            },
+                            onDeleteBroadcast = { id -> broadcastVm.deleteBroadcast(id) }
                         )
                     }
                 }
@@ -1350,6 +1394,13 @@ private fun MainAppShell(
                     }
                     )
                     SeasonalGreetingRibbon(seasonalSpec = seasonalSpec)
+                    val shellLicenseStatus by sessionViewModel.licenseStatus.collectAsStateWithLifecycle()
+                    var expiryBannerDismissed by remember { mutableStateOf(false) }
+                    LicenseExpiryWarningRibbon(
+                        licenseStatus = shellLicenseStatus,
+                        dismissed = expiryBannerDismissed,
+                        onDismiss = { expiryBannerDismissed = true }
+                    )
                 }
             },
             bottomBar = {
@@ -1486,42 +1537,69 @@ private fun MainAppShell(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    when (selectedTab) {
-                        MainTab.HOME -> DashboardScreen(
-                            uiState = homeState,
-                            session = session,
-                            prefs = prefs,
-                            onUpdateRate = { rate, note -> dashVm.updateDailyRate(rate, note) },
-                            onUpdateRateForDate = { dateKey, rate, note -> dashVm.updateRateForDate(dateKey, rate, note) },
-                            onLoadDailyPriceSnapshots = { dashVm.loadDailyPriceSnapshots() },
-                            onNavigateToPos = { showQuickSaleDialog = true },
-                            onNavigateToInventory = { selectedTab = MainTab.INVENTORY },
-                            onNavigateToInvoices = { selectedTab = MainTab.INVOICES },
-                            onToggleDisplayCurrency = {
-                                sessionViewModel.setDisplayCurrency(
-                                    if (prefs.displayCurrency == CurrencyCode.USD) CurrencyCode.SYP else CurrencyCode.USD
-                                )
-                            },
-                            onOpenCategoryInInventory = { catId ->
-                                selectedStoreCategoryId = catId
-                                posVm.selectCategory(catId)
-                                posVm.setSearchQuery("")
-                                selectedTab = MainTab.CATEGORIES
-                            },
-                            onOpenProductSearchInInventory = { q ->
-                                invVm.selectCategory(null)
-                                invVm.setSearchQuery(q)
-                                selectedTab = MainTab.INVENTORY
-                            },
-                            onOpenCategoriesTab = {
-                                selectedStoreCategoryId = null
-                                posVm.selectCategory(null)
-                                selectedTab = MainTab.CATEGORIES
-                            },
-                            onAddProductToCart = { prod ->
-                                posVm.addProductToCart(prod)
-                            }
+                    val monthlyInsights = remember(
+                        backofficeState.salesInvoices,
+                        backofficeState.salesItems,
+                        backofficeState.products
+                    ) {
+                        computeMonthlyProductInsights(
+                            salesInvoices = backofficeState.salesInvoices,
+                            salesItems = backofficeState.salesItems,
+                            products = backofficeState.products
                         )
+                    }
+                    when (selectedTab) {
+                        MainTab.HOME -> Column(modifier = Modifier.fillMaxSize()) {
+                            broadcastState.latestUnseen?.let { bc ->
+                                BroadcastAnnouncementBanner(
+                                    broadcast = bc,
+                                    onDismiss = { broadcastVm.dismissLatestBanner(bc.id) },
+                                    onOpenNotifications = {
+                                        broadcastVm.dismissLatestBanner(bc.id)
+                                        selectedTab = MainTab.MORE
+                                        moreSubScreen = MoreSubScreen.NOTIFICATIONS
+                                    }
+                                )
+                            }
+                            DashboardScreen(
+                                uiState = homeState,
+                                session = session,
+                                prefs = prefs,
+                                onUpdateRate = { rate, note -> dashVm.updateDailyRate(rate, note) },
+                                onUpdateRateForDate = { dateKey, rate, note -> dashVm.updateRateForDate(dateKey, rate, note) },
+                                onLoadDailyPriceSnapshots = { dashVm.loadDailyPriceSnapshots() },
+                                onNavigateToPos = { showQuickSaleDialog = true },
+                                onNavigateToInventory = { selectedTab = MainTab.INVENTORY },
+                                onNavigateToInvoices = { selectedTab = MainTab.INVOICES },
+                                onToggleDisplayCurrency = {
+                                    sessionViewModel.setDisplayCurrency(
+                                        if (prefs.displayCurrency == CurrencyCode.USD) CurrencyCode.SYP else CurrencyCode.USD
+                                    )
+                                },
+                                onOpenCategoryInInventory = { catId ->
+                                    selectedStoreCategoryId = catId
+                                    posVm.selectCategory(catId)
+                                    posVm.setSearchQuery("")
+                                    selectedTab = MainTab.CATEGORIES
+                                },
+                                onOpenProductSearchInInventory = { q ->
+                                    invVm.selectCategory(null)
+                                    invVm.setSearchQuery(q)
+                                    selectedTab = MainTab.INVENTORY
+                                },
+                                onOpenCategoriesTab = {
+                                    selectedStoreCategoryId = null
+                                    posVm.selectCategory(null)
+                                    selectedTab = MainTab.CATEGORIES
+                                },
+                                onAddProductToCart = { prod ->
+                                    posVm.addProductToCart(prod)
+                                },
+                                monthlyInsights = monthlyInsights,
+                                onQuickExpense = { showQuickExpenseDialog = true },
+                                onOpenDailyClosing = { showDailyClosingDialog = true }
+                            )
+                        }
                         MainTab.CATEGORIES -> CategoriesScreen(
                             uiState = posState,
                             prefs = prefs,
@@ -1585,6 +1663,14 @@ private fun MainAppShell(
                                 stockMovementsOriginSubScreen = MoreSubScreen.MENU
                                 selectedTab = MainTab.MORE
                                 moreSubScreen = MoreSubScreen.STOCK_MOVEMENTS
+                            },
+                            onPrintPriceLabel = { prod ->
+                                if (invVm.requiresBluetoothPrintPermission(prefs)) {
+                                    pendingBluetoothPrintAction = { invVm.printBarcodePriceLabelThermal(prod, 1) }
+                                    bluetoothPrintPermLauncher.launch(invVm.requiredBluetoothPermissions())
+                                } else {
+                                    invVm.printBarcodePriceLabelThermal(prod, 1)
+                                }
                             }
                         )
                         MainTab.POS -> PosScreen(
@@ -1657,7 +1743,12 @@ private fun MainAppShell(
                             onShareCatalogOnlyJson = { portabilityVm.shareCatalogOnlyJson() },
                             onInspectInvoicesOnlyUri = { portabilityVm.inspectInvoicesOnlyFile(it) },
                             onConfirmInvoicesOnlyImport = { portabilityVm.confirmInvoicesOnlyImport(it) },
-                            onClearInvoicesInspection = { portabilityVm.clearInspectedInvoicesBundle() }
+                            onClearInvoicesInspection = { portabilityVm.clearInspectedInvoicesBundle() },
+                            onRepeatSaleInvoice = { inv, items ->
+                                posVm.loadInvoiceForRepeat(inv, items) {
+                                    selectedTab = MainTab.POS
+                                }
+                            }
                         )
                         MainTab.MORE -> {
                             LaunchedEffect(licenseAdminState.openConsoleAfterMenuVerification) {
@@ -1666,10 +1757,25 @@ private fun MainAppShell(
                                     moreSubScreen = MoreSubScreen.LICENSE_ADMIN
                                 }
                             }
+                            val dashState by dashVm.uiState.collectAsStateWithLifecycle()
+                            val moreBackupReminder = remember(
+                                dashState.sqliteHealth?.lastLocalBackupAt,
+                                prefs.lastCloudBackupAt,
+                                prefs.autoBackupEnabled,
+                                prefs.digitStyle
+                            ) {
+                                com.example.ui.screens.evaluateBackupFreshness(
+                                    lastLocalBackupAt = dashState.sqliteHealth?.lastLocalBackupAt,
+                                    lastCloudBackupAt = prefs.lastCloudBackupAt,
+                                    autoBackupEnabled = prefs.autoBackupEnabled,
+                                    digitStyle = prefs.digitStyle
+                                )
+                            }
                             MoreMenuScreen(
                                 session = session,
                                 unreadNotifications = backofficeState.unreadNotifications,
                                 isVerifiedOwner = licenseAdminState.isOwnerVerified,
+                                backupReminder = moreBackupReminder,
                                 onSecretOwnerGesture = {
                                     licenseAdminVm.onSecretOwnerGestureTriggered(fromLockScreen = false)
                                 },
@@ -1798,6 +1904,52 @@ private fun MainAppShell(
             onSharePdf = { posVm.shareInvoicePdf(invoice, items, lastCompletedCustomerInfo.first, lastCompletedCustomerInfo.second) },
             onShareWhatsApp = { posVm.shareInvoiceToWhatsApp(invoice, items, lastCompletedCustomerInfo.first, lastCompletedCustomerInfo.second) },
             onDismiss = { posVm.clearLastInvoice() }
+        )
+    }
+
+    if (showQuickExpenseDialog) {
+        QuickExpenseDialog(
+            onAddExpense = { cat, amt, curr, loss, uri, note, payMethod, attName ->
+                backofficeVm.addExpense(cat, amt, curr, loss, uri, note, payMethod, attName)
+            },
+            onAddWithdrawal = { amt, curr, note ->
+                backofficeVm.addWithdrawal(amt, curr, note)
+            },
+            onDismiss = { showQuickExpenseDialog = false }
+        )
+    }
+
+    if (showDailyClosingDialog) {
+        val todayKey = remember { NumberFormatter.todayDateKey() }
+        val closingSummary = remember(
+            todayKey,
+            backofficeState.salesInvoices,
+            backofficeState.expenses,
+            backofficeState.withdrawals,
+            backofficeState.currentExchangeRate
+        ) {
+            computeDailyClosingSummary(
+                dateKey = todayKey,
+                salesInvoices = backofficeState.salesInvoices,
+                expenses = backofficeState.expenses,
+                withdrawals = backofficeState.withdrawals,
+                exchangeRate = backofficeState.currentExchangeRate
+            )
+        }
+        val canSeeProfit = session.role == UserRole.ADMIN || session.permissions.canViewProfits
+        DailyClosingReportDialog(
+            summary = closingSummary,
+            prefs = prefs,
+            canSeeProfit = canSeeProfit,
+            onPrintThermal = {
+                runWithBluetoothPrintPermission {
+                    backofficeVm.printDailyClosingReport(closingSummary, canSeeProfit)
+                }
+            },
+            onSharePdf = {
+                backofficeVm.shareDailyClosingPdf(closingSummary, canSeeProfit)
+            },
+            onDismiss = { showDailyClosingDialog = false }
         )
     }
 }

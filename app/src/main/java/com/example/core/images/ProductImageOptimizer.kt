@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
@@ -73,73 +74,157 @@ object ProductImageOptimizer {
         webpQuality: Int = DEFAULT_WEBP_QUALITY
     ): Result<OptimizedImageResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val originalBytes = measureUriBytes(context, sourceUri)
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            openStreamForUri(context, sourceUri)?.use { inp ->
-                BitmapFactory.decodeStream(inp, null, boundsOpts)
-            } ?: error("تعذر فتح الصورة المحددة")
+            val cachedCopy = copyUriToTempFile(context, sourceUri)
+            try {
+                val workingFile = cachedCopy ?: if (sourceUri.scheme == "file" && sourceUri.path != null) {
+                    File(sourceUri.path!!)
+                } else null
 
+                val originalBytes = workingFile?.length()?.takeIf { it > 0L }
+                    ?: measureUriBytes(context, sourceUri)
+
+                val decoded = decodeBitmapReliably(
+                    context = context,
+                    sourceUri = sourceUri,
+                    localFile = workingFile,
+                    maxDimensionPx = maxDimensionPx
+                ) ?: error("تعذر فتح أو فك تشفير الصورة المحددة. جرّب اختيار صورة بصيغة JPG أو PNG.")
+
+                var workingBitmap: Bitmap = decoded
+                var scaledBitmap: Bitmap? = null
+                var whiteBgBitmap: Bitmap? = null
+                var didApplyWhiteBg = false
+
+                try {
+                    if (max(workingBitmap.width, workingBitmap.height) > maxDimensionPx) {
+                        scaledBitmap = scaleDownMaintainingAspectRatio(workingBitmap, maxDimensionPx)
+                        workingBitmap = scaledBitmap
+                    }
+
+                    if (applyWhiteBg) {
+                        val processed = runCatching { applyWhiteBackground(workingBitmap, strength) }.getOrNull()
+                        if (processed != null) {
+                            whiteBgBitmap = processed
+                            workingBitmap = processed
+                            didApplyWhiteBg = true
+                        } else if (workingBitmap.hasAlpha()) {
+                            whiteBgBitmap = flattenOntoWhiteBackground(workingBitmap)
+                            workingBitmap = whiteBgBitmap
+                        }
+                    } else if (workingBitmap.hasAlpha()) {
+                        whiteBgBitmap = flattenOntoWhiteBackground(workingBitmap)
+                        workingBitmap = whiteBgBitmap
+                    }
+
+                    val outDir = imagesDirectory(context)
+                    val suffix = if (didApplyWhiteBg) "wybg" else "opt"
+                    val outFile = File(outDir, "prod_${System.currentTimeMillis()}_${suffix}_${UUID.randomUUID().toString().take(6)}.webp")
+
+                    val compressedBytes = encodeBitmapAsWebp(workingBitmap, outFile, webpQuality)
+                    val effectiveOriginal = if (originalBytes > 0L) originalBytes else compressedBytes
+
+                    OptimizedImageResult(
+                        filePath = outFile.absolutePath,
+                        fileUri = Uri.fromFile(outFile).toString(),
+                        originalBytes = effectiveOriginal,
+                        compressedBytes = compressedBytes,
+                        width = workingBitmap.width,
+                        height = workingBitmap.height,
+                        whiteBgApplied = didApplyWhiteBg
+                    )
+                } finally {
+                    whiteBgBitmap?.let { if (it !== decoded && !it.isRecycled) it.recycle() }
+                    scaledBitmap?.let { if (it !== decoded && !it.isRecycled) it.recycle() }
+                    if (!decoded.isRecycled) decoded.recycle()
+                }
+            } finally {
+                cachedCopy?.let { runCatching { it.delete() } }
+            }
+        }
+    }
+
+    private fun copyUriToTempFile(context: Context, uri: Uri): File? {
+        if (uri.scheme == "file" && uri.path != null) {
+            return null
+        }
+        return runCatching {
+            val tmpDir = File(context.cacheDir, "img_picker_tmp").apply { mkdirs() }
+            val tmpFile = File(tmpDir, "src_${UUID.randomUUID()}.tmp")
+            val input = context.contentResolver.openInputStream(uri) ?: return null
+            input.use { inp ->
+                FileOutputStream(tmpFile).buffered().use { out ->
+                    inp.copyTo(out)
+                }
+            }
+            if (tmpFile.exists() && tmpFile.length() > 0L) tmpFile else {
+                tmpFile.delete()
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun decodeBitmapReliably(
+        context: Context,
+        sourceUri: Uri,
+        localFile: File?,
+        maxDimensionPx: Int
+    ): Bitmap? {
+        val decodeTarget = maxDimensionPx * 2
+
+        // 1) Prefer ImageDecoder on API 28+ (supports HEIC/AVIF/WebP + automatic EXIF orientation)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decodedByApi28 = runCatching {
+                val source = if (localFile != null && localFile.exists()) {
+                    ImageDecoder.createSource(localFile)
+                } else {
+                    ImageDecoder.createSource(context.contentResolver, sourceUri)
+                }
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
+                    val maxSide = max(info.size.width, info.size.height)
+                    if (maxSide > decodeTarget) {
+                        val ratio = decodeTarget.toFloat() / maxSide.toFloat()
+                        decoder.setTargetSize(
+                            (info.size.width * ratio).roundToInt().coerceAtLeast(1),
+                            (info.size.height * ratio).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (decodedByApi28 != null) return decodedByApi28
+        }
+
+        // 2) Fallback: BitmapFactory with bounded sampling from seekable local copy or stream
+        return runCatching {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (localFile != null && localFile.exists()) {
+                BitmapFactory.decodeFile(localFile.absolutePath, boundsOpts)
+            } else {
+                openStreamForUri(context, sourceUri)?.use { inp ->
+                    BitmapFactory.decodeStream(inp, null, boundsOpts)
+                }
+            }
             val srcW = boundsOpts.outWidth
             val srcH = boundsOpts.outHeight
-            require(srcW > 0 && srcH > 0) { "تنسيق الصورة غير مدعوم أو الملف تالف" }
+            if (srcW <= 0 || srcH <= 0) return null
 
-            // Decode bounded resolution (up to 2x maxDimensionPx for clean edge processing without OOM)
-            val decodeTarget = maxDimensionPx * 2
             var sampleSize = 1
             while ((srcW / sampleSize) > decodeTarget || (srcH / sampleSize) > decodeTarget) {
                 sampleSize *= 2
             }
-
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val decoded = openStreamForUri(context, sourceUri)?.use { inp ->
-                BitmapFactory.decodeStream(inp, null, decodeOpts)
-            } ?: error("تعذر فك تشفير الصورة")
-
-            var workingBitmap: Bitmap = decoded
-            var scaledBitmap: Bitmap? = null
-            var whiteBgBitmap: Bitmap? = null
-
-            try {
-                // Downscale before heavy pixel operations so WhiteBG runs in ~15-40ms
-                if (max(workingBitmap.width, workingBitmap.height) > maxDimensionPx) {
-                    scaledBitmap = scaleDownMaintainingAspectRatio(workingBitmap, maxDimensionPx)
-                    workingBitmap = scaledBitmap
+            if (localFile != null && localFile.exists()) {
+                BitmapFactory.decodeFile(localFile.absolutePath, decodeOpts)
+            } else {
+                openStreamForUri(context, sourceUri)?.use { inp ->
+                    BitmapFactory.decodeStream(inp, null, decodeOpts)
                 }
-
-                if (applyWhiteBg) {
-                    whiteBgBitmap = applyWhiteBackground(workingBitmap, strength)
-                    workingBitmap = whiteBgBitmap
-                } else if (workingBitmap.hasAlpha()) {
-                    // Composite transparent PNGs onto pure crisp white background to match product cards
-                    whiteBgBitmap = flattenOntoWhiteBackground(workingBitmap)
-                    workingBitmap = whiteBgBitmap
-                }
-
-                val outDir = imagesDirectory(context)
-                val suffix = if (applyWhiteBg) "wybg" else "opt"
-                val outFile = File(outDir, "prod_${System.currentTimeMillis()}_${suffix}_${UUID.randomUUID().toString().take(6)}.webp")
-
-                val compressedBytes = encodeBitmapAsWebp(workingBitmap, outFile, webpQuality)
-                val effectiveOriginal = if (originalBytes > 0L) originalBytes else compressedBytes
-
-                OptimizedImageResult(
-                    filePath = outFile.absolutePath,
-                    fileUri = Uri.fromFile(outFile).toString(),
-                    originalBytes = effectiveOriginal,
-                    compressedBytes = compressedBytes,
-                    width = workingBitmap.width,
-                    height = workingBitmap.height,
-                    whiteBgApplied = applyWhiteBg
-                )
-            } finally {
-                whiteBgBitmap?.let { if (it !== decoded && !it.isRecycled) it.recycle() }
-                scaledBitmap?.let { if (it !== decoded && !it.isRecycled) it.recycle() }
-                if (!decoded.isRecycled) decoded.recycle()
             }
-        }
+        }.getOrNull()
     }
 
     /**

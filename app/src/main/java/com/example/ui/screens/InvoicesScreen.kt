@@ -103,6 +103,7 @@ private enum class InvoiceDateFilterMode {
     ALL,
     TODAY,
     WEEK,
+    MONTH,
     CUSTOM_FROM,
     CUSTOM_EXACT
 }
@@ -130,10 +131,12 @@ private fun matchesInvoiceDate(
     weekKeys: Set<String>
 ): Boolean {
     val itemKey = NumberFormatter.todayDateKey(timestamp)
+    val monthPrefix = todayKey.take(7)
     return when (mode) {
         InvoiceDateFilterMode.ALL -> true
         InvoiceDateFilterMode.TODAY -> itemKey == todayKey
         InvoiceDateFilterMode.WEEK -> itemKey in weekKeys
+        InvoiceDateFilterMode.MONTH -> itemKey.startsWith(monthPrefix)
         InvoiceDateFilterMode.CUSTOM_FROM -> selectedDateKey == null || itemKey >= selectedDateKey
         InvoiceDateFilterMode.CUSTOM_EXACT -> selectedDateKey == null || itemKey == selectedDateKey
     }
@@ -170,7 +173,8 @@ fun InvoicesScreen(
     onShareCatalogOnlyJson: () -> Unit = {},
     onInspectInvoicesOnlyUri: (Uri) -> Unit = {},
     onConfirmInvoicesOnlyImport: (InvoicesOnlyImportMode) -> Unit = {},
-    onClearInvoicesInspection: () -> Unit = {}
+    onClearInvoicesInspection: () -> Unit = {},
+    onRepeatSaleInvoice: ((SalesInvoiceEntity, List<SalesInvoiceItemEntity>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -183,6 +187,7 @@ fun InvoicesScreen(
     var activeTypeFilter by remember { mutableStateOf<InvoiceTypeFilter?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") } // ALL, PAID, DEBT
+    var paymentMethodFilter by remember { mutableStateOf("ALL") } // ALL, CASH, CREDIT, PARTIAL
     var dateFilterMode by remember { mutableStateOf(InvoiceDateFilterMode.ALL) }
     var selectedDateKey by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -257,6 +262,7 @@ fun InvoicesScreen(
         uiState.salesInvoices,
         normalizedQuery,
         statusFilter,
+        paymentMethodFilter,
         activeTypeFilter,
         dateFilterMode,
         selectedDateKey,
@@ -278,6 +284,8 @@ fun InvoicesScreen(
                 "DEBT" -> effectiveStatus != "PAID"
                 else -> true
             }
+            val matchPay = paymentMethodFilter == "ALL" ||
+                inv.paymentMethod.equals(paymentMethodFilter, ignoreCase = true)
             val matchType = when (activeTypeFilter) {
                 null -> true
                 InvoiceTypeFilter.SALE -> colorKind == InvoiceColorKind.SALE
@@ -292,7 +300,7 @@ fun InvoicesScreen(
                 todayKey = todayKey,
                 weekKeys = weekKeys
             )
-            matchQ && matchSt && matchType && matchDate
+            matchQ && matchSt && matchPay && matchType && matchDate
         }
     }
 
@@ -300,6 +308,7 @@ fun InvoicesScreen(
         uiState.purchaseInvoices,
         normalizedQuery,
         statusFilter,
+        paymentMethodFilter,
         activeTypeFilter,
         dateFilterMode,
         selectedDateKey,
@@ -317,6 +326,8 @@ fun InvoicesScreen(
                 "DEBT" -> inv.paymentStatus != "PAID"
                 else -> true
             }
+            val matchPay = paymentMethodFilter == "ALL" ||
+                inv.paymentMethod.equals(paymentMethodFilter, ignoreCase = true)
             val matchType = when (activeTypeFilter) {
                 null -> true
                 InvoiceTypeFilter.SALE -> false
@@ -331,7 +342,7 @@ fun InvoicesScreen(
                 todayKey = todayKey,
                 weekKeys = weekKeys
             )
-            matchQ && matchSt && matchType && matchDate
+            matchQ && matchSt && matchPay && matchType && matchDate
         }
     }
 
@@ -505,8 +516,8 @@ fun InvoicesScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -650,7 +661,7 @@ fun InvoicesScreen(
             item(key = "invoices_tabs_and_filters") {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     TabRow(
                         selectedTabIndex = selectedTab,
@@ -663,7 +674,7 @@ fun InvoicesScreen(
                                 if (activeTypeFilter == InvoiceTypeFilter.PURCHASE) activeTypeFilter = null
                             },
                             text = { Text("المبيعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.height(42.dp).testTag("invoices_tab_sales")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("invoices_tab_sales")
                         )
                         Tab(
                             selected = selectedTab == 1,
@@ -672,7 +683,7 @@ fun InvoicesScreen(
                                 if (activeTypeFilter == InvoiceTypeFilter.SALE) activeTypeFilter = null
                             },
                             text = { Text("المشتريات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.height(42.dp).testTag("invoices_tab_purchases")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("invoices_tab_purchases")
                         )
                         Tab(
                             selected = selectedTab == 2,
@@ -681,13 +692,13 @@ fun InvoicesScreen(
                                 activeTypeFilter = null
                             },
                             text = { Text("المرتجعات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.height(42.dp).testTag("invoices_tab_returns")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("invoices_tab_returns")
                         )
                         Tab(
                             selected = selectedTab == 3,
                             onClick = { selectedTab = 3 },
                             text = { Text("الكل", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            modifier = Modifier.height(42.dp).testTag("invoices_tab_all")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("invoices_tab_all")
                         )
                     }
 
@@ -728,7 +739,8 @@ fun InvoicesScreen(
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("invoices_filters_row")
                     ) {
                         if (selectedTab != 2) {
                             item {
@@ -795,7 +807,18 @@ fun InvoicesScreen(
                                     selectedDateKey = null
                                 },
                                 label = { Text("آخر 7 أيام") },
-                                modifier = Modifier.testTag("invoices_date_week_chip")
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_date_week_chip")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = dateFilterMode == InvoiceDateFilterMode.MONTH,
+                                onClick = {
+                                    dateFilterMode = InvoiceDateFilterMode.MONTH
+                                    selectedDateKey = null
+                                },
+                                label = { Text("هذا الشهر") },
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_date_month_chip")
                             )
                         }
                         item {
@@ -815,8 +838,42 @@ fun InvoicesScreen(
                                         }
                                     )
                                 },
-                                modifier = Modifier.testTag("invoices_date_filter_btn")
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_date_filter_btn")
                             )
+                        }
+                        if (selectedTab != 2) {
+                            item {
+                                FilterChip(
+                                    selected = paymentMethodFilter == "ALL",
+                                    onClick = { paymentMethodFilter = "ALL" },
+                                    label = { Text("كل طرق الدفع") },
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_all")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = paymentMethodFilter == "CASH",
+                                    onClick = { paymentMethodFilter = "CASH" },
+                                    label = { Text("نقدية") },
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_cash")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = paymentMethodFilter == "CREDIT",
+                                    onClick = { paymentMethodFilter = "CREDIT" },
+                                    label = { Text("آجلة") },
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_credit")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = paymentMethodFilter == "PARTIAL",
+                                    onClick = { paymentMethodFilter = "PARTIAL" },
+                                    label = { Text("جزئية") },
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_partial")
+                                )
+                            }
                         }
                     }
 
@@ -924,6 +981,9 @@ fun InvoicesScreen(
                         }
                         items(filteredSales, key = { it.id }) { inv ->
                             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                                val invItems = remember(inv.id, uiState.salesItems) {
+                                    uiState.salesItems.filter { it.invoiceId == inv.id }
+                                }
                                 ColorCodedSaleInvoiceCard(
                                     inv = inv,
                                     ledgerStatus = cashLedger.invoiceStatuses[inv.id],
@@ -932,6 +992,9 @@ fun InvoicesScreen(
                                     onClick = {
                                         onLoadSaleItems(inv.id)
                                         inspectingSale = inv
+                                    },
+                                    onRepeat = onRepeatSaleInvoice?.let { cb ->
+                                        { cb(inv, invItems) }
                                     }
                                 )
                             }
@@ -1035,16 +1098,24 @@ fun InvoicesScreen(
                         items(unifiedEntries, key = { it.stableKey }) { entry ->
                             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                                 when (entry) {
-                                    is UnifiedInvoiceEntry.Sale -> ColorCodedSaleInvoiceCard(
-                                        inv = entry.invoice,
-                                        ledgerStatus = cashLedger.invoiceStatuses[entry.invoice.id],
-                                        prefs = prefs,
-                                        canSeeProfit = canSeeProfit,
-                                        onClick = {
-                                            onLoadSaleItems(entry.invoice.id)
-                                            inspectingSale = entry.invoice
+                                    is UnifiedInvoiceEntry.Sale -> {
+                                        val invItems = remember(entry.invoice.id, uiState.salesItems) {
+                                            uiState.salesItems.filter { it.invoiceId == entry.invoice.id }
                                         }
-                                    )
+                                        ColorCodedSaleInvoiceCard(
+                                            inv = entry.invoice,
+                                            ledgerStatus = cashLedger.invoiceStatuses[entry.invoice.id],
+                                            prefs = prefs,
+                                            canSeeProfit = canSeeProfit,
+                                            onClick = {
+                                                onLoadSaleItems(entry.invoice.id)
+                                                inspectingSale = entry.invoice
+                                            },
+                                            onRepeat = onRepeatSaleInvoice?.let { cb ->
+                                                { cb(entry.invoice, invItems) }
+                                            }
+                                        )
+                                    }
                                     is UnifiedInvoiceEntry.Purchase -> ColorCodedPurchaseInvoiceCard(
                                         inv = entry.invoice,
                                         prefs = prefs,
@@ -1314,7 +1385,7 @@ private fun InvoiceStatusCountChip(
         shadowElevation = if (selected) 2.dp else 0.dp,
         modifier = Modifier
             .widthIn(min = 72.dp)
-            .heightIn(min = 40.dp)
+            .heightIn(min = 48.dp)
             .testTag(chipTag)
     ) {
         Column(

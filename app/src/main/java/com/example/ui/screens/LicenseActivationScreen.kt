@@ -86,6 +86,8 @@ fun LicenseActivationScreen(
     onActivateKey: (String) -> Unit,
     onClearError: () -> Unit,
     onExitApp: () -> Unit = {},
+    hasRecoverableExpiredLicense: Boolean = false,
+    onCheckRenewal: () -> Unit = {},
     onSecretOwnerGesture: () -> Unit = {}
 ) {
     // Back button never bypasses the mandatory license gate; exits/minimizes app instead.
@@ -469,6 +471,24 @@ fun LicenseActivationScreen(
                                     fontFamily = IbmPlexArabicFontFamily,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 15.5.sp
+                                )
+                            }
+                        }
+
+                        if (hasRecoverableExpiredLicense) {
+                            TextButton(
+                                onClick = onCheckRenewal,
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("check_license_renewal_button")
+                            ) {
+                                Text(
+                                    text = "هل تم تجديد ترخيصك؟ اضغط للتحقق الآن",
+                                    fontFamily = IbmPlexArabicFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MamoGlassColors.BlueRoyal
                                 )
                             }
                         }

@@ -971,75 +971,31 @@ fun QuickSaleDialog(
                                                 )
                                             } else {
                                                 cartItems.forEachIndexed { idx, item ->
-                                                    val lineOrig = (item.unitPrice * item.quantity - item.discountAmount).coerceAtLeast(0.0)
-                                                    val lineDisp = CurrencyConverter.convert(lineOrig, item.priceCurrency, currency, uiState.currentExchangeRate)
-                                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                                        Row(
-                                                            modifier = Modifier.fillMaxWidth(),
-                                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            Column(modifier = Modifier.weight(1f)) {
-                                                                Text(
-                                                                    "${idx + 1}. ${item.productName} (${item.unitName})",
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    style = MaterialTheme.typography.bodySmall
-                                                                )
-                                                                Text(
-                                                                    "${NumberFormatter.formatCurrency(item.unitPrice, item.priceCurrency, prefs.digitStyle)}" +
-                                                                        (if (item.discountAmount > 0) " • خصم ${NumberFormatter.formatCurrency(item.discountAmount, item.priceCurrency, prefs.digitStyle)}" else "") +
-                                                                        " = ${NumberFormatter.formatCurrency(lineDisp, currency, prefs.digitStyle)}",
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = MaterialTheme.colorScheme.primary
-                                                                )
+                                                    QuickSaleCartItemRow(
+                                                        index = idx,
+                                                        item = item,
+                                                        displayCurrency = currency,
+                                                        exchangeRate = uiState.currentExchangeRate,
+                                                        prefs = prefs,
+                                                        onEdit = { editingCartItem = item },
+                                                        onDecrement = {
+                                                            if (item.quantity <= 1.0) {
+                                                                cartItems.removeAt(idx)
+                                                            } else {
+                                                                cartItems[idx] = item.copy(quantity = item.quantity - 1.0)
                                                             }
-                                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                                IconButton(
-                                                                    onClick = { editingCartItem = item },
-                                                                    modifier = Modifier.size(36.dp).testTag("quick_sale_item_edit_${item.productId}")
-                                                                ) {
-                                                                    Icon(Icons.Filled.Edit, contentDescription = "تعديل السعر", modifier = Modifier.size(16.dp))
-                                                                }
-                                                                IconButton(
-                                                                    onClick = {
-                                                                        if (item.quantity <= 1.0) {
-                                                                            cartItems.removeAt(idx)
-                                                                        } else {
-                                                                            cartItems[idx] = item.copy(quantity = item.quantity - 1.0)
-                                                                        }
-                                                                    },
-                                                                    modifier = Modifier.size(36.dp).testTag("quick_sale_item_dec_${item.productId}")
-                                                                ) {
-                                                                    Icon(Icons.Filled.Remove, contentDescription = "إنقاص", modifier = Modifier.size(16.dp))
-                                                                }
-                                                                Text(
-                                                                    NumberFormatter.formatNumber(item.quantity, 0, prefs.digitStyle),
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                                                )
-                                                                IconButton(
-                                                                    onClick = {
-                                                                        if (item.quantity + 1.0 <= item.availableQuantity) {
-                                                                            cartItems[idx] = item.copy(quantity = item.quantity + 1.0)
-                                                                        } else {
-                                                                            validationError = "الحد الأقصى المتوفر من ${item.productName} هو ${item.availableQuantity}"
-                                                                        }
-                                                                    },
-                                                                    modifier = Modifier.size(36.dp).testTag("quick_sale_item_inc_${item.productId}")
-                                                                ) {
-                                                                    Icon(Icons.Filled.Add, contentDescription = "زيادة", modifier = Modifier.size(16.dp))
-                                                                }
-                                                                IconButton(
-                                                                    onClick = { cartItems.removeAt(idx) },
-                                                                    modifier = Modifier.size(36.dp).testTag("quick_sale_item_remove_${item.productId}")
-                                                                ) {
-                                                                    Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                                                                }
+                                                        },
+                                                        onIncrement = {
+                                                            if (item.quantity + 1.0 <= item.availableQuantity) {
+                                                                cartItems[idx] = item.copy(quantity = item.quantity + 1.0)
+                                                            } else {
+                                                                validationError = "الحد الأقصى المتوفر من ${item.productName} هو ${item.availableQuantity}"
                                                             }
-                                                        }
-                                                        if (idx < cartItems.lastIndex) {
-                                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                                        }
+                                                        },
+                                                        onRemove = { cartItems.removeAt(idx) }
+                                                    )
+                                                    if (idx < cartItems.lastIndex) {
+                                                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                                                     }
                                                 }
                                             }
@@ -1190,6 +1146,23 @@ fun QuickSaleDialog(
                                     }
 
                                     if (paymentMethod != PaymentMethodType.CASH) {
+                                        val qsSelectedCustomer = uiState.customers.firstOrNull { it.id == selectedCustomerId }
+                                        if (qsSelectedCustomer != null) {
+                                            val totalUsd = CurrencyConverter.toUsd(totalAmount, currency, uiState.currentExchangeRate)
+                                            val paidUsd = if (paymentMethod == PaymentMethodType.PARTIAL) {
+                                                CurrencyConverter.toUsd(paidAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0, currency, uiState.currentExchangeRate)
+                                            } else {
+                                                0.0
+                                            }
+                                            val creditEval = evaluateCreditLimitStatus(qsSelectedCustomer, (totalUsd - paidUsd).coerceAtLeast(0.0))
+                                            if (creditEval.level == CreditLimitLevel.NEAR_LIMIT || creditEval.level == CreditLimitLevel.EXCEEDED) {
+                                                CreditLimitWarningBanner(
+                                                    customerName = qsSelectedCustomer.name,
+                                                    evaluation = creditEval,
+                                                    prefs = prefs
+                                                )
+                                            }
+                                        }
                                         DebtDueDateQuickRow(
                                             selectedDueDateAt = localDebtDueDateAt,
                                             onSelectDueDateAt = { due ->
@@ -1291,7 +1264,7 @@ fun QuickSaleDialog(
                                         TextButton(
                                             onClick = onDismiss,
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                            modifier = Modifier.heightIn(min = 48.dp).minimumInteractiveComponentSize()
                                         ) { Text("إلغاء", maxLines = 1) }
                                         OutlinedButton(
                                             enabled = !isSubmitting,
@@ -1422,44 +1395,19 @@ fun QuickSaleDialog(
     }
 
     editingCartItem?.let { item ->
-        var priceText by remember(item) { mutableStateOf(item.unitPrice.toString()) }
-        var itemDiscText by remember(item) { mutableStateOf(item.discountAmount.toString()) }
-        AlertDialog(
-            onDismissRequest = { editingCartItem = null },
-            title = { Text("تعديل سعر وخصم: ${item.productName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { priceText = it },
-                        label = { Text("سعر الوحدة (${item.priceCurrency.symbolAr})") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = itemDiscText,
-                        onValueChange = { itemDiscText = it },
-                        label = { Text("خصم البند (${item.priceCurrency.symbolAr})") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
+        QuickSaleCartItemEditDialog(
+            item = item,
+            onSave = { newPrice, newDisc ->
+                val idx = cartItems.indexOfFirst { it.productId == item.productId }
+                if (idx >= 0) {
+                    cartItems[idx] = cartItems[idx].copy(
+                        unitPrice = newPrice,
+                        discountAmount = newDisc
                     )
                 }
+                editingCartItem = null
             },
-            confirmButton = {
-                Button(onClick = {
-                    val idx = cartItems.indexOfFirst { it.productId == item.productId }
-                    if (idx >= 0) {
-                        cartItems[idx] = cartItems[idx].copy(
-                            unitPrice = (priceText.toDoubleOrNull() ?: item.unitPrice).coerceAtLeast(0.0),
-                            discountAmount = (itemDiscText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
-                        )
-                    }
-                    editingCartItem = null
-                }) { Text("حفظ") }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingCartItem = null }) { Text("إلغاء") }
-            }
+            onDismiss = { editingCartItem = null }
         )
     }
 
@@ -1514,216 +1462,3 @@ fun QuickSaleDialog(
     }
 }
 
-@Composable
-private fun QuickSaleToolItemCard(
-    prod: ProductEntity,
-    inCartQty: Double,
-    dispPrice: Double,
-    saleMode: SalePriceMode,
-    currency: CurrencyCode,
-    prefs: AppPreferences,
-    ext: com.example.ui.theme.MamoExtendedColors,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (inCartQty > 0.0) ext.profitContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (inCartQty > 0.0) ext.profit else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .testTag("quick_sale_tool_${prod.id}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            QuickSaleWhiteBgThumb(imageUri = prod.imageUri, name = prod.name, sizeDp = 48)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    prod.name,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val barcodePart = prod.barcode?.takeIf { it.isNotBlank() }?.let { " • باركود: $it" }.orEmpty()
-                Text(
-                    "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 0, prefs.digitStyle)} ${if (saleMode == SalePriceMode.WHOLESALE) prod.wholesaleUnit else prod.retailUnit} • ${NumberFormatter.formatCurrency(dispPrice, currency, prefs.digitStyle)}$barcodePart",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (inCartQty > 0.0) {
-                Surface(shape = RoundedCornerShape(50), color = ext.profit) {
-                    Text(
-                        "مدرج × ${NumberFormatter.formatNumber(inCartQty, 0, prefs.digitStyle)}",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Filled.AddCircle,
-                        contentDescription = "إدراج",
-                        tint = ext.profit,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        "إدراج",
-                        color = ext.profit,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickSaleFullScreenProductCard(
-    prod: ProductEntity,
-    inCartQty: Double,
-    dispPrice: Double,
-    saleMode: SalePriceMode,
-    currency: CurrencyCode,
-    prefs: AppPreferences,
-    ext: com.example.ui.theme.MamoExtendedColors,
-    onAdd: () -> Unit,
-    onDecrement: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (inCartQty > 0.0) ext.profitContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.2.dp,
-            if (inCartQty > 0.0) ext.profit else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onAdd)
-            .testTag("quick_sale_fs_tool_${prod.id}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            QuickSaleWhiteBgThumb(imageUri = prod.imageUri, name = prod.name, sizeDp = 54)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    prod.name,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleSmall
-                )
-                val unitLabel = if (saleMode == SalePriceMode.WHOLESALE) prod.wholesaleUnit else prod.retailUnit
-                Text(
-                    "المتوفر: ${NumberFormatter.formatNumber(prod.quantity, 1, prefs.digitStyle)} $unitLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!prod.barcode.isNullOrBlank()) {
-                    Text(
-                        "باركود: ${prod.barcode}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    NumberFormatter.formatCurrency(dispPrice, currency, prefs.digitStyle),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            if (inCartQty > 0.0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        IconButton(onClick = onDecrement) {
-                            Icon(Icons.Filled.Remove, contentDescription = "إنقاص", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Text(
-                        NumberFormatter.formatNumber(inCartQty, 0, prefs.digitStyle),
-                        fontWeight = FontWeight.Bold
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = ext.profit,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        IconButton(onClick = onAdd) {
-                            Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            } else {
-                Button(
-                    onClick = onAdd,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("إضافة", fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickSaleWhiteBgThumb(
-    imageUri: String?,
-    name: String,
-    sizeDp: Int = 50
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, Color(0xFFE3EAE6)),
-        modifier = Modifier.size(sizeDp.dp)
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-            if (!imageUri.isNullOrBlank()) {
-                AsyncImage(
-                    model = imageUri,
-                    contentDescription = name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(3.dp)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.Build,
-                    contentDescription = null,
-                    tint = Color(0xFF0A35E8).copy(alpha = 0.45f),
-                    modifier = Modifier.size((sizeDp * 0.44f).dp)
-                )
-            }
-        }
-    }
-}

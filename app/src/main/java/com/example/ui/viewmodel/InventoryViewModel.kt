@@ -605,4 +605,28 @@ class InventoryViewModel @Inject constructor(
             }
         }
     }
+
+    fun printBarcodePriceLabelThermal(product: ProductEntity, copies: Int = 1) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            val rate = uiState.value.currentExchangeRate
+            val curr = CurrencyCode.fromCode(product.retailCurrency)
+            val priceUsd = com.example.domain.engine.CurrencyConverter.toUsd(product.retailPrice, curr, rate)
+            val labelCode = product.barcode?.takeIf { it.isNotBlank() }
+                ?: product.internalCode.takeIf { it.isNotBlank() }
+                ?: product.sku.ifBlank { product.id.take(10) }
+            val item = com.example.core.printing.BarcodePriceLabelItem(
+                productName = product.name,
+                code = labelCode,
+                priceUsd = priceUsd,
+                priceCurrency = curr,
+                priceOriginal = product.retailPrice,
+                exchangeRate = rate,
+                copies = copies.coerceIn(1, 50)
+            )
+            printerManager.printThermalBarcodePriceLabels(listOf(item), prefs)
+                .onSuccess { _statusMessage.value = "تمت طباعة ملصق الباركود والسعر لـ «${product.name}» ✓" }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "تعذرت طباعة ملصق السعر" }
+        }
+    }
 }

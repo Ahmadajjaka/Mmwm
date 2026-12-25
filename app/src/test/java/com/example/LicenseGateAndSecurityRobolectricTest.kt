@@ -41,6 +41,7 @@ import com.example.data.repository.OwnerGateStatus
 import com.example.data.repository.OwnerSessionVerificationResult
 import com.example.domain.model.UserRole
 import com.example.domain.model.WorkerPermissions
+import com.example.ui.components.LicenseExpiryWarningRibbon
 import com.example.ui.screens.LicenseActivationScreen
 import com.example.ui.screens.LicenseAdminScreen
 import com.example.ui.screens.MoreMenuScreen
@@ -898,5 +899,268 @@ class LicenseGateAndSecurityRobolectricTest {
             vm.uiState.value.ownerGateLockState == OwnerGateLockUiState.LockedOnServer &&
                 simulatedGateStatus == OwnerGateStatus.LockedByActiveAdmin
         }
+    }
+
+    @Test
+    fun licenseVault_supportsRemoteRenewalAndExpiryWarningThreshold() {
+        val sealed = vault.sealActivation(
+            normalizedKey = "MAMO-RNW1-2233-4455",
+            licenseType = "TRIAL",
+            durationDays = 5
+        )
+        assertEquals(5, LicenseSecurityVault.daysUntilExpiry(sealed, sealed.activatedAtMillis))
+        assertTrue(LicenseSecurityVault.shouldWarnExpiry(sealed, sealed.activatedAtMillis))
+
+        // Simulate expired proof on disk
+        val expiredEnvelope = sealed.copy(
+            expiresAtMillis = System.currentTimeMillis() - 60_000L
+        )
+        val noBackupDir = context.noBackupFilesDir ?: context.filesDir
+        val proofFile = File(noBackupDir, ".mamo_lic_v1.bin")
+        proofFile.writeBytes(cipher.encrypt(Json.encodeToString(expiredEnvelope).toByteArray(Charsets.UTF_8)))
+        assertNull(vault.verifyLocalProof())
+        assertNotNull(vault.readEnvelopeForRenewalSync())
+
+        // Remote renewal extends term cleanly -> device unlocks again
+        val futureExpiry = System.currentTimeMillis() + 30L * LicenseSecurityVault.MS_PER_DAY
+        val renewed = vault.updateProofTerm(
+            licenseType = "MONTHLY",
+            durationDays = 35,
+            serverExpiresAtMillis = futureExpiry
+        )
+        assertNotNull(renewed)
+        assertNotNull(vault.verifyLocalProof())
+        assertFalse(LicenseSecurityVault.shouldWarnExpiry(renewed!!))
+
+        // Remote upgrade to PERMANENT clears expiry
+        val perm = vault.updateProofTerm(
+            licenseType = "PERMANENT",
+            durationDays = 0,
+            serverExpiresAtMillis = 0L
+        )
+        assertNotNull(perm)
+        assertEquals(0L, perm!!.expiresAtMillis)
+        assertNull(LicenseSecurityVault.daysUntilExpiry(perm))
+        assertFalse(LicenseSecurityVault.shouldWarnExpiry(perm))
+    }
+
+    @Test
+    fun licenseAdminViewModel_allowsSameOwnerDeviceRecoveryWhenGateLocked_andHandlesBatchTransferRenew() {
+        val firestore = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+        var simulatedGateStatus: OwnerGateStatus = OwnerGateStatus.UnlockedForOwnerDevice
+        var simulatedSessionResult: OwnerSessionVerificationResult = OwnerSessionVerificationResult.Authorized(
+            uid = "owner_uid_pinned_01",
+            email = LicenseRepository.OWNER_ADMIN_EMAIL,
+            viaCustomClaim = false,
+            viaRegistry = true
+        )
+        var batchRequested: Triple<Int, String, LicenseTypeOption>? = null
+        var transferredKey: String? = null
+        var renewedCall: Triple<String, Int, Boolean>? = null
+
+        val fakeAuthRepo = object : AuthRepository(
+            context = context,
+            db = db,
+            userDao = db.userDao(),
+            inventoryDao = db.inventoryDao(),
+            exchangeRateDao = db.exchangeRateDao(),
+            systemDao = db.systemDao(),
+            localAlertNotifier = LocalAlertNotifier.noop()
+        ) {
+            override fun getCurrentFirebaseUser(): FirebaseUser? = null
+            override suspend fun signOutFirebase() = Unit
+        }
+
+        val fakeLicenseRepo = object : LicenseRepository(firestore, vault) {
+            override fun hasCandidateOwnerFirebaseUser(): Boolean = false
+            override suspend fun fetchOwnerGateStatus(): OwnerGateStatus = simulatedGateStatus
+            override suspend fun setOwnerGateLock(active: Boolean): Result<Unit> = Result.success(Unit)
+            override suspend fun verifyServerOwnerSession(
+                forceRefreshToken: Boolean,
+                allowBootstrapRegistry: Boolean
+            ): OwnerSessionVerificationResult = simulatedSessionResult
+
+            override fun observeAllCloudLicenses(): Flow<Result<List<CloudLicenseRecord>>> = emptyFlow()
+            override fun observeAdminAuditLogs(): Flow<Result<List<AdminAuditLogRecord>>> = emptyFlow()
+
+            override suspend fun generateBatchCloudLicenseKeys(
+                count: Int,
+                notePrefix: String,
+                licenseType: LicenseTypeOption
+            ): Result<List<CloudLicenseRecord>> {
+                batchRequested = Triple(count, notePrefix, licenseType)
+                return Result.success(
+                    (1..count).map { idx ->
+                        CloudLicenseRecord(
+                            key = "MAMO-BCH${idx}-1111-2222",
+                            used = false,
+                            note = "$notePrefix #$idx",
+                            licenseType = licenseType,
+                            durationDays = licenseType.durationDays
+                        )
+                    }
+                )
+            }
+
+            override suspend fun transferLicenseToNewDevice(record: CloudLicenseRecord): Result<Unit> {
+                transferredKey = record.key
+                return Result.success(Unit)
+            }
+
+            override suspend fun renewLicenseDuration(
+                record: CloudLicenseRecord,
+                addDays: Int,
+                upgradeToPermanent: Boolean
+            ): Result<Unit> {
+                renewedCall = Triple(record.key, addDays, upgradeToPermanent)
+                return Result.success(Unit)
+            }
+        }
+
+        val vm = LicenseAdminViewModel(fakeAuthRepo, fakeLicenseRepo)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // Same owner device recovers even after clearing app storage while server gate stays locked for others
+        vm.onSecretOwnerGestureTriggered(fromLockScreen = true)
+        awaitCondition { vm.uiState.value.showSecretAuthDialog }
+        assertTrue(vm.uiState.value.showSecretAuthDialog)
+
+        // Batch generation
+        vm.generateLicenseBatch(5, "دفعة رمضان", LicenseTypeOption.MONTHLY)
+        awaitCondition { vm.uiState.value.lastGeneratedBatch.size == 5 }
+        assertEquals(Triple(5, "دفعة رمضان", LicenseTypeOption.MONTHLY), batchRequested)
+
+        // Transfer & renew
+        val targetRecord = CloudLicenseRecord(
+            key = "MAMO-TRNS-1111-2222",
+            used = true,
+            licenseType = LicenseTypeOption.MONTHLY,
+            durationDays = 30,
+            activatedAtMillis = System.currentTimeMillis() - 25L * LicenseSecurityVault.MS_PER_DAY
+        )
+        vm.transferLicenseReset(targetRecord)
+        awaitCondition { transferredKey == "MAMO-TRNS-1111-2222" }
+
+        vm.renewLicenseDuration(targetRecord, 90, false)
+        awaitCondition { renewedCall == Triple("MAMO-TRNS-1111-2222", 90, false) }
+    }
+
+    @Test
+    fun licenseExpiryWarningRibbon_and_AdminBatchTransferRenewUi_workProperly() {
+        val now = System.currentTimeMillis()
+        val expiringEnv = LicenseProofEnvelope(
+            licenseKeyHash = "a".repeat(64),
+            deviceFingerprint = "b".repeat(64),
+            appPackage = "com.aistudio.mamoaccounting.k7m2px",
+            appSignatureSha256 = "c".repeat(64),
+            activatedAtMillis = now - 4L * LicenseSecurityVault.MS_PER_DAY,
+            nonce = "d".repeat(32),
+            licenseType = "TRIAL",
+            durationDays = 7,
+            expiresAtMillis = now + 3L * LicenseSecurityVault.MS_PER_DAY
+        )
+        val dismissed = androidx.compose.runtime.mutableStateOf(false)
+        var batchCall: Triple<Int, String, LicenseTypeOption>? = null
+        var transferCalled = false
+        var renewCall: Pair<Int, Boolean>? = null
+
+        val batchList = listOf(
+            CloudLicenseRecord(key = "MAMO-BT01-AAAA-BBBB", used = false, note = "متجر #1", licenseType = LicenseTypeOption.MONTHLY, durationDays = 30),
+            CloudLicenseRecord(key = "MAMO-BT02-AAAA-BBBB", used = false, note = "متجر #2", licenseType = LicenseTypeOption.MONTHLY, durationDays = 30)
+        )
+        val activeRec = CloudLicenseRecord(
+            key = "MAMO-ACT1-CCCC-DDDD",
+            used = true,
+            note = "عميل دمشق",
+            licenseType = LicenseTypeOption.MONTHLY,
+            durationDays = 30,
+            deviceFingerprint = "f".repeat(64),
+            activatedAtMillis = now - 28L * LicenseSecurityVault.MS_PER_DAY
+        )
+
+        composeRule.setContent {
+            MamoAccountingTheme {
+                androidx.compose.foundation.layout.Column {
+                    LicenseExpiryWarningRibbon(
+                        licenseStatus = LicenseStatus.Verified(expiringEnv),
+                        dismissed = dismissed.value,
+                        onDismiss = { dismissed.value = true }
+                    )
+                    LicenseAdminScreen(
+                        uiState = LicenseAdminUiState(
+                            isOwnerVerified = true,
+                            signedInEmail = LicenseRepository.OWNER_ADMIN_EMAIL,
+                            licenses = listOf(activeRec),
+                            lastGeneratedBatch = batchList
+                        ),
+                        onBack = {},
+                        onGenerateLicense = { _, _ -> },
+                        onGenerateBatch = { count, note, type -> batchCall = Triple(count, note, type) },
+                        onTransferLicense = { transferCalled = true },
+                        onRenewLicense = { _, days, perm -> renewCall = days to perm },
+                        onDeleteUnusedLicense = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Customer expiry warning banner displays and dismisses cleanly
+        composeRule.onNodeWithTag("license_expiry_warning_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("license_expiry_warning_dismiss_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(dismissed.value)
+
+        // Batch generation card & controls
+        composeRule.onNodeWithTag("batch_count_chip_5").performScrollTo().performClick()
+        composeRule.onNodeWithTag("owner_license_note_input").performScrollTo().performTextInput("موزع")
+        composeRule.onNodeWithTag("generate_license_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(Triple(5, "موزع", LicenseTypeOption.PERMANENT), batchCall)
+
+        composeRule.onNodeWithTag("license_admin_licenses_list").performScrollToKey("generated_batch_card")
+        composeRule.onNodeWithTag("generated_batch_card").assertIsDisplayed()
+
+        // Transfer & Renew dialogs on active license
+        composeRule.onNodeWithTag("license_admin_licenses_list").performScrollToKey("MAMO-ACT1-CCCC-DDDD")
+        composeRule.onNodeWithTag("transfer_license_MAMO-ACT1-CCCC-DDDD").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_transfer_license_btn").performClick()
+        composeRule.waitForIdle()
+        assertTrue(transferCalled)
+
+        composeRule.onNodeWithTag("renew_license_MAMO-ACT1-CCCC-DDDD").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("renew_days_chip_90").performClick()
+        composeRule.onNodeWithTag("confirm_renew_license_btn").performClick()
+        composeRule.waitForIdle()
+        assertEquals(90 to false, renewCall)
+    }
+
+    @Test
+    fun licenseActivationScreen_showsRenewalCheckButtonOnlyWhenExpiredLicenseExists() {
+        var checkClicked = false
+        val hasExpired = androidx.compose.runtime.mutableStateOf(false)
+        composeRule.setContent {
+            MamoAccountingTheme {
+                LicenseActivationScreen(
+                    deviceDisplayCode = "A1B2-C3D4-E5F6",
+                    isBusy = false,
+                    errorMessage = null,
+                    cooldownSeconds = 0L,
+                    onActivateKey = {},
+                    onClearError = {},
+                    hasRecoverableExpiredLicense = hasExpired.value,
+                    onCheckRenewal = { checkClicked = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("check_license_renewal_button").assertDoesNotExist()
+
+        composeRule.runOnUiThread { hasExpired.value = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("check_license_renewal_button").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(checkClicked)
     }
 }

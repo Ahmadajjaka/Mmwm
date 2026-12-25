@@ -453,4 +453,134 @@ test("Zero-PII owner_gate: single-doc get is readable pre-auth, writes/list/dele
       updatedAt: new Date(Date.now() - 100),
     })
   );
+
+  // Valid SHA-256 ownerDeviceFingerprint is accepted; invalid format rejected
+  await assertSucceeds(
+    ownerGateRef.set({
+      ownerSessionActive: true,
+      ownerDeviceFingerprint: FP_HEX_A,
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+  await assertFails(
+    ownerGateRef.set({
+      ownerSessionActive: true,
+      ownerDeviceFingerprint: "not-a-sha256",
+      updatedAt: new Date(Date.now() - 50),
+    })
+  );
+});
+
+test("Owner can renew and transfer-reset activated licenses, and license_sync mirror is exact-key get only", async () => {
+  await seedOwnerRegistry(OWNER_UID, true);
+  const ownerDb = ownerDbWithRegistry(OWNER_UID);
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const licRef = ownerDb.collection("licenses").doc(VALID_KEY);
+  const syncRef = ownerDb.collection("license_sync").doc(VALID_KEY);
+
+  // Owner creates license + sync mirror
+  await assertSucceeds(
+    licRef.set({
+      used: false,
+      createdAt: new Date(Date.now() - 3000),
+      note: "عميل حماة",
+      createdBy: OWNER_EMAIL,
+      licenseType: "MONTHLY",
+      durationDays: 30,
+      revoked: false,
+    })
+  );
+  await assertSucceeds(
+    syncRef.set({
+      licenseType: "MONTHLY",
+      durationDays: 30,
+      expiresAtMillis: 0,
+      revoked: false,
+      updatedAt: new Date(Date.now() - 3000),
+    })
+  );
+
+  // Customer can read exact license_sync doc, never list or write
+  await assertSucceeds(anonDb.collection("license_sync").doc(VALID_KEY).get());
+  await assertFails(anonDb.collection("license_sync").get());
+  await assertFails(
+    anonDb.collection("license_sync").doc(VALID_KEY).set({
+      licenseType: "PERMANENT",
+      durationDays: 0,
+      revoked: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Customer activates license
+  await assertSucceeds(
+    anonDb.collection("licenses").doc(VALID_KEY).update({
+      used: true,
+      deviceFingerprint: FP_HEX_A,
+      activatedAt: new Date(Date.now() - 2000),
+      lastSeenAt: new Date(Date.now() - 2000),
+      appPackage: APP_PKG,
+      appSignatureSha256: SIG_HEX,
+      note: "عميل حماة",
+      createdBy: OWNER_EMAIL,
+      licenseType: "MONTHLY",
+      durationDays: 30,
+      revoked: false,
+    })
+  );
+
+  // Non-owner cannot renew or transfer
+  await assertFails(
+    anonDb.collection("licenses").doc(VALID_KEY).update({
+      licenseType: "ANNUAL",
+      durationDays: 365,
+      renewedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Owner remotely renews duration
+  await assertSucceeds(
+    licRef.update({
+      licenseType: "MONTHLY",
+      durationDays: 120,
+      renewedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Owner transfers license to a new device by clearing hardware binding fields
+  const firebaseCompat = require("firebase/compat/app");
+  require("firebase/compat/firestore");
+  await assertSucceeds(
+    licRef.update({
+      used: false,
+      revoked: false,
+      deviceFingerprint: firebaseCompat.firestore.FieldValue.delete(),
+      activatedAt: firebaseCompat.firestore.FieldValue.delete(),
+      lastSeenAt: firebaseCompat.firestore.FieldValue.delete(),
+      appPackage: firebaseCompat.firestore.FieldValue.delete(),
+      appSignatureSha256: firebaseCompat.firestore.FieldValue.delete(),
+      revokedAt: firebaseCompat.firestore.FieldValue.delete(),
+      transferCount: 1,
+      transferredAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Customer can re-redeem transferred license on new device FP_HEX_B
+  await assertSucceeds(
+    anonDb.collection("licenses").doc(VALID_KEY).update({
+      used: true,
+      deviceFingerprint: FP_HEX_B,
+      activatedAt: new Date(Date.now() - 200),
+      lastSeenAt: new Date(Date.now() - 200),
+      appPackage: APP_PKG,
+      appSignatureSha256: SIG_HEX,
+      note: "عميل حماة",
+      createdBy: OWNER_EMAIL,
+      licenseType: "MONTHLY",
+      durationDays: 120,
+      revoked: false,
+      transferCount: 1,
+      transferredAt: new Date(Date.now() - 500),
+    })
+  );
 });
