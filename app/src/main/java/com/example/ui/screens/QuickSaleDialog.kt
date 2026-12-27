@@ -1145,6 +1145,17 @@ fun QuickSaleDialog(
                                         )
                                     }
 
+                                    val qsBelowCostEval = remember(cartItems.toList(), uiState.currentExchangeRate) {
+                                        evaluateBelowCostCartItems(cartItems.toList(), uiState.currentExchangeRate)
+                                    }
+                                    AnimatedVisibility(visible = qsBelowCostEval.hasBelowCostItems) {
+                                        BelowCostWarningBanner(
+                                            evaluation = qsBelowCostEval,
+                                            prefs = prefs,
+                                            testTag = "quick_sale_below_cost_warning_banner"
+                                        )
+                                    }
+
                                     if (paymentMethod != PaymentMethodType.CASH) {
                                         val qsSelectedCustomer = uiState.customers.firstOrNull { it.id == selectedCustomerId }
                                         if (qsSelectedCustomer != null) {

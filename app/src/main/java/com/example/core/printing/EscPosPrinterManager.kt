@@ -792,6 +792,96 @@ class EscPosPrinterManager @Inject constructor(
         sendRawEscPos(buildEscPosRasterBytes(bmp), prefs)
     }
 
+    fun renderReturnReceiptBitmap(
+        returnNumber: Long,
+        isSaleReturn: Boolean,
+        partyName: String,
+        productName: String,
+        quantity: Double,
+        unitAmountUsd: Double,
+        totalAmountUsd: Double,
+        exchangeRate: Double,
+        reason: String?,
+        createdAtMillis: Long,
+        userName: String,
+        prefs: AppPreferences
+    ): Bitmap {
+        val width = prefs.printerPaperWidth.pixelWidth
+        val pad = 16
+        val contentWidth = width - pad * 2
+        val ds = prefs.digitStyle
+        val usdSym = prefs.usdCurrencySymbol
+        val localSym = prefs.localCurrencySymbol
+
+        val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 24f; color = Color.BLACK; isFakeBoldText = true
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 18f; color = Color.BLACK
+        }
+        val totalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 21f; color = Color.BLACK; isFakeBoldText = true
+        }
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; strokeWidth = 2f }
+
+        val kindTitle = if (isSaleReturn) "إيصال مرتجع مبيع" else "إيصال مرتجع شراء"
+        val partyLabel = if (isSaleReturn) "العميل" else "المورد"
+        val header = "${prefs.storeName.ifBlank { "خردوات المامو" }}\n$kindTitle #$returnNumber\n${NumberFormatter.formatDateTime(createdAtMillis, ds)}"
+        val body = buildString {
+            appendLine("$partyLabel: ${partyName.ifBlank { "عام" }}")
+            appendLine("الصنف: $productName")
+            appendLine("الكمية المرتجعة: ${NumberFormatter.formatNumber(quantity, 2, ds)}")
+            appendLine("سعر الوحدة: ${NumberFormatter.formatCurrency(unitAmountUsd, CurrencyCode.USD, ds, usdSym, localSym)}")
+            if (!reason.isNullOrBlank()) appendLine("السبب: $reason")
+            append("بواسطة: ${userName.ifBlank { "المدير" }}")
+        }
+        val totalLine = "قيمة المرتجع:\n${NumberFormatter.formatDualCurrency(totalAmountUsd, exchangeRate, ds, usdSym, localSym)}"
+
+        val headerLayout = StaticLayout.Builder.obtain(header, 0, header.length, headerPaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        val bodyLayout = StaticLayout.Builder.obtain(body, 0, body.length, bodyPaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
+        val totalLayout = StaticLayout.Builder.obtain(totalLine, 0, totalLine.length, totalPaint, contentWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+
+        val totalHeight = headerLayout.height + bodyLayout.height + totalLayout.height + 92
+        val bmp = createBitmap(width, totalHeight)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+        var y = 16f
+        canvas.withTranslation(pad.toFloat(), y) { headerLayout.draw(this) }
+        y += headerLayout.height + 12f
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, linePaint)
+        y += 10f
+        canvas.withTranslation(pad.toFloat(), y) { bodyLayout.draw(this) }
+        y += bodyLayout.height + 12f
+        canvas.drawLine(pad.toFloat(), y, (width - pad).toFloat(), y, linePaint)
+        y += 10f
+        canvas.withTranslation(pad.toFloat(), y) { totalLayout.draw(this) }
+        return bmp
+    }
+
+    suspend fun printThermalReturnReceipt(
+        ret: com.example.data.local.entity.ReturnEntity,
+        prefs: AppPreferences
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val bmp = renderReturnReceiptBitmap(
+            returnNumber = ret.returnNumber,
+            isSaleReturn = ret.returnType == "SALE_RETURN",
+            partyName = ret.partyName,
+            productName = ret.productName,
+            quantity = ret.quantity,
+            unitAmountUsd = ret.unitAmountUsd,
+            totalAmountUsd = ret.totalAmountUsd,
+            exchangeRate = ret.exchangeRateAtCreation,
+            reason = ret.reason,
+            createdAtMillis = ret.createdAt,
+            userName = ret.userName,
+            prefs = prefs
+        )
+        sendRawEscPos(buildEscPosRasterBytes(bmp), prefs)
+    }
+
     suspend fun printTestPage(prefs: AppPreferences): Result<Unit> = withContext(Dispatchers.IO) {
         val width = prefs.printerPaperWidth.pixelWidth
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {

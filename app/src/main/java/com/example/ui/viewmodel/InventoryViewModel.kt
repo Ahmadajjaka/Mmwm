@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 private const val INVENTORY_PAGE_SIZE = 50
+private const val INVENTORY_CATEGORY_PAGE_SIZE = 60
 
 enum class StockMovementFilter(val labelAr: String) {
     ALL("الكل"),
@@ -85,7 +86,11 @@ data class InventoryUiState(
     val totalProductsCount: Int = 0,
     val filteredTotalCount: Int = 0,
     val hasMoreProducts: Boolean = false,
-    val categoryCounts: Map<String, Int> = emptyMap()
+    val categoryCounts: Map<String, Int> = emptyMap(),
+    val totalCategoriesCount: Int = 0,
+    val filteredCategoriesCount: Int = 0,
+    val hasMoreCategories: Boolean = false,
+    val categorySearchQuery: String = ""
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -104,6 +109,8 @@ class InventoryViewModel @Inject constructor(
     private val _selectedCategoryId = MutableStateFlow<String?>(null)
     private val _statusFilter = MutableStateFlow<StockStatus?>(null)
     private val _limit = MutableStateFlow(INVENTORY_PAGE_SIZE)
+    private val _categorySearchQuery = MutableStateFlow("")
+    private val _categoryLimit = MutableStateFlow(INVENTORY_CATEGORY_PAGE_SIZE)
     private val _movementSearchQuery = MutableStateFlow("")
     private val _movementFilter = MutableStateFlow(StockMovementFilter.ALL)
     private val _repricePreview = MutableStateFlow<List<RepricePreviewItem>>(emptyList())
@@ -171,6 +178,22 @@ class InventoryViewModel @Inject constructor(
         }
     }
 
+    private val debouncedCategoryQueryFlow = _categorySearchQuery
+        .debounce { q -> if (q.isBlank()) 0L else 150L }
+
+    private val pagedCategoriesFlow = combine(
+        debouncedCategoryQueryFlow,
+        _categoryLimit
+    ) { q, lim -> q to lim }.flatMapLatest { (q, lim) ->
+        combine(
+            inventoryRepository.observeCategoriesPaged(q, lim),
+            inventoryRepository.observeFilteredCategoriesCount(q),
+            inventoryRepository.activeCategoryCount
+        ) { cats, filteredCatCount, totalCatCount ->
+            Triple(cats, filteredCatCount, totalCatCount)
+        }
+    }
+
     private val categoryCountsMapFlow = inventoryRepository.categoryProductCounts.map { rows ->
         rows.associate { it.categoryId to it.itemCount }
     }
@@ -178,24 +201,28 @@ class InventoryViewModel @Inject constructor(
     private val filtersSnapshotFlow = combine(
         _searchQuery,
         _selectedCategoryId,
-        _statusFilter
-    ) { q, cat, st -> Triple(q, cat, st) }
+        _statusFilter,
+        _categorySearchQuery
+    ) { q, cat, st, catQ -> arrayOf<Any?>(q, cat, st, catQ) }
 
     val uiState: StateFlow<InventoryUiState> = combine(
         combine(
-            inventoryRepository.categories,
+            pagedCategoriesFlow,
             transactionRepository.suppliers,
             inventoryRepository.latestRate,
             inventoryRepository.activeProductCount,
             categoryCountsMapFlow
-        ) { cats, suppliers, rate, totalCount, catCounts ->
-            arrayOf<Any?>(cats, suppliers, rate?.usdToSypRate ?: 13500.0, totalCount, catCounts)
+        ) { catTriple, suppliers, rate, totalCount, catCounts ->
+            arrayOf<Any?>(catTriple, suppliers, rate?.usdToSypRate ?: 13500.0, totalCount, catCounts)
         },
         pagedResultFlow,
         filtersSnapshotFlow
     ) { meta, paged, filters ->
         @Suppress("UNCHECKED_CAST")
-        val cats = meta[0] as List<CategoryEntity>
+        val catTriple = meta[0] as Triple<List<CategoryEntity>, Int, Int>
+        val cats = catTriple.first
+        val filteredCatCount = catTriple.second
+        val totalCatCount = catTriple.third
         @Suppress("UNCHECKED_CAST")
         val suppliers = meta[1] as List<SupplierEntity>
         val rateVal = meta[2] as Double
@@ -203,7 +230,10 @@ class InventoryViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val catCounts = meta[4] as Map<String, Int>
         val (pageRows, filteredTotal) = paged
-        val (query, catId, statusFilter) = filters
+        val query = filters[0] as String
+        val catId = filters[1] as String?
+        val statusFilter = filters[2] as StockStatus?
+        val catQuery = filters[3] as String
 
         InventoryUiState(
             categories = cats,
@@ -217,7 +247,11 @@ class InventoryViewModel @Inject constructor(
             totalProductsCount = totalCount,
             filteredTotalCount = filteredTotal,
             hasMoreProducts = pageRows.size < filteredTotal,
-            categoryCounts = catCounts
+            categoryCounts = catCounts,
+            totalCategoriesCount = totalCatCount,
+            filteredCategoriesCount = filteredCatCount,
+            hasMoreCategories = cats.size < filteredCatCount,
+            categorySearchQuery = catQuery
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InventoryUiState())
 
@@ -251,12 +285,19 @@ class InventoryViewModel @Inject constructor(
         Triple(rawQuery, debouncedQuery, filter)
     }
 
+    private val pickerProductsFlow = inventoryRepository.observeProductsPaged(
+        query = "",
+        categoryId = null,
+        onlyInStock = false,
+        limit = 50
+    )
+
     val stockMovementsState: StateFlow<StockMovementsUiState> = combine(
         movementSummaryBundleFlow,
-        inventoryRepository.categories,
-        inventoryRepository.products,
+        inventoryRepository.observeCategoriesPaged("", 100),
+        pickerProductsFlow,
         movementQueryFilterSnapshotFlow
-    ) { bundle, cats, allProducts, queryFilter ->
+    ) { bundle, cats, pickerProducts, queryFilter ->
         @Suppress("UNCHECKED_CAST")
         val allMovements = bundle[0] as List<StockMovementEntity>
         val stats = bundle[1] as com.example.data.local.dao.InventorySummaryStatsRow
@@ -270,7 +311,20 @@ class InventoryViewModel @Inject constructor(
         val (rawQuery, debouncedQuery, filter) = queryFilter
         val activeSearch = if (rawQuery.isBlank()) "" else debouncedQuery
         val q = activeSearch.trim().lowercase()
-        val productsById = allProducts.associateBy { it.id }
+        val productsById = (outList + lowList + stagList + pickerProducts)
+            .associateBy { it.id }
+            .toMutableMap()
+        val missingIds = allMovements.asSequence()
+            .take(100)
+            .map { it.productId }
+            .filter { it !in productsById }
+            .distinct()
+            .toList()
+        if (missingIds.isNotEmpty()) {
+            inventoryRepository.getProductsByIds(missingIds).forEach { prod ->
+                productsById[prod.id] = prod
+            }
+        }
 
         fun ProductEntity.matchesQuery(): Boolean {
             if (q.isEmpty()) return true
@@ -325,7 +379,7 @@ class InventoryViewModel @Inject constructor(
             searchQuery = rawQuery,
             filter = filter,
             productsById = productsById,
-            allProductsForPicker = allProducts.take(200)
+            allProductsForPicker = pickerProducts
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StockMovementsUiState())
 
@@ -441,6 +495,18 @@ class InventoryViewModel @Inject constructor(
         val currentState = uiState.value
         if (currentState.hasMoreProducts || _limit.value <= currentState.filteredProducts.size) {
             _limit.update { it + INVENTORY_PAGE_SIZE }
+        }
+    }
+
+    fun setCategorySearchQuery(q: String) {
+        _categoryLimit.value = INVENTORY_CATEGORY_PAGE_SIZE
+        _categorySearchQuery.value = q
+    }
+
+    fun loadMoreCategories() {
+        val currentState = uiState.value
+        if (currentState.hasMoreCategories || _categoryLimit.value <= currentState.categories.size) {
+            _categoryLimit.update { it + INVENTORY_CATEGORY_PAGE_SIZE }
         }
     }
 

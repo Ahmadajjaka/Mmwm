@@ -38,7 +38,8 @@ object DatabaseModule {
                 MamoDatabase.MIGRATION_2_3,
                 MamoDatabase.MIGRATION_3_4,
                 MamoDatabase.MIGRATION_4_5,
-                MamoDatabase.MIGRATION_5_6
+                MamoDatabase.MIGRATION_5_6,
+                MamoDatabase.MIGRATION_6_7
             )
             .build()
     }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -84,6 +85,7 @@ import com.example.core.printing.QrCodeGenerator
 import com.example.core.printing.QrLabelPrintItem
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StockMovementEntity
+import com.example.data.local.entity.SupplierEntity
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
 import com.example.data.repository.RepricePreviewItem
@@ -130,7 +132,10 @@ fun InventoryScreen(
     onPrintQrLabelsPdf: (List<QrLabelPrintItem>) -> Unit = {},
     onPrintQrLabelsThermal: (List<QrLabelPrintItem>) -> Unit = {},
     onOpenStockMovements: (() -> Unit)? = null,
-    onPrintPriceLabel: ((ProductEntity) -> Unit)? = null
+    onPrintPriceLabel: ((ProductEntity) -> Unit)? = null,
+    onCategorySearchChange: (String) -> Unit = {},
+    onLoadMoreCategories: () -> Unit = {},
+    suppliers: List<SupplierEntity> = emptyList()
 ) {
     val canSeeCost = session.role == UserRole.ADMIN || session.permissions.canViewCostPrice
     val canEditPrices = session.role == UserRole.ADMIN || session.permissions.canEditPrices
@@ -147,6 +152,8 @@ fun InventoryScreen(
     var movementsProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var qrPrintItems by remember { mutableStateOf<List<QrLabelPrintItem>?>(null) }
+    var showPurchaseOrderDialog by remember { mutableStateOf(false) }
+    var clearanceTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var pendingAdminAction by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
 
     val csvImportLauncher = rememberLauncherForActivityResult(
@@ -160,36 +167,14 @@ fun InventoryScreen(
     var showCategoryGrid by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    val pagerCategoryIds = remember(uiState.categories) {
-        listOf<String?>(null) + uiState.categories.map { it.id }
-    }
-    val initialCategoryPage = remember(pagerCategoryIds, uiState.selectedCategoryId) {
-        pagerCategoryIds.indexOf(uiState.selectedCategoryId).coerceAtLeast(0)
-    }
-    val pagerState = rememberPagerState(
-        initialPage = initialCategoryPage,
-        pageCount = { pagerCategoryIds.size }
-    )
     val categoryChipsState = rememberLazyListState()
 
-    LaunchedEffect(uiState.selectedCategoryId, pagerCategoryIds) {
-        val targetIdx = pagerCategoryIds.indexOf(uiState.selectedCategoryId).coerceAtLeast(0)
-        if (pagerState.currentPage != targetIdx) {
-            pagerState.animateScrollToPage(targetIdx)
+    LaunchedEffect(uiState.selectedCategoryId, uiState.categories) {
+        val targetIdx = if (uiState.selectedCategoryId == null) 0
+        else uiState.categories.indexOfFirst { it.id == uiState.selectedCategoryId }.let { if (it >= 0) it + 1 else 0 }
+        if (targetIdx in 0..uiState.categories.size) {
+            categoryChipsState.animateScrollToItem(targetIdx)
         }
-        categoryChipsState.animateScrollToItem(targetIdx)
-    }
-
-    LaunchedEffect(pagerState, pagerCategoryIds) {
-        snapshotFlow { pagerState.settledPage }
-            .distinctUntilChanged()
-            .collect { page ->
-                val pageCatId = pagerCategoryIds.getOrNull(page)
-                if (pageCatId != uiState.selectedCategoryId) {
-                    onSelectCategory(pageCatId)
-                }
-                categoryChipsState.animateScrollToItem(page)
-            }
     }
 
     val totalAllCount = if (uiState.totalProductsCount > 0 || uiState.products.isEmpty()) {
@@ -416,7 +401,7 @@ fun InventoryScreen(
                         suggestions = lowStockSuggestions,
                         prefs = prefs,
                         onFilterLowStock = { onSelectStatus(StockStatus.LOW) },
-                        onShareOrder = { shareSupplierReorderOrder(context, lowStockSuggestions, prefs) }
+                        onShareOrder = { showPurchaseOrderDialog = true }
                     )
                 }
 
@@ -569,7 +554,48 @@ fun InventoryScreen(
                     }
                 }
 
-                // Category Chips متزامنة مع السحب الأفقي
+                // بحث سريع للتصنيفات عند وجود عدد كبير (5000+ تصنيف)
+                if (uiState.totalCategoriesCount > 12 || uiState.categorySearchQuery.isNotBlank()) {
+                    OutlinedTextField(
+                        value = uiState.categorySearchQuery,
+                        onValueChange = onCategorySearchChange,
+                        placeholder = {
+                            Text(
+                                "ابحث في التصنيفات (${uiState.totalCategoriesCount})...",
+                                fontSize = 12.sp,
+                                color = Color(0xFF9AAAD8)
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Search, contentDescription = "بحث التصنيفات", tint = VibrantEmerald, modifier = Modifier.size(18.dp))
+                        },
+                        trailingIcon = {
+                            if (uiState.categorySearchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onCategorySearchChange("") },
+                                    modifier = Modifier.testTag("inventory_category_search_clear_btn")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "مسح بحث التصنيفات", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = ext.darkElevated,
+                            unfocusedContainerColor = ext.darkElevated,
+                            focusedBorderColor = VibrantEmerald,
+                            unfocusedBorderColor = ext.darkBorder,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("inventory_category_search_input")
+                    )
+                }
+
+                // Category Chips محمّلة بالصفحات من SQLite بدون تمرير ثقيل
                 LazyRow(
                     state = categoryChipsState,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -579,10 +605,7 @@ fun InventoryScreen(
                         val allSel = uiState.selectedCategoryId == null
                         FilterChip(
                             selected = allSel,
-                            onClick = {
-                                onSelectCategory(null)
-                                coroutineScope.launch { pagerState.animateScrollToPage(0) }
-                            },
+                            onClick = { onSelectCategory(null) },
                             label = { Text("الكل ($totalAllCount)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = DeepEmeraldAction,
@@ -595,7 +618,7 @@ fun InventoryScreen(
                                 selected = allSel,
                                 borderColor = ext.darkBorder
                             ),
-                            modifier = Modifier.testTag("inventory_category_chip_all")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("inventory_category_chip_all")
                         )
                     }
                     items(uiState.categories.size, key = { idx -> uiState.categories[idx].id }) { idx ->
@@ -604,10 +627,7 @@ fun InventoryScreen(
                         val sel = uiState.selectedCategoryId == cat.id
                         FilterChip(
                             selected = sel,
-                            onClick = {
-                                onSelectCategory(cat.id)
-                                coroutineScope.launch { pagerState.animateScrollToPage(idx + 1) }
-                            },
+                            onClick = { onSelectCategory(cat.id) },
                             label = {
                                 Text(
                                     text = if (catCount != null) "${cat.name} ($catCount)" else cat.name,
@@ -626,8 +646,27 @@ fun InventoryScreen(
                                 selected = sel,
                                 borderColor = ext.darkBorder
                             ),
-                            modifier = Modifier.testTag("inventory_category_chip_${cat.id}")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("inventory_category_chip_${cat.id}")
                         )
+                    }
+                    if (uiState.hasMoreCategories) {
+                        item(key = "inventory_category_load_more") {
+                            OutlinedButton(
+                                onClick = onLoadMoreCategories,
+                                border = BorderStroke(1.dp, VibrantEmerald),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("inventory_load_more_categories_btn")
+                            ) {
+                                Text(
+                                    text = "المزيد (${uiState.categories.size}/${uiState.filteredCategoriesCount})",
+                                    color = VibrantEmerald,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -662,7 +701,6 @@ fun InventoryScreen(
                         onClick = {
                             onSelectCategory(null)
                             showCategoryGrid = false
-                            coroutineScope.launch { pagerState.animateScrollToPage(0) }
                         }
                     )
                 }
@@ -677,206 +715,188 @@ fun InventoryScreen(
                         onClick = {
                             onSelectCategory(cat.id)
                             showCategoryGrid = false
-                            coroutineScope.launch { pagerState.animateScrollToPage(idx + 1) }
                         }
                     )
                 }
-            }
-        } else {
-            // واجهة المخزون الكاملة مع سحب أفقي بين التصنيفات وتمرير عمودي بملء الشاشة
-            HorizontalPager(
-                state = pagerState,
-                key = { page -> pagerCategoryIds.getOrNull(page) ?: "__ALL__" },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("inventory_category_pager")
-            ) { page ->
-                val pageCatId = pagerCategoryIds.getOrNull(page)
-                val pageCatTitle = if (pageCatId == null) "كل الأصناف" else categoryNameById[pageCatId] ?: "تصنيف"
-                val pageProducts = remember(
-                    pageCatId,
-                    uiState.selectedCategoryId,
-                    uiState.filteredProducts,
-                    uiState.products,
-                    uiState.searchQuery,
-                    uiState.statusFilter,
-                    prefs.applyGlobalLowStockThreshold,
-                    prefs.lowStockThreshold
-                ) {
-                    if (pageCatId == uiState.selectedCategoryId) {
-                        uiState.filteredProducts
-                    } else {
-                        val normQuery = NumberFormatter.normalizeArabicForSearch(uiState.searchQuery)
-                        uiState.products.filter { prod ->
-                            val matchCat = pageCatId == null || prod.categoryId == pageCatId
-                            val matchQuery = normQuery.isBlank() ||
-                                NumberFormatter.normalizeArabicForSearch(prod.name).contains(normQuery) ||
-                                prod.internalCode.contains(normQuery, ignoreCase = true) ||
-                                (prod.barcode?.contains(normQuery, ignoreCase = true) == true)
-                            val threshold = if (prefs.applyGlobalLowStockThreshold) prefs.lowStockThreshold else prod.minAlertQuantity
-                            val matchStatus = when (uiState.statusFilter) {
-                                null -> true
-                                StockStatus.AVAILABLE -> prod.quantity > threshold
-                                StockStatus.LOW -> prod.quantity > 0.0 && prod.quantity <= threshold
-                                StockStatus.OUT_OF_STOCK -> prod.quantity <= 0.0
-                            }
-                            matchCat && matchQuery && matchStatus
-                        }
-                    }
-                }
-
-                val listState = rememberLazyListState()
-                val shouldLoadMore by remember(pageCatId, uiState.selectedCategoryId, pageProducts.size, uiState.hasMoreProducts) {
-                    derivedStateOf {
-                        if (pageCatId != uiState.selectedCategoryId || !uiState.hasMoreProducts) false
-                        else {
-                            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                            lastVisible >= (pageProducts.size - 5).coerceAtLeast(0)
-                        }
-                    }
-                }
-                LaunchedEffect(listState, pageCatId, uiState.selectedCategoryId, uiState.hasMoreProducts, pageProducts.size) {
-                    snapshotFlow { shouldLoadMore }
-                        .distinctUntilChanged()
-                        .filter { it }
-                        .collect { onLoadMoreProducts() }
-                }
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag(if (page == pagerState.currentPage) "inventory_products_list" else "inventory_products_page_$page"),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 32.dp)
-                ) {
-                    item(key = "inventory_chrome_$page") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            InventoryTopChrome(showFiltersAndActions = true)
-
-                            // شريط إرشادي يوضح القسم الحالي وامكانية السحب الأفقي
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = ext.darkElevated.copy(alpha = 0.86f),
-                                border = BorderStroke(1.dp, ext.darkBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(VibrantEmerald)
-                                        )
-                                        Text(
-                                            text = pageCatTitle,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                        Text(
-                                            text = "• ${pageProducts.size} صنف",
-                                            color = Color(0xFFDCE5FF),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    if (pagerCategoryIds.size > 1) {
-                                        Text(
-                                            text = "اسحب للتقليب (${page + 1}/${pagerCategoryIds.size})",
-                                            color = Color(0xFFAABCF8),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (pageProducts.isEmpty()) {
-                        item(key = "inventory_empty_$page") {
-                            Card(
-                                shape = RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color.White),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 12.dp)
-                            ) {
-                                EmptyStateView(
-                                    icon = Icons.Filled.Inventory2,
-                                    title = if (pageCatId == null) "المخزون فارغ حالياً" else "لا توجد أصناف في ($pageCatTitle)",
-                                    subtitle = if (pageCatId == null) {
-                                        "ابدأ بإضافة أصناف المتجر يدوياً أو عبر الإضافة المتعددة أو استيراد CSV."
-                                    } else {
-                                        "اسحب يميناً أو يساراً لاستعراض التصنيفات الأخرى أو أضف صنفاً جديداً."
-                                    },
-                                    actionLabel = if (canEditPrices) "إضافة صنف جديد" else null,
-                                    onAction = if (canEditPrices) {
-                                        { editingProduct = null; showAddProduct = true }
-                                    } else null
-                                )
-                            }
-                        }
-                    } else {
-                        items(pageProducts, key = { it.id }) { prod ->
-                            ProductInventoryCard(
-                                product = prod,
-                                categoryName = categoryNameById[prod.categoryId] ?: "عام",
-                                rate = uiState.currentExchangeRate,
-                                prefs = prefs,
-                                canSeeCost = canSeeCost,
-                                canEdit = canEditPrices,
-                                onEdit = { editingProduct = prod; showAddProduct = true },
-                                onDelete = { deletingProduct = prod },
-                                onStocktake = { stocktakeProduct = prod },
-                                onShowMovements = { movementsProduct = prod },
-                                onPrintQr = {
-                                    if (prod.internalCode.isNotBlank()) {
-                                        qrPrintItems = listOf(
-                                            QrLabelPrintItem(
-                                                productId = prod.id,
-                                                productName = prod.name,
-                                                internalCode = prod.internalCode,
-                                                copies = 1
-                                            )
-                                        )
-                                    }
-                                }
+                if (uiState.hasMoreCategories) {
+                    item(span = { GridItemSpan(2) }, key = "inventory_grid_load_more_cats") {
+                        OutlinedButton(
+                            onClick = onLoadMoreCategories,
+                            border = BorderStroke(1.dp, VibrantEmerald),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("inventory_grid_load_more_categories_btn")
+                        ) {
+                            Text(
+                                text = "عرض المزيد من التصنيفات (${uiState.categories.size} من ${uiState.filteredCategoriesCount})",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        if (pageCatId == uiState.selectedCategoryId && uiState.filteredTotalCount > 0) {
-                            item(key = "inventory_pagination_footer") {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    }
+                }
+            }
+        } else {
+            // قائمة SQLite واحدة سريعة بالصفحات (إلغاء HorizontalPager الثقيل لدعم 5,000+ تصنيف)
+            val pageCatId = uiState.selectedCategoryId
+            val pageCatTitle = if (pageCatId == null) "كل الأصناف" else categoryNameById[pageCatId] ?: "تصنيف"
+            val pageProducts = uiState.filteredProducts
+            val listState = rememberLazyListState()
+            val shouldLoadMore by remember(pageProducts.size, uiState.hasMoreProducts) {
+                derivedStateOf {
+                    if (!uiState.hasMoreProducts) false
+                    else {
+                        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        lastVisible >= (pageProducts.size - 5).coerceAtLeast(0)
+                    }
+                }
+            }
+            LaunchedEffect(listState, uiState.hasMoreProducts, pageProducts.size) {
+                snapshotFlow { shouldLoadMore }
+                    .distinctUntilChanged()
+                    .filter { it }
+                    .collect { onLoadMoreProducts() }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("inventory_products_list"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 32.dp)
+            ) {
+                item(key = "inventory_chrome_main") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        InventoryTopChrome(showFiltersAndActions = true)
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ext.darkElevated.copy(alpha = 0.86f),
+                            border = BorderStroke(1.dp, ext.darkBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = "عرض ${uiState.filteredProducts.size} من أصل ${uiState.filteredTotalCount} صنف",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFDCE5FF)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(VibrantEmerald)
                                     )
-                                    if (uiState.hasMoreProducts) {
-                                        OutlinedButton(
-                                            onClick = onLoadMoreProducts,
-                                            border = BorderStroke(1.dp, VibrantEmerald),
-                                            modifier = Modifier.testTag("inventory_load_more_btn")
-                                        ) {
-                                            Text("عرض المزيد (+50)", color = Color.White, fontWeight = FontWeight.Bold)
-                                        }
+                                    Text(
+                                        text = pageCatTitle,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = "• ${uiState.filteredTotalCount} صنف",
+                                        color = Color(0xFFDCE5FF),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (uiState.totalCategoriesCount > 0) {
+                                    Text(
+                                        text = "${uiState.totalCategoriesCount} تصنيف",
+                                        color = Color(0xFFAABCF8),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (pageProducts.isEmpty()) {
+                    item(key = "inventory_empty_main") {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp)
+                        ) {
+                            EmptyStateView(
+                                icon = Icons.Filled.Inventory2,
+                                title = if (pageCatId == null) "المخزون فارغ حالياً" else "لا توجد أصناف في ($pageCatTitle)",
+                                subtitle = if (pageCatId == null) {
+                                    "ابدأ بإضافة أصناف المتجر يدوياً أو عبر الإضافة المتعددة أو استيراد CSV."
+                                } else {
+                                    "اختر تصنيفاً آخر من الشريط العلوي أو أضف صنفاً جديداً."
+                                },
+                                actionLabel = if (canEditPrices) "إضافة صنف جديد" else null,
+                                onAction = if (canEditPrices) {
+                                    { editingProduct = null; showAddProduct = true }
+                                } else null
+                            )
+                        }
+                    }
+                } else {
+                    items(pageProducts, key = { it.id }) { prod ->
+                        ProductInventoryCard(
+                            product = prod,
+                            categoryName = categoryNameById[prod.categoryId] ?: "عام",
+                            rate = uiState.currentExchangeRate,
+                            prefs = prefs,
+                            canSeeCost = canSeeCost,
+                            canEdit = canEditPrices,
+                            onEdit = { editingProduct = prod; showAddProduct = true },
+                            onDelete = { deletingProduct = prod },
+                            onStocktake = { stocktakeProduct = prod },
+                            onShowMovements = { movementsProduct = prod },
+                            onPrintQr = {
+                                if (prod.internalCode.isNotBlank()) {
+                                    qrPrintItems = listOf(
+                                        QrLabelPrintItem(
+                                            productId = prod.id,
+                                            productName = prod.name,
+                                            internalCode = prod.internalCode,
+                                            copies = 1
+                                        )
+                                    )
+                                }
+                            },
+                            onSuggestClearance = if (canEditPrices && prod.quantity > 0.0) {
+                                { clearanceTargetProduct = prod }
+                            } else null
+                        )
+                    }
+                    if (uiState.filteredTotalCount > 0) {
+                        item(key = "inventory_pagination_footer") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "عرض ${uiState.filteredProducts.size} من أصل ${uiState.filteredTotalCount} صنف",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFDCE5FF)
+                                )
+                                if (uiState.hasMoreProducts) {
+                                    OutlinedButton(
+                                        onClick = onLoadMoreProducts,
+                                        border = BorderStroke(1.dp, VibrantEmerald),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("inventory_load_more_btn")
+                                    ) {
+                                        Text("عرض المزيد (+50)", color = Color.White, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -904,6 +924,28 @@ fun InventoryScreen(
             onPrintThermal = onPrintQrLabelsThermal,
             onExportA4Pdf = onPrintQrLabelsPdf,
             onDismiss = { qrPrintItems = null }
+        )
+    }
+
+    if (showPurchaseOrderDialog) {
+        LowStockPurchaseOrderDialog(
+            suggestions = lowStockSuggestions,
+            suppliers = suppliers,
+            exchangeRate = uiState.currentExchangeRate,
+            prefs = prefs,
+            onDismiss = { showPurchaseOrderDialog = false }
+        )
+    }
+
+    clearanceTargetProduct?.let { prod ->
+        ClearanceDiscountDialog(
+            product = prod,
+            exchangeRate = uiState.currentExchangeRate,
+            prefs = prefs,
+            onApplyRetailPrice = { updated ->
+                onSaveProduct(updated, false)
+            },
+            onDismiss = { clearanceTargetProduct = null }
         )
     }
 

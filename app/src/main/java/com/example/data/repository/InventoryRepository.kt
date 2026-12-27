@@ -109,6 +109,7 @@ class InventoryRepository @Inject constructor(
     }
     val categories: Flow<List<CategoryEntity>> = inventoryDao.observeCategories()
     val products: Flow<List<ProductEntity>> = inventoryDao.observeProducts()
+    val activeCategoryCount: Flow<Int> = inventoryDao.observeActiveCategoryCount()
     val activeProductCount: Flow<Int> = inventoryDao.observeActiveProductCount()
     val inStockProductCount: Flow<Int> = inventoryDao.observeInStockProductCount()
     val categoryProductCounts: Flow<List<CategoryProductCountRow>> = inventoryDao.observeCategoryProductCounts()
@@ -117,6 +118,62 @@ class InventoryRepository @Inject constructor(
     val rateHistory: Flow<List<ExchangeRateEntity>> = exchangeRateDao.observeRateHistory()
     val allPriceHistory: Flow<List<ProductPriceEntity>> = inventoryDao.observeAllPriceHistory()
     val allMovements: Flow<List<StockMovementEntity>> = inventoryDao.observeAllMovements()
+
+    fun observeCategoriesPaged(query: String, limit: Int = 60): Flow<List<CategoryEntity>> =
+        inventoryDao.observeCategoriesPaged(query.trim(), limit.coerceAtLeast(10))
+
+    fun observeFilteredCategoriesCount(query: String): Flow<Int> =
+        inventoryDao.observeFilteredCategoriesCount(query.trim())
+
+    suspend fun searchCategoriesFtsOnce(rawQuery: String, limit: Int = 60): List<CategoryEntity> =
+        withContext(Dispatchers.IO) {
+            val matchQuery = com.example.data.local.FtsQueryBuilder.buildPrefixMatchQuery(rawQuery)
+                ?: return@withContext inventoryDao.getCategoriesPagedOnce("", limit, 0)
+            runCatching {
+                val sql = androidx.sqlite.db.SimpleSQLiteQuery(
+                    """
+                    SELECT c.* FROM categories c
+                    INNER JOIN categories_fts f ON f.categoryId = c.id
+                    WHERE c.isDeleted = 0 AND categories_fts MATCH ?
+                    ORDER BY c.sortOrder ASC, c.name ASC
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf<Any>(matchQuery, limit)
+                )
+                inventoryDao.searchCategoriesByRawQuery(sql)
+            }.getOrElse {
+                inventoryDao.getCategoriesPagedOnce(rawQuery.trim(), limit, 0)
+            }
+        }
+
+    suspend fun searchProductsFtsOnce(
+        rawQuery: String,
+        categoryId: String? = null,
+        onlyInStock: Boolean = false,
+        limit: Int = 50,
+        offset: Int = 0
+    ): List<ProductEntity> = withContext(Dispatchers.IO) {
+        val matchQuery = com.example.data.local.FtsQueryBuilder.buildPrefixMatchQuery(rawQuery)
+            ?: return@withContext getProductsPagedOnce("", categoryId, onlyInStock, limit = limit, offset = offset)
+        runCatching {
+            val sql = androidx.sqlite.db.SimpleSQLiteQuery(
+                """
+                SELECT p.* FROM products p
+                INNER JOIN products_fts f ON f.productId = p.id
+                WHERE p.isDeleted = 0
+                  AND products_fts MATCH ?
+                  AND (? IS NULL OR p.categoryId = ?)
+                  AND (? = 0 OR p.quantity > 0.0)
+                ORDER BY p.name ASC
+                LIMIT ? OFFSET ?
+                """.trimIndent(),
+                arrayOf<Any?>(matchQuery, categoryId, categoryId, if (onlyInStock) 1 else 0, limit, offset)
+            )
+            inventoryDao.searchProductsByRawQuery(sql)
+        }.getOrElse {
+            getProductsPagedOnce(rawQuery.trim(), categoryId, onlyInStock, limit = limit, offset = offset)
+        }
+    }
 
     fun observeProductMovements(productId: String): Flow<List<StockMovementEntity>> =
         inventoryDao.observeMovementsForProduct(productId)

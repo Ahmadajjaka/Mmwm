@@ -12,6 +12,8 @@ import com.example.core.printing.BluetoothPrinterAvailability
 import com.example.core.printing.BluetoothPrinterDevice
 import com.example.core.printing.EscPosPrinterManager
 import com.example.core.printing.PdfInvoiceGenerator
+import com.example.data.local.dao.PurchaseFilteredTotalsRow
+import com.example.data.local.dao.SalesFilteredTotalsRow
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
@@ -64,6 +66,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
 
+private const val INVOICES_PAGE_SIZE = 50
+
 data class BackofficeUiState(
     val salesInvoices: List<SalesInvoiceEntity> = emptyList(),
     val salesItems: List<SalesInvoiceItemEntity> = emptyList(),
@@ -85,7 +89,18 @@ data class BackofficeUiState(
     val unreadNotifications: Int = 0,
     val auditLogs: List<AuditLogEntity> = emptyList(),
     val users: List<UserEntity> = emptyList(),
-    val currentExchangeRate: Double = 13500.0
+    val currentExchangeRate: Double = 13500.0,
+    val salesFilteredTotal: Int = 0,
+    val purchaseFilteredTotal: Int = 0,
+    val salesTotals: SalesFilteredTotalsRow = SalesFilteredTotalsRow(),
+    val purchaseTotals: PurchaseFilteredTotalsRow = PurchaseFilteredTotalsRow(),
+    val hasMoreSales: Boolean = false,
+    val hasMorePurchases: Boolean = false,
+    val invoiceSearchQuery: String = "",
+    val invoicePaymentMethod: String = "ALL",
+    val invoiceStatusFilter: String = "ALL",
+    val invoiceDateStartMillis: Long = 0L,
+    val invoiceDateEndMillis: Long = 0L
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -147,6 +162,92 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _invoiceSearchQuery = MutableStateFlow("")
+    private val _invoicePaymentFilter = MutableStateFlow("ALL")
+    private val _invoiceStatusFilter = MutableStateFlow("ALL")
+    private val _invoiceDateRange = MutableStateFlow(0L to 0L)
+    private val _salesLimit = MutableStateFlow(INVOICES_PAGE_SIZE)
+    private val _purchaseLimit = MutableStateFlow(INVOICES_PAGE_SIZE)
+
+    private val debouncedInvoiceSearch = _invoiceSearchQuery
+        .debounce { q -> if (q.isBlank()) 0L else 180L }
+
+    private data class InvoiceQueryParams(
+        val query: String,
+        val paymentMethod: String,
+        val statusFilter: String,
+        val startMillis: Long,
+        val endMillis: Long,
+        val salesLimit: Int,
+        val purchaseLimit: Int
+    )
+
+    private val invoiceParamsFlow = combine(
+        debouncedInvoiceSearch,
+        _invoicePaymentFilter,
+        _invoiceStatusFilter,
+        _invoiceDateRange,
+        combine(_salesLimit, _purchaseLimit) { s, p -> s to p }
+    ) { q, pay, status, dateRange, limits ->
+        InvoiceQueryParams(
+            query = q,
+            paymentMethod = pay,
+            statusFilter = status,
+            startMillis = dateRange.first,
+            endMillis = dateRange.second,
+            salesLimit = limits.first,
+            purchaseLimit = limits.second
+        )
+    }
+
+    private val pagedInvoicesBundleFlow = invoiceParamsFlow.flatMapLatest { p ->
+        val countsAndTotals = combine(
+            transactionRepository.observeFilteredSalesInvoicesTotals(
+                query = p.query,
+                paymentMethod = p.paymentMethod,
+                statusFilter = p.statusFilter,
+                startMillis = p.startMillis,
+                endMillis = p.endMillis
+            ),
+            transactionRepository.observeFilteredPurchaseInvoicesTotals(
+                query = p.query,
+                statusFilter = p.statusFilter,
+                startMillis = p.startMillis,
+                endMillis = p.endMillis
+            )
+        ) { sTot, pTot -> sTot to pTot }
+
+        combine(
+            transactionRepository.observeSalesInvoicesPaged(
+                query = p.query,
+                paymentMethod = p.paymentMethod,
+                statusFilter = p.statusFilter,
+                startMillis = p.startMillis,
+                endMillis = p.endMillis,
+                limit = p.salesLimit
+            ),
+            transactionRepository.observePurchaseInvoicesPaged(
+                query = p.query,
+                statusFilter = p.statusFilter,
+                startMillis = p.startMillis,
+                endMillis = p.endMillis,
+                limit = p.purchaseLimit
+            ),
+            countsAndTotals
+        ) { sales, purchases, (salesTotals, purchaseTotals) ->
+            arrayOf<Any>(sales, salesTotals, purchases, purchaseTotals)
+        }
+    }
+
+    private val invoiceFilterSnapshotFlow = combine(
+        _invoiceSearchQuery,
+        _invoicePaymentFilter,
+        _invoiceStatusFilter,
+        _invoiceDateRange
+    ) { q, pay, status, dateRange ->
+        arrayOf<Any>(q, pay, status, dateRange.first, dateRange.second)
+    }
+
     private val rateAndInventorySummaryFlow = inventoryRepository.latestRate.flatMapLatest { rate ->
         val rateVal = rate?.usdToSypRate ?: 13500.0
         inventoryRepository.observeInventorySummaryStats(rateVal, 0L).map { summary ->
@@ -155,13 +256,12 @@ class InvoicesAndFinanceViewModel @Inject constructor(
     }
 
     private val invoicesFlow = combine(
-        transactionRepository.salesInvoices,
-        transactionRepository.allSalesItems,
-        transactionRepository.purchaseInvoices,
+        pagedInvoicesBundleFlow,
         transactionRepository.returns,
-        rateAndInventorySummaryFlow
-    ) { sales, salesItems, pur, rets, rateAndSummary ->
-        arrayOf<Any?>(sales, salesItems, pur, rets, rateAndSummary.first, rateAndSummary.second)
+        rateAndInventorySummaryFlow,
+        invoiceFilterSnapshotFlow
+    ) { paged, rets, rateAndSummary, filterSnap ->
+        arrayOf<Any?>(paged, rets, rateAndSummary.first, rateAndSummary.second, filterSnap)
     }
 
     private val partyDebtFlow = combine(
@@ -189,20 +289,26 @@ class InvoicesAndFinanceViewModel @Inject constructor(
         invoicesFlow,
         partyDebtFlow,
         ledgerAdminFlow,
-        inventoryRepository.categories
+        inventoryRepository.observeCategoriesPaged("", 60)
     ) { inv, party, admin, cats ->
         val unread = admin.second.second.count { !it.isRead }
-        val invSummary = inv[5] as com.example.data.local.dao.InventorySummaryStatsRow
+        val pagedArr = inv[0] as Array<Any>
+        val salesPage = pagedArr[0] as List<SalesInvoiceEntity>
+        val salesTotals = pagedArr[1] as SalesFilteredTotalsRow
+        val purchasePage = pagedArr[2] as List<PurchaseInvoiceEntity>
+        val purchaseTotals = pagedArr[3] as PurchaseFilteredTotalsRow
+        val invSummary = inv[3] as com.example.data.local.dao.InventorySummaryStatsRow
+        val filterSnap = inv[4] as Array<Any>
         BackofficeUiState(
-            salesInvoices = inv[0] as List<SalesInvoiceEntity>,
-            salesItems = inv[1] as List<SalesInvoiceItemEntity>,
-            purchaseInvoices = inv[2] as List<PurchaseInvoiceEntity>,
-            returns = inv[3] as List<ReturnEntity>,
+            salesInvoices = salesPage,
+            salesItems = emptyList(),
+            purchaseInvoices = purchasePage,
+            returns = inv[1] as List<ReturnEntity>,
             products = emptyList(),
             categories = cats,
             inventoryCostValueUsd = invSummary.totalCostUsd,
             activeProductsCount = invSummary.totalCount,
-            currentExchangeRate = inv[4] as Double,
+            currentExchangeRate = inv[2] as Double,
             customers = party.first.first,
             suppliers = party.first.second,
             debts = party.second.first,
@@ -214,9 +320,57 @@ class InvoicesAndFinanceViewModel @Inject constructor(
             notifications = admin.second.second,
             unreadNotifications = unread,
             auditLogs = admin.third.first,
-            users = admin.third.second
+            users = admin.third.second,
+            salesFilteredTotal = salesTotals.invoiceCount,
+            purchaseFilteredTotal = purchaseTotals.invoiceCount,
+            salesTotals = salesTotals,
+            purchaseTotals = purchaseTotals,
+            hasMoreSales = salesPage.size < salesTotals.invoiceCount,
+            hasMorePurchases = purchasePage.size < purchaseTotals.invoiceCount,
+            invoiceSearchQuery = filterSnap[0] as String,
+            invoicePaymentMethod = filterSnap[1] as String,
+            invoiceStatusFilter = filterSnap[2] as String,
+            invoiceDateStartMillis = filterSnap[3] as Long,
+            invoiceDateEndMillis = filterSnap[4] as Long
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BackofficeUiState())
+
+    fun setInvoiceSearchQuery(q: String) {
+        _salesLimit.value = INVOICES_PAGE_SIZE
+        _purchaseLimit.value = INVOICES_PAGE_SIZE
+        _invoiceSearchQuery.value = q
+    }
+
+    fun setInvoicePaymentFilter(method: String) {
+        _salesLimit.value = INVOICES_PAGE_SIZE
+        _invoicePaymentFilter.value = method
+    }
+
+    fun setInvoiceStatusFilter(status: String) {
+        _salesLimit.value = INVOICES_PAGE_SIZE
+        _purchaseLimit.value = INVOICES_PAGE_SIZE
+        _invoiceStatusFilter.value = status
+    }
+
+    fun setInvoiceDateRange(startMillis: Long, endMillis: Long) {
+        _salesLimit.value = INVOICES_PAGE_SIZE
+        _purchaseLimit.value = INVOICES_PAGE_SIZE
+        _invoiceDateRange.value = startMillis to endMillis
+    }
+
+    fun loadMoreSalesInvoices() {
+        val current = uiState.value
+        if (current.hasMoreSales || _salesLimit.value <= current.salesInvoices.size) {
+            _salesLimit.update { it + INVOICES_PAGE_SIZE }
+        }
+    }
+
+    fun loadMorePurchaseInvoices() {
+        val current = uiState.value
+        if (current.hasMorePurchases || _purchaseLimit.value <= current.purchaseInvoices.size) {
+            _purchaseLimit.update { it + INVOICES_PAGE_SIZE }
+        }
+    }
 
     fun clearMessage() { _statusMessage.value = null }
     fun clearPdf() { _pdfToShare.value = null }
@@ -366,6 +520,23 @@ class InvoicesAndFinanceViewModel @Inject constructor(
             transactionRepository.processReturn(isSaleReturn, invoiceId, productId, qty, reason, user.id, user.name)
                 .onSuccess { _statusMessage.value = "تم تسجيل المرتجع #${it.returnNumber} وتحديث المخزون ✓" }
                 .onFailure { _statusMessage.value = it.localizedMessage }
+        }
+    }
+
+    fun printThermalReturnReceipt(ret: ReturnEntity) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            printerManager.printThermalReturnReceipt(ret, prefs)
+                .onSuccess { _statusMessage.value = "تمت طباعة إيصال المرتجع #${ret.returnNumber} ✓" }
+                .onFailure { _statusMessage.value = it.localizedMessage ?: "تعذرت الطباعة الحرارية لإيصال المرتجع" }
+        }
+    }
+
+    fun shareReturnReceiptPdf(ret: ReturnEntity) {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferences.first()
+            val file = pdfGenerator.generateReturnReceiptPdf(ret, prefs)
+            _pdfToShare.value = file
         }
     }
 
@@ -617,6 +788,8 @@ class InvoicesAndFinanceViewModel @Inject constructor(
             try {
                 val user = session.user
                 val today = NumberFormatter.todayDateKey()
+                val todayStart = com.example.data.local.DailySummaryRollupEngine.startOfDayMillis()
+                val todayEnd = com.example.data.local.DailySummaryRollupEngine.endOfDayMillis()
                 val openingCashUsd = openingCashOverrideUsd ?: (
                     uiState.value.cashClosings
                         .filter { !it.isDeleted && it.dateKey < today }
@@ -624,9 +797,10 @@ class InvoicesAndFinanceViewModel @Inject constructor(
                         ?.actualCountedUsd
                         ?: 0.0
                     )
-                val todayCashSalesUsd = uiState.value.salesInvoices
-                    .filter { !it.isCancelled && !it.isDeleted && NumberFormatter.todayDateKey(it.createdAt) == today }
-                    .sumOf { it.paidUsd }
+                val todayCashSalesUsd = transactionRepository
+                    .observeSalesRangeSummary(todayStart, todayEnd)
+                    .first()
+                    .totalPaidUsd
                 val todayDebtCollectionsUsd = uiState.value.payments
                     .filter {
                         !it.isDeleted &&

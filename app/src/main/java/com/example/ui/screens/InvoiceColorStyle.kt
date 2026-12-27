@@ -678,7 +678,9 @@ fun ColorCodedPurchaseInvoiceCard(
 fun ColorCodedReturnCard(
     ret: ReturnEntity,
     prefs: AppPreferences,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPrintThermal: (() -> Unit)? = null,
+    onSharePdf: (() -> Unit)? = null
 ) {
     val ext = LocalMamoColors.current
     val isSaleReturn = ret.returnType == "SALE_RETURN"
@@ -706,7 +708,7 @@ fun ColorCodedReturnCard(
                 modifier = Modifier
                     .weight(1f)
                     .padding(13.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -757,6 +759,35 @@ fun ColorCodedReturnCard(
                         color = ext.warning,
                         fontWeight = FontWeight.Bold
                     )
+                }
+                if (onPrintThermal != null || onSharePdf != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (onPrintThermal != null) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onPrintThermal,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("return_receipt_print_btn_${ret.id}")
+                            ) {
+                                Text("طباعة حرارية", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (onSharePdf != null) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onSharePdf,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("return_receipt_pdf_btn_${ret.id}")
+                            ) {
+                                Text("مشاركة PDF", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }

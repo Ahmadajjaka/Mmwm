@@ -451,6 +451,12 @@ class SecurityAuditAndBugFixRobolectricTest {
 
         authRepo.loginWithPin(restrictedWorker.id, "5678").getOrThrow()
 
+        val rollupEngine = com.example.data.local.DailySummaryRollupEngine(
+            database = db,
+            invoiceDao = db.invoiceDao(),
+            financeDao = db.financeDao(),
+            exchangeRateDao = db.exchangeRateDao()
+        )
         val dashboardVm = DashboardViewModel(
             context = context,
             inventoryRepository = invRepo,
@@ -461,7 +467,8 @@ class SecurityAuditAndBugFixRobolectricTest {
             backupManager = backupManager,
             pdfGenerator = pdfGenerator,
             csvHandler = csvHandler,
-            systemDao = db.systemDao()
+            systemDao = db.systemDao(),
+            dailySummaryRollupEngine = rollupEngine
         )
         val portabilityVm = JsonPortabilityViewModel(context, portabilityManager, authRepo)
         val bulkImportVm = BulkImportViewModel(context, invRepo, authRepo, backupManager, prefsRepo)

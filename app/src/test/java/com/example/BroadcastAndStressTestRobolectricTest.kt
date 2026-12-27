@@ -104,6 +104,7 @@ class BroadcastAndStressTestRobolectricTest {
     fun stressTestManager_insertsAndClearsOnlyStressRowsKeepingRealData() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val database = Room.inMemoryDatabaseBuilder(context, MamoDatabase::class.java)
+            .addCallback(MamoDatabase.FOREIGN_KEY_CALLBACK)
             .allowMainThreadQueries()
             .build()
         db = database
@@ -144,7 +145,13 @@ class BroadcastAndStressTestRobolectricTest {
             )
         )
 
-        val manager = StressTestManager(database, context)
+        val rollupEngine = com.example.data.local.DailySummaryRollupEngine(
+            database = database,
+            invoiceDao = database.invoiceDao(),
+            financeDao = database.financeDao(),
+            exchangeRateDao = database.exchangeRateDao()
+        )
+        val manager = StressTestManager(database, rollupEngine, context)
         val bench = manager.runStressTest(StressTestPreset.LIGHT) { }
         assertTrue(bench.totalSalesUsd > 0.0)
 

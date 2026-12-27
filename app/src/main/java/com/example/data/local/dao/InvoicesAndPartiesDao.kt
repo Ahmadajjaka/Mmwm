@@ -4,8 +4,10 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Update
 import androidx.room.Upsert
+import androidx.sqlite.db.SupportSQLiteQuery
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.PurchaseInvoiceEntity
 import com.example.data.local.entity.PurchaseInvoiceItemEntity
@@ -14,6 +16,48 @@ import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.local.entity.SalesInvoiceItemEntity
 import com.example.data.local.entity.SupplierEntity
 import kotlinx.coroutines.flow.Flow
+
+data class SalesRangeSummaryRow(
+    val invoiceCount: Int,
+    val totalSalesUsd: Double,
+    val totalPaidUsd: Double,
+    val totalRemainingUsd: Double,
+    val totalCostUsd: Double,
+    val totalProfitUsd: Double,
+    val cashSalesUsd: Double,
+    val creditSalesUsd: Double
+)
+
+data class SalesFilteredTotalsRow(
+    val invoiceCount: Int = 0,
+    val totalUsd: Double = 0.0,
+    val totalSyp: Double = 0.0,
+    val paidUsd: Double = 0.0,
+    val remainingUsd: Double = 0.0,
+    val profitUsd: Double = 0.0,
+    val profitSyp: Double = 0.0
+)
+
+data class PurchaseFilteredTotalsRow(
+    val invoiceCount: Int = 0,
+    val totalUsd: Double = 0.0,
+    val totalSyp: Double = 0.0,
+    val paidUsd: Double = 0.0,
+    val remainingUsd: Double = 0.0
+)
+
+data class SalesDailyRollupRow(
+    val dateKey: String,
+    val invoiceCount: Int,
+    val totalSalesUsd: Double,
+    val totalCostUsd: Double,
+    val totalProfitUsd: Double
+)
+
+data class ReturnSumRow(
+    val totalUsd: Double,
+    val totalSyp: Double
+)
 
 @Dao
 interface PartyDao {
@@ -202,4 +246,292 @@ interface InvoiceDao {
 
     @Query("DELETE FROM sales_invoices WHERE createdBy = :creatorTag")
     suspend fun deleteSalesInvoicesByCreator(creatorTag: String): Int
+
+    // Scalability v7: 50-per-page SQLite invoice pagination & server-side filters
+    @Query(
+        """
+        SELECT * FROM sales_invoices
+        WHERE isDeleted = 0
+          AND (:paymentMethod = 'ALL' OR paymentMethod = :paymentMethod)
+          AND (
+              :statusFilter = 'ALL'
+              OR (:statusFilter = 'PAID' AND isCancelled = 0 AND remainingUsd <= 0.005)
+              OR (:statusFilter = 'DEBT' AND isCancelled = 0 AND remainingUsd > 0.005)
+              OR (:statusFilter = 'CANCELLED' AND isCancelled = 1)
+          )
+          AND (:startMillis <= 0 OR createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR createdAt <= :endMillis)
+          AND (
+              :query = ''
+              OR CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%'
+              OR customerName LIKE '%' || :query || '%'
+              OR COALESCE(notes, '') LIKE '%' || :query || '%'
+          )
+        ORDER BY createdAt DESC
+        LIMIT :limit
+        """
+    )
+    fun observeSalesInvoicesPaged(
+        query: String,
+        paymentMethod: String,
+        statusFilter: String,
+        startMillis: Long,
+        endMillis: Long,
+        limit: Int
+    ): Flow<List<SalesInvoiceEntity>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM sales_invoices
+        WHERE isDeleted = 0
+          AND (:paymentMethod = 'ALL' OR paymentMethod = :paymentMethod)
+          AND (
+              :statusFilter = 'ALL'
+              OR (:statusFilter = 'PAID' AND isCancelled = 0 AND remainingUsd <= 0.005)
+              OR (:statusFilter = 'DEBT' AND isCancelled = 0 AND remainingUsd > 0.005)
+              OR (:statusFilter = 'CANCELLED' AND isCancelled = 1)
+          )
+          AND (:startMillis <= 0 OR createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR createdAt <= :endMillis)
+          AND (
+              :query = ''
+              OR CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%'
+              OR customerName LIKE '%' || :query || '%'
+              OR COALESCE(notes, '') LIKE '%' || :query || '%'
+          )
+        """
+    )
+    fun observeFilteredSalesInvoicesCount(
+        query: String,
+        paymentMethod: String,
+        statusFilter: String,
+        startMillis: Long,
+        endMillis: Long
+    ): Flow<Int>
+
+    @Query(
+        """
+        SELECT * FROM purchase_invoices
+        WHERE isDeleted = 0
+          AND (
+              :statusFilter = 'ALL'
+              OR (:statusFilter = 'PAID' AND isCancelled = 0 AND remainingUsd <= 0.005)
+              OR (:statusFilter = 'DEBT' AND isCancelled = 0 AND remainingUsd > 0.005)
+          )
+          AND (:startMillis <= 0 OR createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR createdAt <= :endMillis)
+          AND (
+              :query = ''
+              OR CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%'
+              OR supplierName LIKE '%' || :query || '%'
+              OR COALESCE(notes, '') LIKE '%' || :query || '%'
+          )
+        ORDER BY createdAt DESC
+        LIMIT :limit
+        """
+    )
+    fun observePurchaseInvoicesPaged(
+        query: String,
+        statusFilter: String,
+        startMillis: Long,
+        endMillis: Long,
+        limit: Int
+    ): Flow<List<PurchaseInvoiceEntity>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM purchase_invoices
+        WHERE isDeleted = 0
+          AND (
+              :statusFilter = 'ALL'
+              OR (:statusFilter = 'PAID' AND isCancelled = 0 AND remainingUsd <= 0.005)
+              OR (:statusFilter = 'DEBT' AND isCancelled = 0 AND remainingUsd > 0.005)
+          )
+          AND (:startMillis <= 0 OR createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR createdAt <= :endMillis)
+          AND (
+              :query = ''
+              OR CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%'
+              OR supplierName LIKE '%' || :query || '%'
+              OR COALESCE(notes, '') LIKE '%' || :query || '%'
+          )
+        """
+    )
+    fun observeFilteredPurchaseInvoicesCount(
+        query: String,
+        statusFilter: String,
+        startMillis: Long,
+        endMillis: Long
+    ): Flow<Int>
+
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS invoiceCount,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN totalUsd ELSE 0.0 END), 0.0) AS totalUsd,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN totalUsd * exchangeRateAtCreation ELSE 0.0 END), 0.0) AS totalSyp,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN paidUsd ELSE 0.0 END), 0.0) AS paidUsd,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN remainingUsd ELSE 0.0 END), 0.0) AS remainingUsd,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN totalProfitUsd ELSE 0.0 END), 0.0) AS profitUsd,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN totalProfitUsd * exchangeRateAtCreation ELSE 0.0 END), 0.0) AS profitSyp
+        FROM sales_invoices
+        WHERE isDeleted = 0
+          AND (:paymentMethod = 'ALL' OR paymentMethod = :paymentMethod)
+          AND (
+              :statusFilter = 'ALL'
+              OR (:statusFilter = 'PAID' AND isCancelled = 0 AND remainingUsd <= 0.005)
+              OR (:statusFilter = 'DEBT' AND isCancelled = 0 AND remainingUsd > 0.005)
+              OR (:statusFilter = 'CANCELLED' AND isCancelled = 1)
+          )
+          AND (:startMillis <= 0 OR createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR createdAt <= :endMillis)
+          AND (
+              :query = ''
+              OR CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%'
+              OR customerName LIKE '%' || :query || '%'
+              OR COALESCE(notes, '') LIKE '%' || :query || '%'
+          )
+        """
+    )
+    fun observeFilteredSalesInvoicesTotals(
+        query: String,
+        paymentMethod: String,
+        statusFilter: String,
+        startMillis: Long,
+        endMillis: Long
+    ): Flow<SalesFilteredTotalsRow>
+
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS invoiceCount,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN totalUsd ELSE 0.0 END), 0.0) AS totalUsd,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN totalUsd * exchangeRateAtCreation ELSE 0.0 END), 0.0) AS totalSyp,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN paidUsd ELSE 0.0 END), 0.0) AS paidUsd,
+            COALESCE(SUM(CASE WHEN isCancelled = 0 THEN remainingUsd ELSE 0.0 END), 0.0) AS remainingUsd
+        FROM purchase_invoices
+        WHERE isDeleted = 0
+          AND (
+              :statusFilter = 'ALL'
+              OR (:statusFilter = 'PAID' AND isCancelled = 0 AND remainingUsd <= 0.005)
+              OR (:statusFilter = 'DEBT' AND isCancelled = 0 AND remainingUsd > 0.005)
+          )
+          AND (:startMillis <= 0 OR createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR createdAt <= :endMillis)
+          AND (
+              :query = ''
+              OR CAST(invoiceNumber AS TEXT) LIKE '%' || :query || '%'
+              OR supplierName LIKE '%' || :query || '%'
+              OR COALESCE(notes, '') LIKE '%' || :query || '%'
+          )
+        """
+    )
+    fun observeFilteredPurchaseInvoicesTotals(
+        query: String,
+        statusFilter: String,
+        startMillis: Long,
+        endMillis: Long
+    ): Flow<PurchaseFilteredTotalsRow>
+
+    // Live SQLite aggregates for today & date ranges (zero invoice list loaded in memory)
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS invoiceCount,
+            COALESCE(SUM(totalUsd), 0.0) AS totalSalesUsd,
+            COALESCE(SUM(paidUsd), 0.0) AS totalPaidUsd,
+            COALESCE(SUM(remainingUsd), 0.0) AS totalRemainingUsd,
+            COALESCE(SUM(totalCostUsd), 0.0) AS totalCostUsd,
+            COALESCE(SUM(totalProfitUsd), 0.0) AS totalProfitUsd,
+            COALESCE(SUM(CASE WHEN paymentMethod = 'CASH' THEN totalUsd ELSE paidUsd END), 0.0) AS cashSalesUsd,
+            COALESCE(SUM(CASE WHEN paymentMethod != 'CASH' THEN remainingUsd ELSE 0.0 END), 0.0) AS creditSalesUsd
+        FROM sales_invoices
+        WHERE isDeleted = 0 AND isCancelled = 0
+          AND createdAt >= :startMillis AND createdAt <= :endMillis
+        """
+    )
+    fun observeSalesRangeSummary(startMillis: Long, endMillis: Long): Flow<SalesRangeSummaryRow>
+
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS invoiceCount,
+            COALESCE(SUM(totalUsd), 0.0) AS totalSalesUsd,
+            COALESCE(SUM(paidUsd), 0.0) AS totalPaidUsd,
+            COALESCE(SUM(remainingUsd), 0.0) AS totalRemainingUsd,
+            COALESCE(SUM(totalCostUsd), 0.0) AS totalCostUsd,
+            COALESCE(SUM(totalProfitUsd), 0.0) AS totalProfitUsd,
+            COALESCE(SUM(CASE WHEN paymentMethod = 'CASH' THEN totalUsd ELSE paidUsd END), 0.0) AS cashSalesUsd,
+            COALESCE(SUM(CASE WHEN paymentMethod != 'CASH' THEN remainingUsd ELSE 0.0 END), 0.0) AS creditSalesUsd
+        FROM sales_invoices
+        WHERE isDeleted = 0 AND isCancelled = 0
+          AND createdAt >= :startMillis AND createdAt <= :endMillis
+        """
+    )
+    suspend fun getSalesRangeSummaryOnce(startMillis: Long, endMillis: Long): SalesRangeSummaryRow
+
+    @Query(
+        """
+        SELECT
+            COALESCE(SUM(totalAmountUsd), 0.0) AS totalUsd,
+            COALESCE(SUM(totalAmountUsd * (CASE WHEN exchangeRateAtCreation > 0.0 THEN exchangeRateAtCreation ELSE :fallbackRate END)), 0.0) AS totalSyp
+        FROM returns
+        WHERE isDeleted = 0 AND returnType = 'SALE_RETURN'
+          AND createdAt >= :startMillis AND createdAt <= :endMillis
+        """
+    )
+    fun observeSaleReturnsSum(startMillis: Long, endMillis: Long, fallbackRate: Double): Flow<ReturnSumRow>
+
+    @Query(
+        """
+        SELECT
+            date(createdAt / 1000, 'unixepoch', 'localtime') AS dateKey,
+            COUNT(*) AS invoiceCount,
+            COALESCE(SUM(totalUsd), 0.0) AS totalSalesUsd,
+            COALESCE(SUM(totalCostUsd), 0.0) AS totalCostUsd,
+            COALESCE(SUM(totalProfitUsd), 0.0) AS totalProfitUsd
+        FROM sales_invoices
+        WHERE isDeleted = 0 AND isCancelled = 0
+          AND createdAt >= :startMillis AND createdAt <= :endMillis
+        GROUP BY dateKey
+        ORDER BY dateKey ASC
+        """
+    )
+    suspend fun getSalesDailyRollupRangeOnce(startMillis: Long, endMillis: Long): List<SalesDailyRollupRow>
+
+    // Streaming backup chunk queries
+    @Query("SELECT * FROM sales_invoices ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getSalesInvoicesChunk(limit: Int, offset: Int): List<SalesInvoiceEntity>
+
+    @Query("SELECT * FROM sales_invoice_items ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getSalesInvoiceItemsChunk(limit: Int, offset: Int): List<SalesInvoiceItemEntity>
+
+    @Query("SELECT * FROM purchase_invoices ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getPurchaseInvoicesChunk(limit: Int, offset: Int): List<PurchaseInvoiceEntity>
+
+    @Query("SELECT * FROM purchase_invoice_items ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getPurchaseInvoiceItemsChunk(limit: Int, offset: Int): List<PurchaseInvoiceItemEntity>
+
+    @Query("SELECT * FROM returns ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getReturnsChunk(limit: Int, offset: Int): List<ReturnEntity>
+
+    // Bounded recent window streams for analytics panels (avoids OOM on 200K+ rows)
+    @Query("SELECT * FROM sales_invoices WHERE isDeleted = 0 AND isCancelled = 0 AND createdAt >= :startMillis ORDER BY createdAt DESC LIMIT :limit")
+    fun observeRecentSalesInvoicesSince(startMillis: Long, limit: Int): Flow<List<SalesInvoiceEntity>>
+
+    @Query(
+        """
+        SELECT si.* FROM sales_invoice_items si
+        INNER JOIN sales_invoices s ON s.id = si.invoiceId
+        WHERE si.isDeleted = 0 AND s.isDeleted = 0 AND s.isCancelled = 0
+          AND s.createdAt >= :startMillis
+        ORDER BY si.createdAt DESC
+        LIMIT :limit
+        """
+    )
+    fun observeRecentSalesInvoiceItemsSince(startMillis: Long, limit: Int): Flow<List<SalesInvoiceItemEntity>>
+
+    // Parameterized FTS4 search hook
+    @RawQuery
+    suspend fun searchSalesInvoicesByRawQuery(query: SupportSQLiteQuery): List<SalesInvoiceEntity>
 }

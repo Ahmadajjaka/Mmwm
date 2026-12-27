@@ -48,6 +48,7 @@ import javax.inject.Inject
 
 private const val POS_PAGE_SIZE = 50
 private const val QUICK_SALE_PAGE_SIZE = 40
+private const val POS_CATEGORY_PAGE_SIZE = 60
 
 data class PosUiState(
     val categories: List<CategoryEntity> = emptyList(),
@@ -79,7 +80,11 @@ data class PosUiState(
     val quickSaleProductQuery: String = "",
     val inStockTotalCount: Int = 0,
     val inStockCategoryCounts: Map<String, Int> = emptyMap(),
-    val debtDueDateAt: Long? = null
+    val debtDueDateAt: Long? = null,
+    val categorySearchQuery: String = "",
+    val totalCategoriesCount: Int = 0,
+    val filteredCategoriesCount: Int = 0,
+    val hasMoreCategories: Boolean = false
 )
 
 enum class PosCompletionAction {
@@ -100,6 +105,8 @@ class PosViewModel @Inject constructor(
     private val _selectedCat = MutableStateFlow<String?>(null)
     private val _search = MutableStateFlow("")
     private val _posLimit = MutableStateFlow(POS_PAGE_SIZE)
+    private val _categorySearchQuery = MutableStateFlow("")
+    private val _categoryLimit = MutableStateFlow(POS_CATEGORY_PAGE_SIZE)
 
     private val _quickSaleCatId = MutableStateFlow<String?>(null)
     private val _quickSaleProductQuery = MutableStateFlow("")
@@ -167,6 +174,20 @@ class PosViewModel @Inject constructor(
 
     private val debouncedPosSearch = _search.debounce { if (it.isBlank()) 0L else 180L }
     private val debouncedQuickSearch = _quickSaleProductQuery.debounce { if (it.isBlank()) 0L else 180L }
+    private val debouncedCategorySearch = _categorySearchQuery.debounce { if (it.isBlank()) 0L else 150L }
+
+    private val pagedCategoriesFlow = combine(
+        debouncedCategorySearch,
+        _categoryLimit
+    ) { q, lim -> q to lim }.flatMapLatest { (q, lim) ->
+        combine(
+            inventoryRepository.observeCategoriesPaged(q, lim),
+            inventoryRepository.observeFilteredCategoriesCount(q),
+            inventoryRepository.activeCategoryCount
+        ) { cats, filteredCount, totalCount ->
+            Triple(cats, filteredCount, totalCount)
+        }
+    }
 
     private val posPagedFlow = combine(
         debouncedPosSearch,
@@ -254,12 +275,13 @@ class PosViewModel @Inject constructor(
 
     val uiState: StateFlow<PosUiState> = combine(
         combine(
-            inventoryRepository.categories,
+            pagedCategoriesFlow,
             transactionRepository.customers,
             inventoryRepository.latestRate,
-            countsFlow
-        ) { cats, custs, rate, counts ->
-            arrayOf<Any?>(cats, custs, rate?.usdToSypRate ?: 13500.0, counts)
+            countsFlow,
+            _categorySearchQuery
+        ) { catTriple, custs, rate, counts, catQuery ->
+            arrayOf<Any?>(catTriple, custs, rate?.usdToSypRate ?: 13500.0, counts, catQuery)
         },
         pagedBundleFlow,
         metaFlow,
@@ -267,12 +289,16 @@ class PosViewModel @Inject constructor(
         _cart
     ) { dbBundle, paged, meta, pay, cart ->
         @Suppress("UNCHECKED_CAST")
-        val cats = dbBundle[0] as List<CategoryEntity>
+        val catTriple = dbBundle[0] as Triple<List<CategoryEntity>, Int, Int>
+        val cats = catTriple.first
+        val filteredCatCount = catTriple.second
+        val totalCatCount = catTriple.third
         @Suppress("UNCHECKED_CAST")
         val custs = dbBundle[1] as List<CustomerEntity>
         val rate = dbBundle[2] as Double
         @Suppress("UNCHECKED_CAST")
         val counts = dbBundle[3] as Triple<Map<String, Int>, Int, Map<String, Int>>
+        val catQuery = dbBundle[4] as String
 
         val subtotalDisp = cart.sumOf { item ->
             val lineOriginal = item.unitPrice * item.quantity - item.discountAmount
@@ -321,7 +347,11 @@ class PosViewModel @Inject constructor(
             quickSaleProductQuery = meta.quickQuery,
             inStockTotalCount = counts.second,
             inStockCategoryCounts = counts.third,
-            debtDueDateAt = pay.debtDueDateAt
+            debtDueDateAt = pay.debtDueDateAt,
+            categorySearchQuery = catQuery,
+            totalCategoriesCount = totalCatCount,
+            filteredCategoriesCount = filteredCatCount,
+            hasMoreCategories = cats.size < filteredCatCount
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PosUiState())
 
@@ -344,6 +374,16 @@ class PosViewModel @Inject constructor(
         val current = uiState.value
         if (current.hasMorePosProducts || _posLimit.value <= current.filteredProducts.size) {
             _posLimit.update { it + POS_PAGE_SIZE }
+        }
+    }
+    fun setCategorySearchQuery(q: String) {
+        _categoryLimit.value = POS_CATEGORY_PAGE_SIZE
+        _categorySearchQuery.value = q
+    }
+    fun loadMoreCategories() {
+        val current = uiState.value
+        if (current.hasMoreCategories || _categoryLimit.value <= current.categories.size) {
+            _categoryLimit.update { it + POS_CATEGORY_PAGE_SIZE }
         }
     }
     fun setQuickSaleCategory(id: String?) {

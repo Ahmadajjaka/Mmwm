@@ -76,7 +76,7 @@ import com.example.data.local.entity.UserEntity
         MonthlyReportArchiveEntity::class,
         AdvisorMessageEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class MamoDatabase : RoomDatabase() {
@@ -93,6 +93,11 @@ abstract class MamoDatabase : RoomDatabase() {
         const val DB_NAME = "mamo_accounting.db"
 
         val FOREIGN_KEY_CALLBACK = object : Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                super.onCreate(db)
+                installFtsAndScalabilityIndexes(db, backfillExisting = false)
+            }
+
             override fun onOpen(db: SupportSQLiteDatabase) {
                 super.onOpen(db)
                 db.setForeignKeyConstraintsEnabled(true)
@@ -314,6 +319,179 @@ abstract class MamoDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE audit_log ADD COLUMN attachmentPath TEXT")
                 db.execSQL("ALTER TABLE notifications ADD COLUMN attachmentPath TEXT")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                installFtsAndScalabilityIndexes(db, backfillExisting = true)
+            }
+        }
+
+        /**
+         * Installs composite B-tree indexes for large-scale pagination/rollups and
+         * SQLite FTS4 virtual tables with auto-sync triggers for instant prefix search.
+         */
+        fun installFtsAndScalabilityIndexes(
+            db: SupportSQLiteDatabase,
+            backfillExisting: Boolean
+        ) {
+            // Composite indexes for pagination, filters, date rollups, and stress-test cleanup
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_categories_deleted_sort_name ON categories(isDeleted, sortOrder, name)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_invoices_active_method_created ON sales_invoices(isDeleted, isCancelled, paymentMethod, createdAt DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_invoices_active_status_created ON sales_invoices(isDeleted, isCancelled, paymentStatus, createdAt DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_invoices_creator ON sales_invoices(createdBy)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sales_items_creator ON sales_invoice_items(createdBy)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_purchase_invoices_deleted_created ON purchase_invoices(isDeleted, createdAt DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_products_creator ON products(createdBy)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_categories_creator ON categories(createdBy)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_customers_creator ON customers(createdBy)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_deleted_date ON expenses(isDeleted, expenseDateAt DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_withdrawals_deleted_date ON owner_withdrawals(isDeleted, withdrawalDateAt DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_returns_deleted_type_created ON returns(isDeleted, returnType, createdAt DESC)")
+
+            // FTS4: Products
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS products_fts USING fts4(
+                    productId UNINDEXED,
+                    name,
+                    sku,
+                    barcode,
+                    internalCode,
+                    tokenize=unicode61
+                )
+                """.trimIndent()
+            )
+            db.execSQL("DROP TRIGGER IF EXISTS trg_products_fts_ai")
+            db.execSQL("DROP TRIGGER IF EXISTS trg_products_fts_au")
+            db.execSQL("DROP TRIGGER IF EXISTS trg_products_fts_ad")
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_products_fts_ai AFTER INSERT ON products BEGIN
+                    DELETE FROM products_fts WHERE productId = NEW.id;
+                    INSERT INTO products_fts(productId, name, sku, barcode, internalCode)
+                    VALUES (NEW.id, NEW.name, NEW.sku, COALESCE(NEW.barcode, ''), NEW.internalCode);
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_products_fts_au AFTER UPDATE ON products BEGIN
+                    DELETE FROM products_fts WHERE productId = OLD.id;
+                    INSERT INTO products_fts(productId, name, sku, barcode, internalCode)
+                    VALUES (NEW.id, NEW.name, NEW.sku, COALESCE(NEW.barcode, ''), NEW.internalCode);
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_products_fts_ad AFTER DELETE ON products BEGIN
+                    DELETE FROM products_fts WHERE productId = OLD.id;
+                END
+                """.trimIndent()
+            )
+
+            // FTS4: Categories (scales cleanly to 5,000+ categories)
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS categories_fts USING fts4(
+                    categoryId UNINDEXED,
+                    name,
+                    tokenize=unicode61
+                )
+                """.trimIndent()
+            )
+            db.execSQL("DROP TRIGGER IF EXISTS trg_categories_fts_ai")
+            db.execSQL("DROP TRIGGER IF EXISTS trg_categories_fts_au")
+            db.execSQL("DROP TRIGGER IF EXISTS trg_categories_fts_ad")
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_categories_fts_ai AFTER INSERT ON categories BEGIN
+                    DELETE FROM categories_fts WHERE categoryId = NEW.id;
+                    INSERT INTO categories_fts(categoryId, name) VALUES (NEW.id, NEW.name);
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_categories_fts_au AFTER UPDATE ON categories BEGIN
+                    DELETE FROM categories_fts WHERE categoryId = OLD.id;
+                    INSERT INTO categories_fts(categoryId, name) VALUES (NEW.id, NEW.name);
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_categories_fts_ad AFTER DELETE ON categories BEGIN
+                    DELETE FROM categories_fts WHERE categoryId = OLD.id;
+                END
+                """.trimIndent()
+            )
+
+            // FTS4: Sales Invoices (scales cleanly to 200,000+ invoices)
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS sales_invoices_fts USING fts4(
+                    invoiceId UNINDEXED,
+                    invoiceNumberText,
+                    customerName,
+                    notes,
+                    tokenize=unicode61
+                )
+                """.trimIndent()
+            )
+            db.execSQL("DROP TRIGGER IF EXISTS trg_sales_invoices_fts_ai")
+            db.execSQL("DROP TRIGGER IF EXISTS trg_sales_invoices_fts_au")
+            db.execSQL("DROP TRIGGER IF EXISTS trg_sales_invoices_fts_ad")
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_sales_invoices_fts_ai AFTER INSERT ON sales_invoices BEGIN
+                    DELETE FROM sales_invoices_fts WHERE invoiceId = NEW.id;
+                    INSERT INTO sales_invoices_fts(invoiceId, invoiceNumberText, customerName, notes)
+                    VALUES (NEW.id, CAST(NEW.invoiceNumber AS TEXT), NEW.customerName, COALESCE(NEW.notes, ''));
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_sales_invoices_fts_au AFTER UPDATE ON sales_invoices BEGIN
+                    DELETE FROM sales_invoices_fts WHERE invoiceId = OLD.id;
+                    INSERT INTO sales_invoices_fts(invoiceId, invoiceNumberText, customerName, notes)
+                    VALUES (NEW.id, CAST(NEW.invoiceNumber AS TEXT), NEW.customerName, COALESCE(NEW.notes, ''));
+                END
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TRIGGER trg_sales_invoices_fts_ad AFTER DELETE ON sales_invoices BEGIN
+                    DELETE FROM sales_invoices_fts WHERE invoiceId = OLD.id;
+                END
+                """.trimIndent()
+            )
+
+            if (backfillExisting) {
+                db.execSQL("DELETE FROM products_fts")
+                db.execSQL(
+                    """
+                    INSERT INTO products_fts(productId, name, sku, barcode, internalCode)
+                    SELECT id, name, sku, COALESCE(barcode, ''), internalCode FROM products WHERE isDeleted = 0
+                    """.trimIndent()
+                )
+                db.execSQL("DELETE FROM categories_fts")
+                db.execSQL(
+                    """
+                    INSERT INTO categories_fts(categoryId, name)
+                    SELECT id, name FROM categories WHERE isDeleted = 0
+                    """.trimIndent()
+                )
+                db.execSQL("DELETE FROM sales_invoices_fts")
+                db.execSQL(
+                    """
+                    INSERT INTO sales_invoices_fts(invoiceId, invoiceNumberText, customerName, notes)
+                    SELECT id, CAST(invoiceNumber AS TEXT), customerName, COALESCE(notes, '') FROM sales_invoices WHERE isDeleted = 0
+                    """.trimIndent()
+                )
             }
         }
     }

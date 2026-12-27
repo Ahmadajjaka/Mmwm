@@ -15,10 +15,15 @@ import com.example.data.backup.BackupManager
 import com.example.data.backup.CloudBackupItem
 import com.example.data.backup.DriveAuthState
 import com.example.data.backup.SqliteHealthChecker
+import com.example.data.local.DailySummaryRollupEngine
+import com.example.data.local.MergedPeriodMetrics
 import com.example.data.local.dao.InventorySummaryStatsRow
+import com.example.data.local.dao.ReturnSumRow
+import com.example.data.local.dao.SalesRangeSummaryRow
 import com.example.data.local.dao.SystemDao
 import com.example.data.local.entity.BackupLogEntity
 import com.example.data.local.entity.CategoryEntity
+import com.example.data.local.entity.DailySummaryEntity
 import com.example.data.local.entity.DebtEntity
 import com.example.data.local.entity.ExchangeRateEntity
 import com.example.data.local.entity.ExpenseEntity
@@ -182,6 +187,7 @@ data class DashboardUiState(
     val safTestResult: SafFolderTestResult? = null,
     val inspectedBackup: BackupFileInspection? = null,
     val isInspectingBackup: Boolean = false,
+    val mergedMonthMetrics: MergedPeriodMetrics = MergedPeriodMetrics(),
     val isLoading: Boolean = true
 )
 
@@ -206,7 +212,9 @@ private data class BaseStreams(
     val items: List<SalesInvoiceItemEntity>,
     val inventoryBundle: InventoryPreviewBundle,
     val referencedProducts: List<ProductEntity>,
-    val categories: List<CategoryEntity>
+    val categories: List<CategoryEntity>,
+    val dailySummaries: List<DailySummaryEntity>,
+    val todaySummary: SalesRangeSummaryRow
 )
 
 private data class FinanceStreams(
@@ -255,7 +263,8 @@ class DashboardViewModel @Inject constructor(
     private val backupManager: BackupManager,
     private val pdfGenerator: PdfInvoiceGenerator,
     private val csvHandler: CsvExcelHandler,
-    private val systemDao: SystemDao
+    private val systemDao: SystemDao,
+    private val dailySummaryRollupEngine: DailySummaryRollupEngine
 ) : ViewModel() {
 
     private val _sqliteHealth = MutableStateFlow<SqliteHealthReport?>(null)
@@ -291,10 +300,31 @@ class DashboardViewModel @Inject constructor(
     @Volatile
     private var currentPrefs: AppPreferences = AppPreferences()
 
+    private val _mergedMonthMetrics = MutableStateFlow(MergedPeriodMetrics())
+    val mergedMonthMetrics: StateFlow<MergedPeriodMetrics> = _mergedMonthMetrics.asStateFlow()
+
     init {
         viewModelScope.launch {
             preferencesRepository.preferences.collect { prefs ->
                 currentPrefs = prefs
+            }
+        }
+        refreshDailyRollups()
+    }
+
+    fun refreshDailyRollups() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                dailySummaryRollupEngine.rebuildPastDailySummaries(daysBack = 365)
+                val nowCal = Calendar.getInstance()
+                val monthStartCal = (nowCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+                val monthStartKey = NumberFormatter.todayDateKey(monthStartCal.timeInMillis)
+                val todayKey = NumberFormatter.todayDateKey(nowCal.timeInMillis)
+                _mergedMonthMetrics.value = dailySummaryRollupEngine.getMergedPeriodMetrics(
+                    startDateKey = monthStartKey,
+                    endDateKey = todayKey,
+                    nowMillis = nowCal.timeInMillis
+                )
             }
         }
     }
@@ -324,28 +354,36 @@ class DashboardViewModel @Inject constructor(
             onlyInStock = false,
             limit = 8
         ),
-        inventoryRepository.categories,
+        inventoryRepository.observeCategoriesPaged("", 40),
         inventoryRepository.categoryProductCounts
     ) { recent, cats, counts ->
         Triple(recent, cats, counts.associate { it.categoryId to it.itemCount })
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val todayLiveSalesFlow = inventoryRepository.latestRate.flatMapLatest { latestRateEntity ->
+        val todayStart = DailySummaryRollupEngine.startOfDayMillis()
+        val todayEnd = DailySummaryRollupEngine.endOfDayMillis()
+        val fallbackRate = latestRateEntity?.usdToSypRate ?: 13500.0
+        combine(
+            transactionRepository.observeSalesRangeSummary(todayStart, todayEnd),
+            transactionRepository.observeSaleReturnsSum(todayStart, todayEnd, fallbackRate)
+        ) { summary, returnsSum -> summary to returnsSum }
+    }
+
     val homeState: StateFlow<HomeSummaryUiState> = combine(
         combine(
-            transactionRepository.salesInvoices,
-            transactionRepository.returns,
+            todayLiveSalesFlow,
             inventoryRepository.latestRate,
             inventoryRepository.rateHistory,
             _dailyPriceSnapshots
-        ) { invoices, returns, latestRateEntity, rateHistory, snapshots ->
-            arrayOf<Any?>(invoices, returns, latestRateEntity, rateHistory, snapshots)
+        ) { livePair, latestRateEntity, rateHistory, snapshots ->
+            arrayOf<Any?>(livePair.first, livePair.second, latestRateEntity, rateHistory, snapshots)
         },
         homeCatalogMetaFlow
     ) { arr, catalogMeta ->
-        @Suppress("UNCHECKED_CAST")
-        val invoices = arr[0] as List<SalesInvoiceEntity>
-        @Suppress("UNCHECKED_CAST")
-        val returns = arr[1] as List<ReturnEntity>
+        val todaySummary = arr[0] as SalesRangeSummaryRow
+        val todayReturns = arr[1] as ReturnSumRow
         val latestRateEntity = arr[2] as ExchangeRateEntity?
         @Suppress("UNCHECKED_CAST")
         val rateHistory = arr[3] as List<ExchangeRateEntity>
@@ -357,34 +395,9 @@ class DashboardViewModel @Inject constructor(
             ?: latestRateEntity?.usdToSypRate
             ?: 13500.0
         val isTodayMissing = rateHistory.none { it.dateKey == todayKey }
-        val rateByDate = AccountingAnalyticsCalculator.buildRateLookupByDate(rateHistory, latestRate)
 
-        val todayInvoices = invoices.filter {
-            !it.isDeleted && !it.isCancelled && NumberFormatter.todayDateKey(it.createdAt) == todayKey
-        }
-        val activeInvoiceIds = invoices.asSequence()
-            .filter { !it.isDeleted && !it.isCancelled }
-            .map { it.id }
-            .toSet()
-        val todaySaleReturns = returns.filter {
-            !it.isDeleted &&
-                it.returnType == "SALE_RETURN" &&
-                it.originalInvoiceId in activeInvoiceIds &&
-                NumberFormatter.todayDateKey(it.createdAt) == todayKey
-        }
-        val todayReturnsUsd = todaySaleReturns.sumOf { it.totalAmountUsd }
-        val todayReturnsSyp = todaySaleReturns.sumOf { ret ->
-            val rate = ret.exchangeRateAtCreation.takeIf { it > 0.0 } ?: latestRate
-            ret.totalAmountUsd * rate
-        }
-
-        val todayGrossUsd = todayInvoices.sumOf { it.totalUsd }
-        val todayGrossSyp = todayInvoices.sumOf { inv ->
-            val effRate = AccountingAnalyticsCalculator.effectiveInvoiceRate(inv, rateByDate, latestRate)
-            inv.totalUsd * effRate
-        }
-        val todaySalesUsd = (todayGrossUsd - todayReturnsUsd).coerceAtLeast(0.0)
-        val todaySalesSyp = (todayGrossSyp - todayReturnsSyp).coerceAtLeast(0.0)
+        val todaySalesUsd = (todaySummary.totalSalesUsd - todayReturns.totalUsd).coerceAtLeast(0.0)
+        val todaySalesSyp = ((todaySummary.totalSalesUsd * latestRate) - todayReturns.totalSyp).coerceAtLeast(0.0)
 
         HomeSummaryUiState(
             currentExchangeRate = latestRate,
@@ -393,7 +406,7 @@ class DashboardViewModel @Inject constructor(
             dailyPriceSnapshotsByDate = snapshots,
             todaySalesUsd = todaySalesUsd,
             todaySalesSyp = todaySalesSyp,
-            todayInvoicesCount = todayInvoices.size,
+            todayInvoicesCount = todaySummary.invoiceCount,
             recentProducts = catalogMeta.first,
             categories = catalogMeta.second,
             categoryCounts = catalogMeta.third,
@@ -430,9 +443,22 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    private val analyticsWindowStartMillis: Long
+        get() = DailySummaryRollupEngine.startOfDayMillis() - 60L * 24L * 60L * 60L * 1000L
+
+    private val recentSalesInvoicesFlow = transactionRepository.observeRecentSalesInvoicesSince(
+        startMillis = analyticsWindowStartMillis,
+        limit = 1000
+    )
+
+    private val recentSalesItemsFlow = transactionRepository.observeRecentSalesInvoiceItemsSince(
+        startMillis = analyticsWindowStartMillis,
+        limit = 3000
+    )
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private val referencedProductsFlow = combine(
-        transactionRepository.allSalesItems,
+        recentSalesItemsFlow,
         inventoryRepository.allPriceHistory
     ) { items, prices ->
         (items.asSequence().filter { !it.isDeleted }.map { it.productId } +
@@ -441,14 +467,30 @@ class DashboardViewModel @Inject constructor(
         inventoryRepository.getProductsByIds(ids)
     }
 
+    private val rollupAndTodayFlow = combine(
+        transactionRepository.dailySummaries,
+        transactionRepository.observeSalesRangeSummary(
+            DailySummaryRollupEngine.startOfDayMillis(),
+            DailySummaryRollupEngine.endOfDayMillis()
+        )
+    ) { summaries, todayRow -> summaries to todayRow }
+
     private val baseFlow = combine(
-        transactionRepository.salesInvoices,
-        transactionRepository.allSalesItems,
+        combine(recentSalesInvoicesFlow, recentSalesItemsFlow) { invs, items -> invs to items },
         inventoryStatsAndPreviewsFlow,
         referencedProductsFlow,
-        inventoryRepository.categories
-    ) { invoices, items, invBundle, refProducts, categories ->
-        BaseStreams(invoices, items, invBundle, refProducts, categories)
+        inventoryRepository.observeCategoriesPaged("", 60),
+        rollupAndTodayFlow
+    ) { invPair, invBundle, refProducts, categories, rollupPair ->
+        BaseStreams(
+            invoices = invPair.first,
+            items = invPair.second,
+            inventoryBundle = invBundle,
+            referencedProducts = refProducts,
+            categories = categories,
+            dailySummaries = rollupPair.first,
+            todaySummary = rollupPair.second
+        )
     }
 
     private val financeFlow = combine(
@@ -1395,20 +1437,36 @@ class DashboardViewModel @Inject constructor(
             endMillis = todayEnd,
             fallbackRate = latestRate
         )
-        val todaySales = todayTotals.netSalesUsd
-        val todaySalesSyp = todayInvoices.sumOf {
-            val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
-            netUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+        val dailySummaryByKey = base.dailySummaries.associateBy { it.dateKey }
+        val hasRollups = dailySummaryByKey.isNotEmpty()
+        val liveToday = base.todaySummary
+
+        val todaySales = if (liveToday.invoiceCount > 0 || hasRollups) {
+            (liveToday.totalSalesUsd - todaySaleReturns.sumOf { it.totalAmountUsd }).coerceAtLeast(0.0)
+        } else {
+            todayTotals.netSalesUsd
         }
-        val todayProfit = todayTotals.realizedGrossProfitUsd
-        val todayProfitSyp = todayTotals.realizedGrossProfitSyp
+        val todaySalesSyp = if (liveToday.invoiceCount > 0 || hasRollups) {
+            todaySales * latestRate
+        } else {
+            todayInvoices.sumOf {
+                val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
+                netUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+            }
+        }
+        val todayProfit = if (liveToday.invoiceCount > 0 && todayTotals.realizedGrossProfitUsd == 0.0) {
+            liveToday.totalProfitUsd
+        } else {
+            todayTotals.realizedGrossProfitUsd
+        }
+        val todayProfitSyp = todayTotals.realizedGrossProfitSyp.takeIf { it != 0.0 } ?: (todayProfit * latestRate)
         val todayPct = ProfitEngine.calculateProfitPercent(
-            todayTotals.realizedCogsUsd,
-            todayTotals.collectedFromCustomersUsd,
+            todayTotals.realizedCogsUsd.takeIf { it > 0.0 } ?: liveToday.totalCostUsd,
+            todayTotals.collectedFromCustomersUsd.takeIf { it > 0.0 } ?: liveToday.totalPaidUsd,
             mode
         )
-        val yesterdayProfit = ledger.eventsInRange(yesterdayStart, yesterdayEnd)
-            .sumOf { it.realizedProfitUsd }
+        val yesterdayProfit = dailySummaryByKey[yesterdayKey]?.grossProfitUsd
+            ?: ledger.eventsInRange(yesterdayStart, yesterdayEnd).sumOf { it.realizedProfitUsd }
 
         val monthSaleReturns = activeReturns.filter {
             it.returnType == "SALE_RETURN" && NumberFormatter.monthKey(it.createdAt) == currentMonthKey
@@ -1422,13 +1480,31 @@ class DashboardViewModel @Inject constructor(
             endMillis = monthEnd,
             fallbackRate = latestRate
         )
-        val monthSales = monthTotals.netSalesUsd
-        val monthSalesSyp = monthInvoices.sumOf {
-            val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
-            netUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+
+        val monthPastRollups = base.dailySummaries.filter { it.dateKey.startsWith(currentMonthKey) && it.dateKey < todayKey }
+        val monthSales = if (monthPastRollups.isNotEmpty()) {
+            monthPastRollups.sumOf { it.totalSalesUsd } + liveToday.totalSalesUsd
+        } else {
+            monthTotals.netSalesUsd
         }
-        val monthGross = monthTotals.realizedGrossProfitUsd
-        val monthGrossSyp = monthTotals.realizedGrossProfitSyp
+        val monthSalesSyp = if (monthPastRollups.isNotEmpty()) {
+            monthSales * latestRate
+        } else {
+            monthInvoices.sumOf {
+                val netUsd = ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd
+                netUsd * AccountingAnalyticsCalculator.effectiveInvoiceRate(it, rateByDate, latestRate)
+            }
+        }
+        val monthGross = if (monthPastRollups.isNotEmpty()) {
+            monthPastRollups.sumOf { it.grossProfitUsd } + liveToday.totalProfitUsd
+        } else {
+            monthTotals.realizedGrossProfitUsd
+        }
+        val monthGrossSyp = if (monthPastRollups.isNotEmpty()) {
+            monthGross * latestRate
+        } else {
+            monthTotals.realizedGrossProfitSyp
+        }
 
         val monthExpensesList = fin.expenses.filter { !it.isDeleted && NumberFormatter.monthKey(it.expenseDateAt) == currentMonthKey }
         val monthOpExpensesList = monthExpensesList.filter { !it.isOperatingLoss }
@@ -1447,8 +1523,12 @@ class DashboardViewModel @Inject constructor(
             (monthNet / monthTotals.realizedCogsUsd) * 100.0
         } else 0.0
 
-        val lastMonthGross = ledger.eventsInRange(lastMonthStart, lastMonthEnd)
-            .sumOf { it.realizedProfitUsd }
+        val lastMonthPastRollups = base.dailySummaries.filter { it.dateKey.startsWith(lastMonthKey) }
+        val lastMonthGross = if (lastMonthPastRollups.isNotEmpty()) {
+            lastMonthPastRollups.sumOf { it.grossProfitUsd }
+        } else {
+            ledger.eventsInRange(lastMonthStart, lastMonthEnd).sumOf { it.realizedProfitUsd }
+        }
         val lastMonthExpenses = fin.expenses
             .filter { !it.isDeleted && NumberFormatter.monthKey(it.expenseDateAt) == lastMonthKey }
             .sumOf { it.amountUsd }
@@ -1463,13 +1543,22 @@ class DashboardViewModel @Inject constructor(
         val chart30 = (29 downTo 0).map { daysAgo ->
             val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
             val dk = NumberFormatter.todayDateKey(c.timeInMillis)
-            val list = invoicesByDate[dk].orEmpty()
-            val evs = eventsByDate[dk].orEmpty()
+            val ds = dailySummaryByKey[dk]
+            val salesPoint = when {
+                dk == todayKey && (liveToday.invoiceCount > 0 || hasRollups) -> liveToday.totalSalesUsd
+                ds != null -> ds.totalSalesUsd
+                else -> invoicesByDate[dk].orEmpty().sumOf { ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd }
+            }
+            val profitPoint = when {
+                dk == todayKey && (liveToday.invoiceCount > 0 || hasRollups) -> liveToday.totalProfitUsd
+                ds != null -> ds.grossProfitUsd
+                else -> eventsByDate[dk].orEmpty().sumOf { it.realizedProfitUsd }
+            }
             DailyChartPoint(
                 dateKey = dk,
                 label = dayFmt.format(Date(c.timeInMillis)),
-                salesUsd = list.sumOf { ledger.invoiceStatuses[it.id]?.netInvoiceTotalUsd ?: it.totalUsd },
-                profitUsd = evs.sumOf { it.realizedProfitUsd }
+                salesUsd = salesPoint,
+                profitUsd = profitPoint
             )
         }
         val chart7 = chart30.takeLast(7)
@@ -1738,7 +1827,7 @@ class DashboardViewModel @Inject constructor(
             dailyPriceSnapshotsByDate = priceSnapshotsByDate,
             todaySalesUsd = todaySales,
             todaySalesSyp = todaySalesSyp,
-            todayInvoicesCount = todayInvoices.size,
+            todayInvoicesCount = liveToday.invoiceCount.takeIf { it > 0 || hasRollups } ?: todayInvoices.size,
             todayProfitUsd = todayProfit,
             todayProfitSyp = todayProfitSyp,
             todayProfitPercent = todayPct,
@@ -1804,6 +1893,7 @@ class DashboardViewModel @Inject constructor(
             safTestResult = backup.safTest,
             inspectedBackup = backup.inspection,
             isInspectingBackup = backup.isInspecting,
+            mergedMonthMetrics = _mergedMonthMetrics.value,
             isLoading = false
         )
     }

@@ -325,79 +325,434 @@ class JsonDatabasePortabilityManager @Inject constructor(
         json.encodeToString(buildCatalogOnlyBundle())
     }
 
+    private val compactJson = Json {
+        prettyPrint = false
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private suspend fun writeJsonArrayFieldSuspended(
+        writer: java.io.BufferedWriter,
+        key: String,
+        leadingComma: Boolean,
+        fetchChunk: suspend (limit: Int, offset: Int) -> List<String>
+    ): Long {
+        if (leadingComma) writer.write(",\n")
+        writer.write("\"")
+        writer.write(key)
+        writer.write("\":[")
+        var offset = 0
+        var count = 0L
+        var first = true
+        while (true) {
+            val encodedRows = fetchChunk(STREAM_CHUNK_SIZE, offset)
+            if (encodedRows.isEmpty()) break
+            for (encoded in encodedRows) {
+                if (!first) writer.write(",")
+                first = false
+                writer.write(encoded)
+                count++
+            }
+            if (encodedRows.size < STREAM_CHUNK_SIZE) break
+            offset += encodedRows.size
+        }
+        writer.write("]")
+        return count
+    }
+
+    private suspend fun writeSingleShotArrayField(
+        writer: java.io.BufferedWriter,
+        key: String,
+        leadingComma: Boolean,
+        encodedItems: List<String>
+    ): Long {
+        if (leadingComma) writer.write(",\n")
+        writer.write("\"")
+        writer.write(key)
+        writer.write("\":[")
+        encodedItems.forEachIndexed { idx, encoded ->
+            if (idx > 0) writer.write(",")
+            writer.write(encoded)
+        }
+        writer.write("]")
+        return encodedItems.size.toLong()
+    }
+
+    /**
+     * Streams the entire database as JSON directly to [outputStream] in chunks of 500 rows.
+     * Never allocates the full JSON payload in memory — safe for 5K categories + 5K products + 200K+ invoices.
+     */
+    suspend fun writeFullJsonStreaming(outputStream: java.io.OutputStream): Long = withContext(Dispatchers.IO) {
+        val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(outputStream, Charsets.UTF_8), STREAM_BUFFER_BYTES)
+        var totalRecords = 0L
+        writer.write("{\"formatVersion\":3,\"appName\":\"MAMO Accounting\",\"exportScope\":\"")
+        writer.write(JsonExportScope.FULL.code)
+        writer.write("\",\"exportedAt\":")
+        writer.write(System.currentTimeMillis().toString())
+
+        totalRecords += writeSingleShotArrayField(writer, "users", true, userDao.getAllUsersOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "settings", true, systemDao.getAllSettingsOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "exchangeRates", true, exchangeRateDao.getAllRatesOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeJsonArrayFieldSuspended(writer, "categories", true) { lim, off ->
+            inventoryDao.getCategoriesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeSingleShotArrayField(writer, "suppliers", true, partyDao.getAllSuppliersRawOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "customers", true, partyDao.getAllCustomersOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeJsonArrayFieldSuspended(writer, "products", true) { lim, off ->
+            inventoryDao.getProductsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "productPrices", true) { lim, off ->
+            inventoryDao.getPriceHistoriesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "salesInvoices", true) { lim, off ->
+            invoiceDao.getSalesInvoicesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "salesInvoiceItems", true) { lim, off ->
+            invoiceDao.getSalesInvoiceItemsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "purchaseInvoices", true) { lim, off ->
+            invoiceDao.getPurchaseInvoicesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "purchaseInvoiceItems", true) { lim, off ->
+            invoiceDao.getPurchaseInvoiceItemsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "returns", true) { lim, off ->
+            invoiceDao.getReturnsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "payments", true) { lim, off ->
+            financeDao.getPaymentsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "debts", true) { lim, off ->
+            financeDao.getDebtsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "expenses", true) { lim, off ->
+            financeDao.getExpensesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "withdrawals", true) { lim, off ->
+            financeDao.getWithdrawalsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeSingleShotArrayField(writer, "capitalEntries", true, financeDao.getAllCapitalOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "cashClosings", true, financeDao.getAllCashClosingsOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeJsonArrayFieldSuspended(writer, "stockMovements", true) { lim, off ->
+            inventoryDao.getMovementsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeSingleShotArrayField(writer, "stocktakeSessions", true, comprehensiveDao.getAllStocktakeSessionsOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "stocktakeItems", true, comprehensiveDao.getAllStocktakeItemsOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "otherAssets", true, comprehensiveDao.getAllOtherAssetsOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "monthlyArchives", true, comprehensiveDao.getAllMonthlyArchivesOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "dailySummaries", true, financeDao.getAllDailySummariesOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "monthlySummaries", true, financeDao.getAllMonthlySummariesOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "notifications", true, systemDao.getAllNotificationsOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "auditLogs", true, systemDao.getAllAuditLogsOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "backupLogs", true, systemDao.getAllBackupLogsOnce().map { compactJson.encodeToString(it.toDto()) })
+
+        writer.write("}")
+        writer.flush()
+        totalRecords
+    }
+
+    suspend fun writeInvoicesOnlyJsonStreaming(outputStream: java.io.OutputStream): Long = withContext(Dispatchers.IO) {
+        val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(outputStream, Charsets.UTF_8), STREAM_BUFFER_BYTES)
+        var totalRecords = 0L
+        writer.write("{\"formatVersion\":3,\"appName\":\"MAMO Accounting\",\"exportScope\":\"")
+        writer.write(JsonExportScope.INVOICES_COMPREHENSIVE.code)
+        writer.write("\",\"exportedAt\":")
+        writer.write(System.currentTimeMillis().toString())
+
+        totalRecords += writeSingleShotArrayField(writer, "exchangeRates", true, exchangeRateDao.getAllRatesOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "suppliers", true, partyDao.getAllSuppliersRawOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeSingleShotArrayField(writer, "customers", true, partyDao.getAllCustomersOnce().map { compactJson.encodeToString(it.toDto()) })
+        totalRecords += writeJsonArrayFieldSuspended(writer, "salesInvoices", true) { lim, off ->
+            invoiceDao.getSalesInvoicesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "salesInvoiceItems", true) { lim, off ->
+            invoiceDao.getSalesInvoiceItemsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "purchaseInvoices", true) { lim, off ->
+            invoiceDao.getPurchaseInvoicesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "purchaseInvoiceItems", true) { lim, off ->
+            invoiceDao.getPurchaseInvoiceItemsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "returns", true) { lim, off ->
+            invoiceDao.getReturnsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "payments", true) { lim, off ->
+            financeDao.getPaymentsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "debts", true) { lim, off ->
+            financeDao.getDebtsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+
+        writer.write("}")
+        writer.flush()
+        totalRecords
+    }
+
+    suspend fun writeCatalogOnlyJsonStreaming(outputStream: java.io.OutputStream): Long = withContext(Dispatchers.IO) {
+        val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(outputStream, Charsets.UTF_8), STREAM_BUFFER_BYTES)
+        var totalRecords = 0L
+        writer.write("{\"formatVersion\":3,\"appName\":\"MAMO Accounting\",\"exportScope\":\"")
+        writer.write(JsonExportScope.CATEGORIES_AND_PRODUCTS.code)
+        writer.write("\",\"exportedAt\":")
+        writer.write(System.currentTimeMillis().toString())
+
+        totalRecords += writeJsonArrayFieldSuspended(writer, "categories", true) { lim, off ->
+            inventoryDao.getCategoriesChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+        totalRecords += writeJsonArrayFieldSuspended(writer, "products", true) { lim, off ->
+            inventoryDao.getProductsChunk(lim, off).map { compactJson.encodeToString(it.toDto()) }
+        }
+
+        writer.write("}")
+        writer.flush()
+        totalRecords
+    }
+
+    /**
+     * Streams a JSON (or GZIP-compressed JSON) backup directly into SQLite in batches of 500 rows.
+     * Avoids holding the whole file or parsed bundle in heap memory.
+     */
+    suspend fun importFullJsonStreaming(
+        inputStream: InputStream,
+        compressed: Boolean = false
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawStream = if (compressed) GZIPInputStream(inputStream.buffered(STREAM_BUFFER_BYTES)) else inputStream.buffered(STREAM_BUFFER_BYTES)
+            var imported = 0L
+            android.util.JsonReader(rawStream.reader(Charsets.UTF_8)).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        "categories" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<CategoryRowDto>(it).toEntity() }
+                            db.withTransaction { inventoryDao.insertCategories(entities) }
+                        }
+                        "products" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<ProductRowDto>(it).toEntity() }
+                            db.withTransaction { inventoryDao.insertProducts(entities) }
+                        }
+                        "salesInvoices" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<SalesInvoiceRowDto>(it).toEntity() }
+                            db.withTransaction { invoiceDao.upsertSalesInvoices(entities) }
+                        }
+                        "salesInvoiceItems" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<SalesInvoiceItemRowDto>(it).toEntity() }
+                            db.withTransaction { invoiceDao.upsertSalesInvoiceItems(entities) }
+                        }
+                        "purchaseInvoices" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<PurchaseInvoiceRowDto>(it).toEntity() }
+                            db.withTransaction { invoiceDao.upsertPurchaseInvoices(entities) }
+                        }
+                        "purchaseInvoiceItems" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<PurchaseInvoiceItemRowDto>(it).toEntity() }
+                            db.withTransaction { invoiceDao.upsertPurchaseInvoiceItems(entities) }
+                        }
+                        "returns" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<ReturnRowDto>(it).toEntity() }
+                            db.withTransaction { invoiceDao.upsertReturns(entities) }
+                        }
+                        "payments" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<PaymentRowDto>(it).toEntity() }
+                            db.withTransaction { financeDao.insertPayments(entities) }
+                        }
+                        "debts" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<DebtRowDto>(it).toEntity() }
+                            db.withTransaction { financeDao.insertDebts(entities) }
+                        }
+                        "expenses" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<ExpenseRowDto>(it).toEntity() }
+                            db.withTransaction { financeDao.insertExpenses(entities) }
+                        }
+                        "withdrawals" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<WithdrawalRowDto>(it).toEntity() }
+                            db.withTransaction { financeDao.insertWithdrawals(entities) }
+                        }
+                        "customers" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<CustomerRowDto>(it).toEntity() }
+                            db.withTransaction { partyDao.insertCustomers(entities) }
+                        }
+                        "suppliers" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<SupplierRowDto>(it).toEntity() }
+                            db.withTransaction { partyDao.insertSuppliers(entities) }
+                        }
+                        "exchangeRates" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<ExchangeRateRowDto>(it).toEntity() }
+                            db.withTransaction { exchangeRateDao.insertRates(entities) }
+                        }
+                        "dailySummaries" -> imported += readArrayInBatches(reader) { batch ->
+                            val entities = batch.map { compactJson.decodeFromString<DailySummaryRowDto>(it).toEntity() }
+                            db.withTransaction { financeDao.insertDailySummaries(entities) }
+                        }
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+            }
+            imported
+        }
+    }
+
+    private suspend fun readArrayInBatches(
+        reader: android.util.JsonReader,
+        batchSize: Int = STREAM_CHUNK_SIZE,
+        flush: suspend (List<String>) -> Unit
+    ): Long {
+        if (reader.peek() == android.util.JsonToken.NULL) {
+            reader.nextNull()
+            return 0L
+        }
+        val batch = ArrayList<String>(batchSize)
+        var total = 0L
+        reader.beginArray()
+        while (reader.hasNext()) {
+            batch.add(copyJsonValueToString(reader))
+            total++
+            if (batch.size >= batchSize) {
+                flush(batch)
+                batch.clear()
+            }
+        }
+        if (batch.isNotEmpty()) {
+            flush(batch)
+            batch.clear()
+        }
+        reader.endArray()
+        return total
+    }
+
+    private fun copyJsonValueToString(reader: android.util.JsonReader): String {
+        val sw = java.io.StringWriter(256)
+        android.util.JsonWriter(sw).use { writer ->
+            copyToken(reader, writer)
+        }
+        return sw.toString()
+    }
+
+    private fun copyToken(reader: android.util.JsonReader, writer: android.util.JsonWriter) {
+        when (reader.peek()) {
+            android.util.JsonToken.BEGIN_OBJECT -> {
+                reader.beginObject()
+                writer.beginObject()
+                while (reader.hasNext()) {
+                    writer.name(reader.nextName())
+                    copyToken(reader, writer)
+                }
+                reader.endObject()
+                writer.endObject()
+            }
+            android.util.JsonToken.BEGIN_ARRAY -> {
+                reader.beginArray()
+                writer.beginArray()
+                while (reader.hasNext()) copyToken(reader, writer)
+                reader.endArray()
+                writer.endArray()
+            }
+            android.util.JsonToken.STRING -> writer.value(reader.nextString())
+            android.util.JsonToken.NUMBER -> {
+                val raw = reader.nextString()
+                if (raw.contains('.') || raw.contains('e', ignoreCase = true)) {
+                    writer.value(raw.toDouble())
+                } else {
+                    raw.toLongOrNull()?.let { writer.value(it) } ?: writer.value(raw.toDouble())
+                }
+            }
+            android.util.JsonToken.BOOLEAN -> writer.value(reader.nextBoolean())
+            android.util.JsonToken.NULL -> {
+                reader.nextNull()
+                writer.nullValue()
+            }
+            else -> reader.skipValue()
+        }
+    }
+
     suspend fun writeFullJsonToCacheFile(compressed: Boolean = true): Result<File> =
-        writePayloadToCacheFile(
+        writeStreamToCacheFile(
             filePrefix = "MAMO_FULL_DATA",
             compressed = compressed
-        ) { exportFullDatabaseJsonString() }
+        ) { out -> writeFullJsonStreaming(out) }
 
     suspend fun writeInvoicesOnlyJsonToCacheFile(compressed: Boolean = false): Result<File> =
-        writePayloadToCacheFile(
+        writeStreamToCacheFile(
             filePrefix = "MAMO_INVOICES_COMPREHENSIVE",
             compressed = compressed
-        ) { exportInvoicesOnlyJsonString() }
+        ) { out -> writeInvoicesOnlyJsonStreaming(out) }
 
     suspend fun writeCatalogOnlyJsonToCacheFile(compressed: Boolean = false): Result<File> =
-        writePayloadToCacheFile(
+        writeStreamToCacheFile(
             filePrefix = "MAMO_CATEGORIES_PRODUCTS",
             compressed = compressed
-        ) { exportCatalogOnlyJsonString() }
+        ) { out -> writeCatalogOnlyJsonStreaming(out) }
 
     suspend fun writeFullJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> =
-        writePayloadToSafUri(uri, compressed) { exportFullDatabaseJsonString() }
+        writeStreamToSafUri(uri, compressed) { out -> writeFullJsonStreaming(out) }
 
     suspend fun writeInvoicesOnlyJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> =
-        writePayloadToSafUri(uri, compressed) { exportInvoicesOnlyJsonString() }
+        writeStreamToSafUri(uri, compressed) { out -> writeInvoicesOnlyJsonStreaming(out) }
 
     suspend fun writeCatalogOnlyJsonToSafUri(uri: Uri, compressed: Boolean = false): Result<Long> =
-        writePayloadToSafUri(uri, compressed) { exportCatalogOnlyJsonString() }
+        writeStreamToSafUri(uri, compressed) { out -> writeCatalogOnlyJsonStreaming(out) }
 
-    private suspend fun writePayloadToCacheFile(
+    private suspend fun writeStreamToCacheFile(
         filePrefix: String,
         compressed: Boolean,
-        payloadProvider: suspend () -> String
+        streamer: suspend (java.io.OutputStream) -> Long
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = payloadProvider()
             val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date())
             val outDir = File(context.cacheDir, "json_exports").apply { mkdirs() }
             if (compressed) {
                 val file = File(outDir, "${filePrefix}_$stamp.json.gz")
-                GZIPOutputStream(file.outputStream().buffered()).use { gz ->
-                    gz.write(payload.toByteArray(Charsets.UTF_8))
+                GZIPOutputStream(file.outputStream().buffered(STREAM_BUFFER_BYTES)).use { gz ->
+                    streamer(gz)
+                    gz.finish()
                 }
                 file
             } else {
                 val file = File(outDir, "${filePrefix}_$stamp.json")
-                file.writeText(payload, Charsets.UTF_8)
+                file.outputStream().buffered(STREAM_BUFFER_BYTES).use { out ->
+                    streamer(out)
+                    out.flush()
+                }
                 file
             }
         }
     }
 
-    private suspend fun writePayloadToSafUri(
+    private suspend fun writeStreamToSafUri(
         uri: Uri,
         compressed: Boolean,
-        payloadProvider: suspend () -> String
+        streamer: suspend (java.io.OutputStream) -> Long
     ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = payloadProvider()
-            val rawBytes = payload.toByteArray(Charsets.UTF_8)
             val isGzTarget = compressed || uri.toString().lowercase(Locale.US).endsWith(".gz")
-            var writtenBytes = rawBytes.size.toLong()
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                if (isGzTarget) {
-                    val baos = ByteArrayOutputStream()
-                    GZIPOutputStream(baos).use { it.write(rawBytes) }
-                    val gzBytes = baos.toByteArray()
-                    out.write(gzBytes)
-                    writtenBytes = gzBytes.size.toLong()
-                } else {
-                    out.write(rawBytes)
+            var byteCount = 0L
+            context.contentResolver.openOutputStream(uri)?.use { rawOut ->
+                val countingOut = object : java.io.FilterOutputStream(rawOut) {
+                    override fun write(b: Int) {
+                        out.write(b)
+                        byteCount++
+                    }
+
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        out.write(b, off, len)
+                        byteCount += len
+                    }
                 }
-                out.flush()
+                if (isGzTarget) {
+                    GZIPOutputStream(countingOut.buffered(STREAM_BUFFER_BYTES)).use { gz ->
+                        streamer(gz)
+                        gz.finish()
+                    }
+                } else {
+                    countingOut.buffered(STREAM_BUFFER_BYTES).use { buffered ->
+                        streamer(buffered)
+                        buffered.flush()
+                    }
+                }
+                rawOut.flush()
             } ?: error("تعذر فتح ملف الوجهة لحفظ JSON")
-            writtenBytes
+            byteCount
         }
     }
 
@@ -876,6 +1231,8 @@ class JsonDatabasePortabilityManager @Inject constructor(
 
     companion object {
         const val MAX_IMPORT_JSON_BYTES = 64L * 1024L * 1024L
+        const val STREAM_CHUNK_SIZE = 500
+        const val STREAM_BUFFER_BYTES = 32 * 1024
     }
 }
 

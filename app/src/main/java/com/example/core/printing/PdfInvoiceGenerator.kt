@@ -996,6 +996,77 @@ class PdfInvoiceGenerator @Inject constructor(
         return outFile
     }
 
+    fun generateReturnReceiptPdf(
+        ret: com.example.data.local.entity.ReturnEntity,
+        prefs: AppPreferences
+    ): File {
+        val doc = PdfDocument()
+        val pageWidth = 595
+        val pageHeight = 842
+        val page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create())
+        val canvas = page.canvas
+        val contentWidth = pageWidth - 72
+        val usdSym = prefs.usdCurrencySymbol
+        val localSym = prefs.localCurrencySymbol
+        val ds = prefs.digitStyle
+        val isSaleReturn = ret.returnType == "SALE_RETURN"
+
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 19f; color = "#C2410C".toColorInt(); isFakeBoldText = true
+        }
+        val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 12f; color = "#475569".toColorInt()
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 13f; color = "#0F172A".toColorInt()
+        }
+        val highlightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = invoiceTypeface; textSize = 16f; color = "#C2410C".toColorInt(); isFakeBoldText = true
+        }
+        val divider = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = "#CBD5E1".toColorInt(); strokeWidth = 1f }
+
+        val kindLabel = if (isSaleReturn) "إيصال مرتجع مبيع" else "إيصال مرتجع شراء"
+        val partyLabel = if (isSaleReturn) "العميل" else "المورد"
+
+        var y = 44f
+        y = drawRtlText(canvas, "${prefs.storeName.ifBlank { "خردوات المامو" }} — $kindLabel", titlePaint, contentWidth, 36f, y, Layout.Alignment.ALIGN_CENTER)
+        y = drawRtlText(canvas, "رقم الإيصال: #${ret.returnNumber}  •  التاريخ: ${NumberFormatter.formatDateTime(ret.createdAt, ds)}", subtitlePaint, contentWidth, 36f, y + 8f, Layout.Alignment.ALIGN_CENTER)
+        y += 16f
+        canvas.drawLine(36f, y, (pageWidth - 36).toFloat(), y, divider)
+        y += 18f
+
+        val rows = buildList {
+            add("نوع العملية" to kindLabel)
+            add(partyLabel to ret.partyName.ifBlank { "عام" })
+            add("الصنف المرتجع" to ret.productName)
+            add("الكمية المرتجعة" to NumberFormatter.formatNumber(ret.quantity, 2, ds))
+            add("سعر الوحدة" to NumberFormatter.formatCurrency(ret.unitAmountUsd, CurrencyCode.USD, ds, usdSym, localSym))
+            add("سعر الصرف" to "${NumberFormatter.formatNumber(ret.exchangeRateAtCreation, 0, ds)} $localSym")
+            if (!ret.reason.isNullOrBlank()) add("سبب الإرجاع" to ret.reason)
+            add("المسؤول عن التسجيل" to ret.userName.ifBlank { "المدير" })
+        }
+        rows.forEach { (label, value) ->
+            y = drawRtlText(canvas, "$label: $value", bodyPaint, contentWidth, 36f, y + 6f, Layout.Alignment.ALIGN_NORMAL)
+            canvas.drawLine(36f, y + 6f, (pageWidth - 36).toFloat(), y + 6f, divider)
+            y += 12f
+        }
+        y += 16f
+        drawRtlText(
+            canvas,
+            "إجمالي قيمة المرتجع: ${NumberFormatter.formatDualCurrency(ret.totalAmountUsd, ret.exchangeRateAtCreation, ds, usdSym, localSym)}",
+            highlightPaint,
+            contentWidth,
+            36f,
+            y,
+            Layout.Alignment.ALIGN_CENTER
+        )
+        doc.finishPage(page)
+        val outFile = File(exportsDir(), "return_${ret.returnNumber}_${System.currentTimeMillis()}.pdf")
+        FileOutputStream(outFile).use { doc.writeTo(it) }
+        doc.close()
+        return outFile
+    }
+
     fun buildSharePdfIntent(file: File): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         return Intent(Intent.ACTION_SEND).apply {

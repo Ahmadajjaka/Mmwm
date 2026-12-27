@@ -22,8 +22,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.AssignmentReturn
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -57,11 +56,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -69,7 +71,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,9 +78,11 @@ import com.example.data.backup.InvoicesOnlyImportMode
 import com.example.data.backup.JsonPortableDatabaseBundle
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.PurchaseInvoiceEntity
+import com.example.data.local.entity.ReturnEntity
 import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.local.entity.SalesInvoiceItemEntity
 import com.example.data.local.entity.SupplierEntity
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.data.preferences.AppPreferences
 import com.example.data.repository.ActiveSession
 import com.example.data.repository.PurchaseLineInput
@@ -174,7 +177,15 @@ fun InvoicesScreen(
     onInspectInvoicesOnlyUri: (Uri) -> Unit = {},
     onConfirmInvoicesOnlyImport: (InvoicesOnlyImportMode) -> Unit = {},
     onClearInvoicesInspection: () -> Unit = {},
-    onRepeatSaleInvoice: ((SalesInvoiceEntity, List<SalesInvoiceItemEntity>) -> Unit)? = null
+    onRepeatSaleInvoice: ((SalesInvoiceEntity, List<SalesInvoiceItemEntity>) -> Unit)? = null,
+    onSearchQueryChange: (String) -> Unit = {},
+    onPaymentFilterChange: (String) -> Unit = {},
+    onStatusFilterChange: (String) -> Unit = {},
+    onDateRangeChange: (Long, Long) -> Unit = { _, _ -> },
+    onLoadMoreSales: () -> Unit = {},
+    onLoadMorePurchases: () -> Unit = {},
+    onPrintReturnThermal: (ReturnEntity) -> Unit = {},
+    onShareReturnPdf: (ReturnEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalMamoColors.current
@@ -476,6 +487,45 @@ fun InvoicesScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    val currentTabState by rememberUpdatedState(selectedTab)
+    val hasMoreSalesState by rememberUpdatedState(uiState.hasMoreSales)
+    val hasMorePurchasesState by rememberUpdatedState(uiState.hasMorePurchases)
+    val salesLoadedCountState by rememberUpdatedState(uiState.salesInvoices.size)
+    val purchaseLoadedCountState by rememberUpdatedState(uiState.purchaseInvoices.size)
+    val loadMoreSalesCallback by rememberUpdatedState(onLoadMoreSales)
+    val loadMorePurchasesCallback by rememberUpdatedState(onLoadMorePurchases)
+    var lastAutoLoadedSalesSize by remember { mutableIntStateOf(-1) }
+    var lastAutoLoadedPurchaseSize by remember { mutableIntStateOf(-1) }
+
+    LaunchedEffect(uiState.invoiceSearchQuery, uiState.invoicePaymentMethod, uiState.invoiceStatusFilter, uiState.invoiceDateStartMillis, uiState.invoiceDateEndMillis) {
+        lastAutoLoadedSalesSize = -1
+        lastAutoLoadedPurchaseSize = -1
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to totalItems
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, totalItems) ->
+                if (totalItems > 4 && lastVisible >= totalItems - 5) {
+                    val tab = currentTabState
+                    if ((tab == 0 || tab == 3) && hasMoreSalesState && salesLoadedCountState != lastAutoLoadedSalesSize) {
+                        lastAutoLoadedSalesSize = salesLoadedCountState
+                        loadMoreSalesCallback()
+                    }
+                    if ((tab == 1 || tab == 3) && hasMorePurchasesState && purchaseLoadedCountState != lastAutoLoadedPurchaseSize) {
+                        lastAutoLoadedPurchaseSize = purchaseLoadedCountState
+                        loadMorePurchasesCallback()
+                    }
+                }
+            }
+    }
+
     Scaffold(
         containerColor = ext.softSheetBg,
         floatingActionButton = {
@@ -491,6 +541,7 @@ fun InvoicesScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -605,7 +656,10 @@ fun InvoicesScreen(
                         // شريط البحث الأبيض المدمج داخل الرأس الداكن مثل واجهة المخزون
                         OutlinedTextField(
                             value = searchQuery,
-                            onValueChange = { searchQuery = it },
+                            onValueChange = {
+                                searchQuery = it
+                                onSearchQueryChange(it)
+                            },
                             placeholder = {
                                 Text(
                                     when (selectedTab) {
@@ -628,7 +682,10 @@ fun InvoicesScreen(
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
                                     IconButton(
-                                        onClick = { searchQuery = "" },
+                                        onClick = {
+                                            searchQuery = ""
+                                            onSearchQueryChange("")
+                                        },
                                         modifier = Modifier.testTag("invoices_search_clear_btn")
                                     ) {
                                         Icon(
@@ -713,7 +770,11 @@ fun InvoicesScreen(
                                     NumberFormatter.normalizeArabicForSearch(cust.name) == normalizedQuery
                                 FilterChip(
                                     selected = isSelected,
-                                    onClick = { searchQuery = if (isSelected) "" else cust.name },
+                                    onClick = {
+                                        val next = if (isSelected) "" else cust.name
+                                        searchQuery = next
+                                        onSearchQueryChange(next)
+                                    },
                                     label = { Text(cust.name) }
                                 )
                             }
@@ -728,7 +789,11 @@ fun InvoicesScreen(
                                     NumberFormatter.normalizeArabicForSearch(sup.name) == normalizedQuery
                                 FilterChip(
                                     selected = isSelected,
-                                    onClick = { searchQuery = if (isSelected) "" else sup.name },
+                                    onClick = {
+                                        val next = if (isSelected) "" else sup.name
+                                        searchQuery = next
+                                        onSearchQueryChange(next)
+                                    },
                                     label = { Text(sup.name) }
                                 )
                             }
@@ -746,12 +811,15 @@ fun InvoicesScreen(
                             item {
                                 InvoiceStatusCountChip(
                                     label = "كل الحالات",
-                                    count = statusCounts.first,
+                                    count = if (selectedTab == 1) uiState.purchaseFilteredTotal else uiState.salesFilteredTotal.takeIf { it > 0 } ?: statusCounts.first,
                                     selected = statusFilter == "ALL",
                                     accent = Color(0xFF0F766E),
                                     countTag = "invoice_status_count_all",
                                     chipTag = "invoice_status_chip_all",
-                                    onClick = { statusFilter = "ALL" }
+                                    onClick = {
+                                        statusFilter = "ALL"
+                                        onStatusFilterChange("ALL")
+                                    }
                                 )
                             }
                             item {
@@ -762,7 +830,10 @@ fun InvoicesScreen(
                                     accent = Color(0xFF15803D),
                                     countTag = "invoice_status_count_paid",
                                     chipTag = "invoice_status_chip_paid",
-                                    onClick = { statusFilter = "PAID" }
+                                    onClick = {
+                                        statusFilter = "PAID"
+                                        onStatusFilterChange("PAID")
+                                    }
                                 )
                             }
                             item {
@@ -773,7 +844,10 @@ fun InvoicesScreen(
                                     accent = Color(0xFFDC2626),
                                     countTag = "invoice_status_count_debt",
                                     chipTag = "invoice_status_chip_debt",
-                                    onClick = { statusFilter = "DEBT" }
+                                    onClick = {
+                                        statusFilter = "DEBT"
+                                        onStatusFilterChange("DEBT")
+                                    }
                                 )
                             }
                         }
@@ -783,9 +857,10 @@ fun InvoicesScreen(
                                 onClick = {
                                     dateFilterMode = InvoiceDateFilterMode.ALL
                                     selectedDateKey = null
+                                    onDateRangeChange(0L, 0L)
                                 },
                                 label = { Text("كل التواريخ") },
-                                modifier = Modifier.testTag("invoices_date_all_chip")
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_date_all_chip")
                             )
                         }
                         item {
@@ -794,9 +869,12 @@ fun InvoicesScreen(
                                 onClick = {
                                     dateFilterMode = InvoiceDateFilterMode.TODAY
                                     selectedDateKey = todayKey
+                                    val s = com.example.data.local.DailySummaryRollupEngine.startOfDayMillis()
+                                    val e = com.example.data.local.DailySummaryRollupEngine.endOfDayMillis()
+                                    onDateRangeChange(s, e)
                                 },
                                 label = { Text("اليوم") },
-                                modifier = Modifier.testTag("invoices_date_today_chip")
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_date_today_chip")
                             )
                         }
                         item {
@@ -805,6 +883,9 @@ fun InvoicesScreen(
                                 onClick = {
                                     dateFilterMode = InvoiceDateFilterMode.WEEK
                                     selectedDateKey = null
+                                    val s = com.example.data.local.DailySummaryRollupEngine.startOfDayMillis() - 6L * 24L * 60L * 60L * 1000L
+                                    val e = com.example.data.local.DailySummaryRollupEngine.endOfDayMillis()
+                                    onDateRangeChange(s, e)
                                 },
                                 label = { Text("آخر 7 أيام") },
                                 modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_date_week_chip")
@@ -816,6 +897,10 @@ fun InvoicesScreen(
                                 onClick = {
                                     dateFilterMode = InvoiceDateFilterMode.MONTH
                                     selectedDateKey = null
+                                    val cal = java.util.Calendar.getInstance().apply { set(java.util.Calendar.DAY_OF_MONTH, 1) }
+                                    val s = com.example.data.local.DailySummaryRollupEngine.startOfDayMillis(cal.timeInMillis)
+                                    val e = com.example.data.local.DailySummaryRollupEngine.endOfDayMillis()
+                                    onDateRangeChange(s, e)
                                 },
                                 label = { Text("هذا الشهر") },
                                 modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_date_month_chip")
@@ -845,7 +930,10 @@ fun InvoicesScreen(
                             item {
                                 FilterChip(
                                     selected = paymentMethodFilter == "ALL",
-                                    onClick = { paymentMethodFilter = "ALL" },
+                                    onClick = {
+                                        paymentMethodFilter = "ALL"
+                                        onPaymentFilterChange("ALL")
+                                    },
                                     label = { Text("كل طرق الدفع") },
                                     modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_all")
                                 )
@@ -853,7 +941,10 @@ fun InvoicesScreen(
                             item {
                                 FilterChip(
                                     selected = paymentMethodFilter == "CASH",
-                                    onClick = { paymentMethodFilter = "CASH" },
+                                    onClick = {
+                                        paymentMethodFilter = "CASH"
+                                        onPaymentFilterChange("CASH")
+                                    },
                                     label = { Text("نقدية") },
                                     modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_cash")
                                 )
@@ -861,7 +952,10 @@ fun InvoicesScreen(
                             item {
                                 FilterChip(
                                     selected = paymentMethodFilter == "CREDIT",
-                                    onClick = { paymentMethodFilter = "CREDIT" },
+                                    onClick = {
+                                        paymentMethodFilter = "CREDIT"
+                                        onPaymentFilterChange("CREDIT")
+                                    },
                                     label = { Text("آجلة") },
                                     modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_credit")
                                 )
@@ -869,7 +963,10 @@ fun InvoicesScreen(
                             item {
                                 FilterChip(
                                     selected = paymentMethodFilter == "PARTIAL",
-                                    onClick = { paymentMethodFilter = "PARTIAL" },
+                                    onClick = {
+                                        paymentMethodFilter = "PARTIAL"
+                                        onPaymentFilterChange("PARTIAL")
+                                    },
                                     label = { Text("جزئية") },
                                     modifier = Modifier.minimumInteractiveComponentSize().testTag("invoices_pay_partial")
                                 )
@@ -953,31 +1050,22 @@ fun InvoicesScreen(
                         }
                     } else {
                         item(key = "sales_summary_bar") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(12.dp),
+                            InvoiceTotalsSummaryCard(
+                                title = "فواتير المبيع",
+                                totalCount = if (uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.invoiceCount else filteredSales.size,
+                                loadedCount = filteredSales.size,
+                                totalUsd = if (uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.totalUsd else sumUsd,
+                                totalSyp = if (uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.totalSyp else sumSyp,
+                                paidUsd = if (uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.paidUsd else collectedUsd,
+                                remainingUsd = if (uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.remainingUsd else (sumUsd - collectedUsd).coerceAtLeast(0.0),
+                                profitUsd = if (canSeeProfit) (if (uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.profitUsd else realizedProfitUsd) else null,
+                                profitSyp = if (canSeeProfit) (if (uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.profitSyp else realizedProfitSyp) else null,
+                                prefs = prefs,
+                                accentColor = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
-                                    .fillMaxWidth()
                                     .padding(horizontal = 14.dp)
                                     .testTag("sales_filter_summary_bar")
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                    Text(
-                                        text = "عدد الفواتير: ${filteredSales.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(sumUsd, sumSyp, prefs.digitStyle)} • المحصل: ${NumberFormatter.formatCurrency(collectedUsd, CurrencyCode.USD, prefs.digitStyle)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (canSeeProfit && activeFiltered.isNotEmpty()) {
-                                        Text(
-                                            text = "الربح النقدي المحقق: ${NumberFormatter.formatDualCurrencyExact(realizedProfitUsd, realizedProfitSyp, prefs.digitStyle)}" +
-                                                if (expectedProfitUsd > 0.01) " • متوقع من الديون: ${NumberFormatter.formatCurrency(expectedProfitUsd, CurrencyCode.USD, prefs.digitStyle)}" else "",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ext.profit,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
+                            )
                         }
                         items(filteredSales, key = { it.id }) { inv ->
                             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -999,6 +1087,34 @@ fun InvoicesScreen(
                                 )
                             }
                         }
+                        if (uiState.salesFilteredTotal > 0) {
+                            item(key = "sales_pagination_footer") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "عرض ${uiState.salesInvoices.size} من أصل ${uiState.salesFilteredTotal} فاتورة",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (uiState.hasMoreSales) {
+                                        OutlinedButton(
+                                            onClick = onLoadMoreSales,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("invoices_load_more_sales_btn")
+                                        ) {
+                                            Text("تحميل 50 فاتورة إضافية", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 1 -> {
@@ -1017,22 +1133,23 @@ fun InvoicesScreen(
                     } else {
                         val totalPurUsd = filteredPurchases.sumOf { it.totalUsd }
                         val totalPurSyp = filteredPurchases.sumOf { it.totalUsd * it.exchangeRateAtCreation }
+                        val totalPurPaidUsd = filteredPurchases.sumOf { it.paidUsd }
+                        val totalPurRemUsd = filteredPurchases.sumOf { it.remainingUsd }
                         item(key = "purchases_summary_bar") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(12.dp),
+                            InvoiceTotalsSummaryCard(
+                                title = "فواتير الشراء",
+                                totalCount = if (uiState.purchaseTotals.invoiceCount > 0) uiState.purchaseTotals.invoiceCount else filteredPurchases.size,
+                                loadedCount = filteredPurchases.size,
+                                totalUsd = if (uiState.purchaseTotals.invoiceCount > 0) uiState.purchaseTotals.totalUsd else totalPurUsd,
+                                totalSyp = if (uiState.purchaseTotals.invoiceCount > 0) uiState.purchaseTotals.totalSyp else totalPurSyp,
+                                paidUsd = if (uiState.purchaseTotals.invoiceCount > 0) uiState.purchaseTotals.paidUsd else totalPurPaidUsd,
+                                remainingUsd = if (uiState.purchaseTotals.invoiceCount > 0) uiState.purchaseTotals.remainingUsd else totalPurRemUsd,
+                                prefs = prefs,
+                                accentColor = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier
-                                    .fillMaxWidth()
                                     .padding(horizontal = 14.dp)
                                     .testTag("purchases_filter_summary_bar")
-                            ) {
-                                Text(
-                                    text = "فواتير الشراء: ${filteredPurchases.size} • الإجمالي: ${NumberFormatter.formatDualCurrencyExact(totalPurUsd, totalPurSyp, prefs.digitStyle)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
+                            )
                         }
                         items(filteredPurchases, key = { it.id }) { inv ->
                             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -1041,6 +1158,34 @@ fun InvoicesScreen(
                                     prefs = prefs,
                                     onSharePdf = { onSharePurchasePdf(inv) }
                                 )
+                            }
+                        }
+                        if (uiState.purchaseFilteredTotal > 0) {
+                            item(key = "purchases_pagination_footer") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "عرض ${uiState.purchaseInvoices.size} من أصل ${uiState.purchaseFilteredTotal} فاتورة شراء",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (uiState.hasMorePurchases) {
+                                        OutlinedButton(
+                                            onClick = onLoadMorePurchases,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("invoices_load_more_purchases_btn")
+                                        ) {
+                                            Text("تحميل 50 فاتورة شراء إضافية", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1059,7 +1204,12 @@ fun InvoicesScreen(
                     } else {
                         items(returnsList, key = { it.id }) { ret ->
                             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
-                                ColorCodedReturnCard(ret = ret, prefs = prefs)
+                                ColorCodedReturnCard(
+                                    ret = ret,
+                                    prefs = prefs,
+                                    onPrintThermal = { onPrintReturnThermal(ret) },
+                                    onSharePdf = { onShareReturnPdf(ret) }
+                                )
                             }
                         }
                     }
@@ -1078,22 +1228,28 @@ fun InvoicesScreen(
                     } else {
                         val salesCount = unifiedEntries.count { it is UnifiedInvoiceEntry.Sale }
                         val purCount = unifiedEntries.count { it is UnifiedInvoiceEntry.Purchase }
+                        val allTotalCount = if (uiState.salesTotals.invoiceCount > 0 || uiState.purchaseTotals.invoiceCount > 0) {
+                            uiState.salesTotals.invoiceCount + uiState.purchaseTotals.invoiceCount
+                        } else {
+                            unifiedEntries.size
+                        }
                         item(key = "all_summary_bar") {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(12.dp),
+                            InvoiceTotalsSummaryCard(
+                                title = "إجمالي الفواتير",
+                                totalCount = allTotalCount,
+                                loadedCount = unifiedEntries.size,
+                                totalUsd = uiState.salesTotals.totalUsd + uiState.purchaseTotals.totalUsd,
+                                totalSyp = uiState.salesTotals.totalSyp + uiState.purchaseTotals.totalSyp,
+                                paidUsd = uiState.salesTotals.paidUsd + uiState.purchaseTotals.paidUsd,
+                                remainingUsd = uiState.salesTotals.remainingUsd + uiState.purchaseTotals.remainingUsd,
+                                profitUsd = if (canSeeProfit && uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.profitUsd else null,
+                                profitSyp = if (canSeeProfit && uiState.salesTotals.invoiceCount > 0) uiState.salesTotals.profitSyp else null,
+                                prefs = prefs,
+                                accentColor = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
-                                    .fillMaxWidth()
                                     .padding(horizontal = 14.dp)
                                     .testTag("all_invoices_summary_bar")
-                            ) {
-                                Text(
-                                    text = "الإجمالي: ${unifiedEntries.size} فاتورة ($salesCount بيع • $purCount شراء)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
+                            )
                         }
                         items(unifiedEntries, key = { it.stableKey }) { entry ->
                             Box(modifier = Modifier.padding(horizontal = 14.dp)) {
@@ -1121,6 +1277,35 @@ fun InvoicesScreen(
                                         prefs = prefs,
                                         onSharePdf = { onSharePurchasePdf(entry.invoice) }
                                     )
+                                }
+                            }
+                        }
+                        if (uiState.hasMoreSales || uiState.hasMorePurchases) {
+                            item(key = "all_pagination_footer") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "عرض ${uiState.salesInvoices.size}/${uiState.salesFilteredTotal} بيع • ${uiState.purchaseInvoices.size}/${uiState.purchaseFilteredTotal} شراء",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (uiState.hasMoreSales) onLoadMoreSales()
+                                            if (uiState.hasMorePurchases) onLoadMorePurchases()
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("invoices_load_more_all_btn")
+                                    ) {
+                                        Text("تحميل 50 فاتورة إضافية", fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -1285,131 +1470,16 @@ fun InvoicesScreen(
     }
 
     returnTargetSale?.let { inv ->
-        if (selectedSaleItems.isNotEmpty()) {
-            var selectedItemId by remember(inv.id, selectedSaleItems) {
-                mutableStateOf(selectedSaleItems.first().id)
-            }
-            val targetItem = selectedSaleItems.firstOrNull { it.id == selectedItemId } ?: selectedSaleItems.first()
-            val alreadyReturned = remember(uiState.returns, inv.id, targetItem.productId) {
-                uiState.returns
-                    .filter { !it.isDeleted && it.returnType == "SALE_RETURN" && it.originalInvoiceId == inv.id && it.productId == targetItem.productId }
-                    .sumOf { it.quantity }
-            }
-            val remainingReturnable = (targetItem.quantity - alreadyReturned).coerceAtLeast(0.0)
-            var qtyText by remember(targetItem.id, remainingReturnable) {
-                mutableStateOf(if (remainingReturnable >= 1.0) "1" else remainingReturnable.toString())
-            }
-            var reasonText by remember { mutableStateOf("") }
-            val parsedQty = qtyText.toDoubleOrNull() ?: 0.0
-            val qtyValid = parsedQty > 0.0 && parsedQty <= remainingReturnable + 0.0001
-
-            AlertDialog(
-                onDismissRequest = { returnTargetSale = null },
-                title = { Text("مرتجع من فاتورة #${inv.invoiceNumber}") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (selectedSaleItems.size > 1) {
-                            Text("اختر الصنف المراد إرجاعه:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(selectedSaleItems, key = { it.id }) { line ->
-                                    FilterChip(
-                                        selected = line.id == targetItem.id,
-                                        onClick = { selectedItemId = line.id },
-                                        label = { Text(line.productName) },
-                                        modifier = Modifier.testTag("return_item_${line.productId}")
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            "الصنف: ${targetItem.productName} • المباع: ${NumberFormatter.formatNumber(targetItem.quantity, 1, prefs.digitStyle)}" +
-                                if (alreadyReturned > 0.0) " • المرتجع سابقاً: ${NumberFormatter.formatNumber(alreadyReturned, 1, prefs.digitStyle)}" else ""
-                        )
-                        Text(
-                            "المتاح للإرجاع: ${NumberFormatter.formatNumber(remainingReturnable, 1, prefs.digitStyle)} ${targetItem.unitName} (تُخصم قيمته وربحه بالكامل)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        OutlinedTextField(
-                            value = qtyText,
-                            onValueChange = { qtyText = it },
-                            label = { Text("الكمية المرتجعة") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = qtyText.isNotBlank() && !qtyValid,
-                            modifier = Modifier.fillMaxWidth().testTag("return_qty_input")
-                        )
-                        OutlinedTextField(
-                            value = reasonText,
-                            onValueChange = { reasonText = it },
-                            label = { Text("سبب الإرجاع") },
-                            modifier = Modifier.fillMaxWidth().testTag("return_reason_input")
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            if (qtyValid) {
-                                onProcessReturn(true, inv.id, targetItem.productId, parsedQty, reasonText)
-                                returnTargetSale = null
-                            }
-                        },
-                        enabled = qtyValid,
-                        modifier = Modifier.testTag("return_confirm_btn")
-                    ) { Text("تثبيت المرتجع") }
-                },
-                dismissButton = { TextButton(onClick = { returnTargetSale = null }) { Text("إلغاء") } }
-            )
-        }
-    }
-}
-
-@Composable
-private fun InvoiceStatusCountChip(
-    label: String,
-    count: Int,
-    selected: Boolean,
-    accent: Color,
-    countTag: String,
-    chipTag: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) accent else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) accent else accent.copy(alpha = 0.42f)
-        ),
-        shadowElevation = if (selected) 2.dp else 0.dp,
-        modifier = Modifier
-            .widthIn(min = 72.dp)
-            .heightIn(min = 48.dp)
-            .testTag(chipTag)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelLarge,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.Black,
-                color = if (selected) Color.White else accent,
-                maxLines = 1,
-                modifier = Modifier.testTag(countTag)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                lineHeight = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = if (selected) Color.White.copy(alpha = 0.95f) else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-        }
+        InvoiceReturnDialog(
+            invoice = inv,
+            selectedSaleItems = selectedSaleItems,
+            returns = uiState.returns,
+            prefs = prefs,
+            onConfirm = { productId, qty, reason ->
+                onProcessReturn(true, inv.id, productId, qty, reason)
+                returnTargetSale = null
+            },
+            onDismiss = { returnTargetSale = null }
+        )
     }
 }

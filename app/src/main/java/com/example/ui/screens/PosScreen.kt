@@ -974,17 +974,34 @@ fun PosScreen(
             }
         }
 
-        // Below-cost alert
-        AnimatedVisibility(visible = uiState.belowCostWarningItems.isNotEmpty()) {
-            Surface(color = ext.lossContainer, modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Warning, contentDescription = null, tint = ext.loss, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "تنبيه: سعر البيع أقل من سعر الشراء لـ: ${uiState.belowCostWarningItems.joinToString("، ")}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ext.loss
-                    )
+        // Below-cost alert with exact loss calculation
+        val belowCostEval = remember(uiState.cart, uiState.currentExchangeRate) {
+            evaluateBelowCostCartItems(uiState.cart, uiState.currentExchangeRate)
+        }
+        AnimatedVisibility(visible = belowCostEval.hasBelowCostItems || uiState.belowCostWarningItems.isNotEmpty()) {
+            if (belowCostEval.hasBelowCostItems) {
+                BelowCostWarningBanner(
+                    evaluation = belowCostEval,
+                    prefs = prefs,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    testTag = "pos_below_cost_warning_banner"
+                )
+            } else {
+                Surface(
+                    color = ext.lossContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pos_below_cost_warning_banner")
+                ) {
+                    Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, tint = ext.loss, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "تنبيه: سعر البيع أقل من سعر الشراء لـ: ${uiState.belowCostWarningItems.joinToString("، ")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ext.loss
+                        )
+                    }
                 }
             }
         }

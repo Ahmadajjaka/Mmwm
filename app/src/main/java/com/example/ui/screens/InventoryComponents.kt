@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Rule
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Delete
@@ -318,7 +319,8 @@ internal fun ProductInventoryCard(
     onDelete: () -> Unit,
     onStocktake: () -> Unit,
     onShowMovements: () -> Unit,
-    onPrintQr: () -> Unit = {}
+    onPrintQr: () -> Unit = {},
+    onSuggestClearance: (() -> Unit)? = null
 ) {
     val ext = LocalMamoColors.current
     val effectiveThreshold = if (prefs.applyGlobalLowStockThreshold) prefs.lowStockThreshold else product.minAlertQuantity
@@ -474,6 +476,19 @@ internal fun ProductInventoryCard(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                if (canEdit && product.quantity > 0.0 && onSuggestClearance != null) {
+                    IconButton(
+                        onClick = onSuggestClearance,
+                        modifier = Modifier.testTag("product_clearance_btn_${product.id}")
+                    ) {
+                        Icon(
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = "تخفيض ذكي للبضاعة الراكدة",
+                            tint = HeroOrangeCta,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 if (product.internalCode.isNotBlank()) {
                     IconButton(
                         onClick = onPrintQr,

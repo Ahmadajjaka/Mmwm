@@ -14,6 +14,11 @@ import com.example.data.local.entity.OwnerWithdrawalEntity
 import com.example.data.local.entity.PaymentEntity
 import kotlinx.coroutines.flow.Flow
 
+data class AmountDailyRollupRow(
+    val dateKey: String,
+    val totalUsd: Double
+)
+
 @Dao
 interface FinanceDao {
     // Payments
@@ -169,4 +174,52 @@ interface FinanceDao {
 
     @Query("SELECT * FROM expenses WHERE isDeleted = 0 ORDER BY expenseDateAt DESC LIMIT :limit")
     suspend fun getRecentExpensesOnce(limit: Int): List<ExpenseEntity>
+
+    // Scalability v7: Rollup queries & streaming backup chunks
+    @Query("SELECT * FROM daily_summary WHERE isDeleted = 0 AND dateKey >= :startDateKey AND dateKey <= :endDateKey ORDER BY dateKey ASC")
+    suspend fun getDailySummariesBetweenOnce(startDateKey: String, endDateKey: String): List<DailySummaryEntity>
+
+    @Query("SELECT COALESCE(SUM(amountUsd), 0.0) FROM expenses WHERE isDeleted = 0 AND expenseDateAt >= :startMillis AND expenseDateAt <= :endMillis")
+    suspend fun getExpensesSumBetweenOnce(startMillis: Long, endMillis: Long): Double
+
+    @Query("SELECT COALESCE(SUM(amountUsd), 0.0) FROM owner_withdrawals WHERE isDeleted = 0 AND withdrawalDateAt >= :startMillis AND withdrawalDateAt <= :endMillis")
+    suspend fun getWithdrawalsSumBetweenOnce(startMillis: Long, endMillis: Long): Double
+
+    @Query(
+        """
+        SELECT
+            date(expenseDateAt / 1000, 'unixepoch', 'localtime') AS dateKey,
+            COALESCE(SUM(amountUsd), 0.0) AS totalUsd
+        FROM expenses
+        WHERE isDeleted = 0 AND expenseDateAt >= :startMillis AND expenseDateAt <= :endMillis
+        GROUP BY dateKey
+        ORDER BY dateKey ASC
+        """
+    )
+    suspend fun getExpensesDailyRollupRangeOnce(startMillis: Long, endMillis: Long): List<AmountDailyRollupRow>
+
+    @Query(
+        """
+        SELECT
+            date(withdrawalDateAt / 1000, 'unixepoch', 'localtime') AS dateKey,
+            COALESCE(SUM(amountUsd), 0.0) AS totalUsd
+        FROM owner_withdrawals
+        WHERE isDeleted = 0 AND withdrawalDateAt >= :startMillis AND withdrawalDateAt <= :endMillis
+        GROUP BY dateKey
+        ORDER BY dateKey ASC
+        """
+    )
+    suspend fun getWithdrawalsDailyRollupRangeOnce(startMillis: Long, endMillis: Long): List<AmountDailyRollupRow>
+
+    @Query("SELECT * FROM payments ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getPaymentsChunk(limit: Int, offset: Int): List<PaymentEntity>
+
+    @Query("SELECT * FROM debts ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getDebtsChunk(limit: Int, offset: Int): List<DebtEntity>
+
+    @Query("SELECT * FROM expenses ORDER BY expenseDateAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getExpensesChunk(limit: Int, offset: Int): List<ExpenseEntity>
+
+    @Query("SELECT * FROM owner_withdrawals ORDER BY withdrawalDateAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getWithdrawalsChunk(limit: Int, offset: Int): List<OwnerWithdrawalEntity>
 }

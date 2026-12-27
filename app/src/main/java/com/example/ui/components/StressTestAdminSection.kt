@@ -139,7 +139,7 @@ fun StressTestAdminSection(
                         )
                     }
                     Text(
-                        text = "الإجمالي الكلي في القاعدة: ${formatInt(uiState.counts.totalProductsInDb)} صنف • ${formatInt(uiState.counts.totalInvoicesInDb)} فاتورة • ${formatInt(uiState.counts.stressInvoiceItems)} بند اختبار",
+                        text = "الإجمالي الكلي في القاعدة: ${formatInt(uiState.counts.totalCategoriesInDb)} تصنيف (${formatInt(uiState.counts.stressCategories)} اختبار) • ${formatInt(uiState.counts.totalProductsInDb)} صنف • ${formatInt(uiState.counts.totalInvoicesInDb)} فاتورة",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -372,7 +372,7 @@ fun StressTestAdminSection(
             title = { Text("حذف بيانات الاختبار فقط؟", fontWeight = FontWeight.ExtraBold) },
             text = {
                 Text(
-                    "سيتم حذف ${formatInt(uiState.counts.stressProducts)} صنف اختبار و${formatInt(uiState.counts.stressInvoices)} فاتورة اختبار نهائياً، مع الإبقاء على بيانات المتجر الحقيقية كما هي."
+                    "سيتم حذف ${formatInt(uiState.counts.stressCategories)} تصنيف و${formatInt(uiState.counts.stressProducts)} صنف و${formatInt(uiState.counts.stressInvoices)} فاتورة اختبار نهائياً، مع الإبقاء على بيانات المتجر الحقيقية كما هي."
                 )
             },
             confirmButton = {
@@ -431,8 +431,14 @@ private fun StressBenchmarksCard(
                 BenchmarkRow("زمن الإدخال الكامل", String.format(Locale.US, "%.2f ثانية", benchmarks.insertDurationMs / 1000.0))
             }
             BenchmarkRow("استعلام عدّ الأصناف", "${benchmarks.productCountMs} ms")
-            BenchmarkRow("البحث عن «برغي» (${benchmarks.productsFoundInSearch} نتيجة)", "${benchmarks.productSearchMs} ms")
-            BenchmarkRow("جلب أحدث 100 فاتورة", "${benchmarks.recentInvoicesMs} ms")
+            BenchmarkRow("بحث LIKE عن «برغي» (${benchmarks.productsFoundInSearch} نتيجة)", "${benchmarks.productSearchMs} ms")
+            BenchmarkRow("بحث FTS4 فوري في الأصناف", "${benchmarks.ftsProductSearchMs} ms")
+            BenchmarkRow("بحث FTS4 فوري في التصنيفات", "${benchmarks.ftsCategorySearchMs} ms")
+            BenchmarkRow("بحث FTS4 فوري في الفواتير", "${benchmarks.ftsInvoiceSearchMs} ms")
+            BenchmarkRow("صفحة التصنيفات (60 تصنيف)", "${benchmarks.pagedCategoriesMs} ms")
+            BenchmarkRow("صفحة الفواتير (50 فاتورة)", "${benchmarks.recentInvoicesMs} ms")
+            BenchmarkRow("بناء الملخصات اليومية (Rollup)", "${benchmarks.rollupBuildMs} ms")
+            BenchmarkRow("ملخص الرئيسية المدمج (ماضي + يوم)", "${benchmarks.mergedDashboardMs} ms")
             BenchmarkRow("جمع إجمالي المبيعات", "${benchmarks.invoiceSumMs} ms")
             HorizontalDivider()
             BenchmarkRow("حجم قاعدة البيانات", formatMb(benchmarks.dbSizeBytes))

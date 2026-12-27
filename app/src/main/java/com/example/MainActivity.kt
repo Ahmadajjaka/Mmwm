@@ -1688,7 +1688,10 @@ private fun MainAppShell(
                                 } else {
                                     invVm.printBarcodePriceLabelThermal(prod, 1)
                                 }
-                            }
+                            },
+                            onCategorySearchChange = { invVm.setCategorySearchQuery(it) },
+                            onLoadMoreCategories = { invVm.loadMoreCategories() },
+                            suppliers = backofficeState.suppliers
                         )
                         MainTab.POS -> PosScreen(
                             uiState = posState,
@@ -1758,6 +1761,12 @@ private fun MainAppShell(
                             onShareInvoicesOnlyJson = { portabilityVm.shareInvoicesOnlyJson() },
                             onExportCatalogOnlySaf = { portabilityVm.exportCatalogOnlyJsonToSaf(it) },
                             onShareCatalogOnlyJson = { portabilityVm.shareCatalogOnlyJson() },
+                            onSearchQueryChange = { backofficeVm.setInvoiceSearchQuery(it) },
+                            onPaymentFilterChange = { backofficeVm.setInvoicePaymentFilter(it) },
+                            onStatusFilterChange = { backofficeVm.setInvoiceStatusFilter(it) },
+                            onDateRangeChange = { s, e -> backofficeVm.setInvoiceDateRange(s, e) },
+                            onLoadMoreSales = { backofficeVm.loadMoreSalesInvoices() },
+                            onLoadMorePurchases = { backofficeVm.loadMorePurchaseInvoices() },
                             onInspectInvoicesOnlyUri = { portabilityVm.inspectInvoicesOnlyFile(it) },
                             onConfirmInvoicesOnlyImport = { portabilityVm.confirmInvoicesOnlyImport(it) },
                             onClearInvoicesInspection = { portabilityVm.clearInspectedInvoicesBundle() },
@@ -1765,6 +1774,12 @@ private fun MainAppShell(
                                 posVm.loadInvoiceForRepeat(inv, items) {
                                     selectedTab = MainTab.POS
                                 }
+                            },
+                            onPrintReturnThermal = { ret ->
+                                runWithBluetoothPrintPermission { backofficeVm.printThermalReturnReceipt(ret) }
+                            },
+                            onShareReturnPdf = { ret ->
+                                backofficeVm.shareReturnReceiptPdf(ret)
                             }
                         )
                         MainTab.MORE -> {

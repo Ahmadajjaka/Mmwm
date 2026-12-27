@@ -157,6 +157,121 @@ class TransactionRepository @Inject constructor(
     val stocktakeSessions: Flow<List<StocktakeSessionEntity>> = comprehensiveDao.observeStocktakeSessions()
     val otherAssets: Flow<List<OtherAssetEntity>> = comprehensiveDao.observeOtherAssets()
     val monthlyArchives: Flow<List<MonthlyReportArchiveEntity>> = comprehensiveDao.observeMonthlyArchives()
+    val dailySummaries = financeDao.observeDailySummaries()
+
+    fun observeRecentSalesInvoicesSince(startMillis: Long, limit: Int = 1000): Flow<List<SalesInvoiceEntity>> =
+        invoiceDao.observeRecentSalesInvoicesSince(startMillis, limit)
+
+    fun observeRecentSalesInvoiceItemsSince(startMillis: Long, limit: Int = 3000): Flow<List<SalesInvoiceItemEntity>> =
+        invoiceDao.observeRecentSalesInvoiceItemsSince(startMillis, limit)
+
+    fun observeSalesInvoicesPaged(
+        query: String,
+        paymentMethod: String = "ALL",
+        statusFilter: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L,
+        limit: Int = 50
+    ): Flow<List<SalesInvoiceEntity>> = invoiceDao.observeSalesInvoicesPaged(
+        query = query.trim(),
+        paymentMethod = paymentMethod,
+        statusFilter = statusFilter,
+        startMillis = startMillis,
+        endMillis = endMillis,
+        limit = limit.coerceAtLeast(10)
+    )
+
+    fun observeFilteredSalesInvoicesCount(
+        query: String,
+        paymentMethod: String = "ALL",
+        statusFilter: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L
+    ): Flow<Int> = invoiceDao.observeFilteredSalesInvoicesCount(
+        query = query.trim(),
+        paymentMethod = paymentMethod,
+        statusFilter = statusFilter,
+        startMillis = startMillis,
+        endMillis = endMillis
+    )
+
+    fun observePurchaseInvoicesPaged(
+        query: String,
+        statusFilter: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L,
+        limit: Int = 50
+    ): Flow<List<PurchaseInvoiceEntity>> = invoiceDao.observePurchaseInvoicesPaged(
+        query = query.trim(),
+        statusFilter = statusFilter,
+        startMillis = startMillis,
+        endMillis = endMillis,
+        limit = limit.coerceAtLeast(10)
+    )
+
+    fun observeFilteredPurchaseInvoicesCount(
+        query: String,
+        statusFilter: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L
+    ): Flow<Int> = invoiceDao.observeFilteredPurchaseInvoicesCount(
+        query = query.trim(),
+        statusFilter = statusFilter,
+        startMillis = startMillis,
+        endMillis = endMillis
+    )
+
+    fun observeFilteredSalesInvoicesTotals(
+        query: String,
+        paymentMethod: String = "ALL",
+        statusFilter: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L
+    ) = invoiceDao.observeFilteredSalesInvoicesTotals(
+        query = query.trim(),
+        paymentMethod = paymentMethod,
+        statusFilter = statusFilter,
+        startMillis = startMillis,
+        endMillis = endMillis
+    )
+
+    fun observeFilteredPurchaseInvoicesTotals(
+        query: String,
+        statusFilter: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L
+    ) = invoiceDao.observeFilteredPurchaseInvoicesTotals(
+        query = query.trim(),
+        statusFilter = statusFilter,
+        startMillis = startMillis,
+        endMillis = endMillis
+    )
+
+    fun observeSalesRangeSummary(startMillis: Long, endMillis: Long) =
+        invoiceDao.observeSalesRangeSummary(startMillis, endMillis)
+
+    fun observeSaleReturnsSum(startMillis: Long, endMillis: Long, fallbackRate: Double) =
+        invoiceDao.observeSaleReturnsSum(startMillis, endMillis, fallbackRate)
+
+    suspend fun searchSalesInvoicesFtsOnce(rawQuery: String, limit: Int = 50): List<SalesInvoiceEntity> {
+        val matchQuery = com.example.data.local.FtsQueryBuilder.buildPrefixMatchQuery(rawQuery)
+            ?: return invoiceDao.getRecentSalesInvoicesOnce(limit)
+        return runCatching {
+            val sql = androidx.sqlite.db.SimpleSQLiteQuery(
+                """
+                SELECT s.* FROM sales_invoices s
+                INNER JOIN sales_invoices_fts f ON f.invoiceId = s.id
+                WHERE s.isDeleted = 0 AND sales_invoices_fts MATCH ?
+                ORDER BY s.createdAt DESC
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf<Any>(matchQuery, limit)
+            )
+            invoiceDao.searchSalesInvoicesByRawQuery(sql)
+        }.getOrElse {
+            invoiceDao.searchSalesInvoicesOnce(rawQuery.trim(), limit)
+        }
+    }
 
     suspend fun getSalesInvoiceById(invoiceId: String): SalesInvoiceEntity? =
         invoiceDao.getSalesInvoiceById(invoiceId)

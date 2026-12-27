@@ -41,8 +41,10 @@ import com.example.data.local.entity.ExpenseEntity
 import com.example.data.local.entity.OwnerWithdrawalEntity
 import com.example.data.local.entity.SalesInvoiceEntity
 import com.example.data.preferences.AppPreferences
+import com.example.domain.engine.CurrencyConverter
 import com.example.domain.engine.NumberFormatter
 import com.example.domain.model.CurrencyCode
+import com.example.domain.model.SaleCartItem
 import com.example.ui.theme.LocalMamoColors
 
 enum class CreditLimitLevel {
@@ -391,3 +393,99 @@ private fun ClosingMetricRow(
         )
     }
 }
+
+data class BelowCostLineItem(
+    val productId: String,
+    val productName: String,
+    val unitSellUsd: Double,
+    val unitCostUsd: Double,
+    val lineLossUsd: Double
+)
+
+data class BelowCostEvaluation(
+    val items: List<BelowCostLineItem>,
+    val totalLossUsd: Double
+) {
+    val hasBelowCostItems: Boolean get() = items.isNotEmpty()
+}
+
+fun evaluateBelowCostCartItems(
+    cart: List<SaleCartItem>,
+    exchangeRate: Double
+): BelowCostEvaluation {
+    val safeRate = if (exchangeRate > 0.0) exchangeRate else 13500.0
+    val flagged = mutableListOf<BelowCostLineItem>()
+    for (item in cart) {
+        if (item.costPriceInUsd <= 0.0001 || item.quantity <= 0.0) continue
+        val effectiveUnitSell = if (item.discountAmount > 0.0) {
+            (item.unitPrice - item.discountAmount / item.quantity).coerceAtLeast(0.0)
+        } else {
+            item.unitPrice
+        }
+        val unitSellUsd = CurrencyConverter.toUsd(effectiveUnitSell, item.priceCurrency, safeRate)
+        if (unitSellUsd < item.costPriceInUsd - 0.005) {
+            val lossUsd = (item.costPriceInUsd - unitSellUsd) * item.quantity
+            flagged += BelowCostLineItem(
+                productId = item.productId,
+                productName = item.productName,
+                unitSellUsd = unitSellUsd,
+                unitCostUsd = item.costPriceInUsd,
+                lineLossUsd = lossUsd
+            )
+        }
+    }
+    return BelowCostEvaluation(
+        items = flagged,
+        totalLossUsd = flagged.sumOf { it.lineLossUsd }
+    )
+}
+
+@Composable
+fun BelowCostWarningBanner(
+    evaluation: BelowCostEvaluation,
+    prefs: AppPreferences,
+    modifier: Modifier = Modifier,
+    testTag: String = "pos_below_cost_warning_banner"
+) {
+    if (!evaluation.hasBelowCostItems) return
+    val ext = LocalMamoColors.current
+    val namesText = evaluation.items.joinToString("، ") { it.productName }
+    val lossText = NumberFormatter.formatCurrency(evaluation.totalLossUsd, CurrencyCode.USD, prefs.digitStyle)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ext.lossContainer,
+        border = BorderStroke(1.dp, ext.loss.copy(alpha = 0.6f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = "تحذير البيع بأقل من سعر الشراء",
+                tint = ext.loss,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "تنبيه فوري: بيع بأقل من سعر الشراء (خسارة تقديرية $lossText)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ext.loss
+                )
+                Text(
+                    text = "الأصناف: $namesText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.loss.copy(alpha = 0.9f)
+                )
+            }
+        }
+    }
+}
+

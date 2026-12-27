@@ -2,8 +2,10 @@ package com.example.data.local.dao
 
 import androidx.room.Dao
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Update
 import androidx.room.Upsert
+import androidx.sqlite.db.SupportSQLiteQuery
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ExchangeRateEntity
 import com.example.data.local.entity.ProductEntity
@@ -484,4 +486,62 @@ interface InventoryDao {
 
     @Query("DELETE FROM categories WHERE createdBy = :creatorTag")
     suspend fun deleteCategoriesByCreator(creatorTag: String): Int
+
+    // Scalability v7: Category pagination & counts (5,000+ categories)
+    @Query("SELECT COUNT(*) FROM categories WHERE isDeleted = 0")
+    fun observeActiveCategoryCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM categories WHERE isDeleted = 0")
+    suspend fun getActiveCategoryCountOnce(): Int
+
+    @Query("SELECT COUNT(*) FROM categories WHERE createdBy = :creatorTag")
+    suspend fun countCategoriesByCreator(creatorTag: String): Int
+
+    @Query(
+        """
+        SELECT * FROM categories
+        WHERE isDeleted = 0
+          AND (:query = '' OR name LIKE '%' || :query || '%')
+        ORDER BY sortOrder ASC, name ASC
+        LIMIT :limit
+        """
+    )
+    fun observeCategoriesPaged(query: String, limit: Int): Flow<List<CategoryEntity>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM categories
+        WHERE isDeleted = 0
+          AND (:query = '' OR name LIKE '%' || :query || '%')
+        """
+    )
+    fun observeFilteredCategoriesCount(query: String): Flow<Int>
+
+    @Query(
+        """
+        SELECT * FROM categories
+        WHERE isDeleted = 0
+          AND (:query = '' OR name LIKE '%' || :query || '%')
+        ORDER BY sortOrder ASC, name ASC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun getCategoriesPagedOnce(query: String, limit: Int, offset: Int): List<CategoryEntity>
+
+    // Streaming backup chunk queries
+    @Query("SELECT * FROM categories ORDER BY sortOrder ASC, name ASC LIMIT :limit OFFSET :offset")
+    suspend fun getCategoriesChunk(limit: Int, offset: Int): List<CategoryEntity>
+
+    @Query("SELECT * FROM product_prices ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getPriceHistoriesChunk(limit: Int, offset: Int): List<ProductPriceEntity>
+
+    @Query("SELECT * FROM stock_movements ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getMovementsChunk(limit: Int, offset: Int): List<StockMovementEntity>
+
+    // Parameterized FTS4 search hooks
+    @RawQuery
+    suspend fun searchProductsByRawQuery(query: SupportSQLiteQuery): List<ProductEntity>
+
+    @RawQuery
+    suspend fun searchCategoriesByRawQuery(query: SupportSQLiteQuery): List<CategoryEntity>
 }

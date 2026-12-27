@@ -289,4 +289,103 @@ object LocalPriceSuggestionEngine {
     }
 
     private fun String.containsAny(vararg words: String): Boolean = words.any { this.contains(it) }
+
+    fun suggestClearanceDiscount(
+        product: ProductEntity,
+        nowMillis: Long = System.currentTimeMillis(),
+        exchangeRate: Double = 13500.0,
+        profitFormulaMode: ProfitFormulaMode = ProfitFormulaMode.MARKUP_ON_COST
+    ): ClearanceDiscountSuggestion? {
+        if (product.quantity <= 0.0 || product.retailPrice <= 0.0) return null
+        val safeRate = if (exchangeRate > 0.0) exchangeRate else 13500.0
+        val retailCurr = CurrencyCode.fromCode(product.retailCurrency)
+        val costCurr = CurrencyCode.fromCode(product.purchaseCurrency)
+        val costInRetail = CurrencyConverter.convert(product.purchasePrice, costCurr, retailCurr, safeRate)
+        val currentRetail = product.retailPrice
+        val refTime = product.lastSoldAt ?: product.createdAt
+        val daysIdle = ((nowMillis - refTime).coerceAtLeast(0L) / (24L * 60L * 60L * 1000L)).toInt()
+        val tiedUpCapitalUsd = CurrencyConverter.toUsd(costInRetail * product.quantity, retailCurr, safeRate)
+
+        val urgencyLabel = when {
+            daysIdle >= 90 -> "ركود مرتفع جداً (+90 يوم)"
+            daysIdle >= 45 -> "ركود متوسط (+45 يوم)"
+            daysIdle >= 21 -> "حركة بطيئة (+21 يوم)"
+            else -> "تنشيط مبيعات اختياري"
+        }
+
+        val baseDiscount = when {
+            daysIdle >= 90 -> 25.0
+            daysIdle >= 45 -> 15.0
+            daysIdle >= 21 -> 10.0
+            else -> 7.0
+        }
+
+        val tierConfigs = listOf(
+            Triple("GENTLE", "تخفيض لطيف", (baseDiscount * 0.6).coerceIn(5.0, 20.0)),
+            Triple("BALANCED", "تصفية سريعة (موصى)", baseDiscount.coerceIn(10.0, 35.0)),
+            Triple("AT_COST", "تصفية عند التكلفة", -1.0)
+        )
+
+        val tiers = tierConfigs.map { (id, label, pct) ->
+            val rawPrice = if (pct < 0.0 && costInRetail > 0.0) {
+                costInRetail * 1.02 // minimal buffer for break-even
+            } else {
+                val discPct = pct.coerceIn(5.0, 45.0)
+                val target = currentRetail * (1.0 - discPct / 100.0)
+                if (costInRetail > 0.0) target.coerceAtLeast(costInRetail * 1.02) else target
+            }
+            val rounded = smartMarketRound(rawPrice, retailCurr).coerceAtMost(currentRetail)
+            val effectiveDiscPct = if (currentRetail > 0.0) {
+                ((currentRetail - rounded) / currentRetail * 100.0).coerceAtLeast(0.0)
+            } else {
+                0.0
+            }
+            val costUsd = CurrencyConverter.toUsd(costInRetail, retailCurr, safeRate)
+            val newPriceUsd = CurrencyConverter.toUsd(rounded, retailCurr, safeRate)
+            val profitUsdPerUnit = newPriceUsd - costUsd
+            val expectedCashRecoveryUsd = newPriceUsd * product.quantity
+            ClearanceDiscountTier(
+                id = id,
+                labelAr = label,
+                suggestedRetailPrice = rounded,
+                discountPercent = effectiveDiscPct,
+                marginPercent = if (costUsd > 0.0) ProfitEngine.calculateProfitPercent(costUsd, newPriceUsd, profitFormulaMode) else 0.0,
+                expectedCashRecoveryUsd = expectedCashRecoveryUsd,
+                expectedProfitUsd = profitUsdPerUnit * product.quantity
+            )
+        }
+
+        val reason = "الصنف غير مباع منذ $daysIdle يوماً ورأس المال المجمّد يقارب ${String.format(Locale.US, "%.2f", tiedUpCapitalUsd)} $. تم اقتراح نسب التخفيض مع حماية سعر التكلفة لتجنب الخسارة."
+
+        return ClearanceDiscountSuggestion(
+            daysIdle = daysIdle,
+            tiedUpCapitalUsd = tiedUpCapitalUsd,
+            urgencyLabelAr = urgencyLabel,
+            reasonAr = reason,
+            recommendedTierId = "BALANCED",
+            tiers = tiers
+        )
+    }
+}
+
+data class ClearanceDiscountTier(
+    val id: String,
+    val labelAr: String,
+    val suggestedRetailPrice: Double,
+    val discountPercent: Double,
+    val marginPercent: Double,
+    val expectedCashRecoveryUsd: Double,
+    val expectedProfitUsd: Double
+)
+
+data class ClearanceDiscountSuggestion(
+    val daysIdle: Int,
+    val tiedUpCapitalUsd: Double,
+    val urgencyLabelAr: String,
+    val reasonAr: String,
+    val recommendedTierId: String,
+    val tiers: List<ClearanceDiscountTier>
+) {
+    val recommended: ClearanceDiscountTier
+        get() = tiers.firstOrNull { it.id == recommendedTierId } ?: tiers.first()
 }

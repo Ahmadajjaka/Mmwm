@@ -69,7 +69,7 @@ class StressTestViewModel @Inject constructor(
                     isRunning = true,
                     statusMessage = null,
                     errorMessage = null,
-                    progress = StressTestProgress("جاري التحضير...", 0, preset.productCount + preset.invoiceCount)
+                    progress = StressTestProgress("جاري التحضير...", 0, preset.categoryCount + preset.productCount + preset.invoiceCount)
                 )
             }
             try {
@@ -83,7 +83,7 @@ class StressTestViewModel @Inject constructor(
                         progress = null,
                         benchmarks = results,
                         counts = updatedCounts,
-                        statusMessage = "اكتمل اختبار التحمل بنجاح (${preset.productCount} صنف و${preset.invoiceCount} فاتورة)."
+                        statusMessage = "اكتمل اختبار التحمل بنجاح (${preset.categoryCount} تصنيف، ${preset.productCount} صنف و${preset.invoiceCount} فاتورة)."
                     )
                 }
             } catch (_: CancellationException) {
