@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,7 +33,9 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +57,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
+import java.util.Calendar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -101,6 +106,9 @@ fun CashLedgerAndExpensesScreen(
     var showExpenseDialog by remember { mutableStateOf(false) }
     var showWithdrawalDialog by remember { mutableStateOf(false) }
     var showCapitalDialog by remember { mutableStateOf(false) }
+    var expenseSearchQuery by remember { mutableStateOf("") }
+    var selectedExpenseCategory by remember { mutableStateOf<String?>(null) }
+    var expenseCurrentMonthOnly by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -172,31 +180,228 @@ fun CashLedgerAndExpensesScreen(
                     }
                 }
                 1 -> {
-                    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val monthStartMs = remember {
+                        Calendar.getInstance().apply {
+                            set(Calendar.DAY_OF_MONTH, 1)
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                    }
+                    val currentMonthExpenses by remember(uiState.expenses, monthStartMs) {
+                        derivedStateOf { uiState.expenses.filter { it.expenseDateAt >= monthStartMs } }
+                    }
+                    val monthTotalUsd = remember(currentMonthExpenses) {
+                        currentMonthExpenses.sumOf { it.amountUsd }
+                    }
+                    val topCategoryEntry = remember(currentMonthExpenses) {
+                        currentMonthExpenses
+                            .groupBy { it.category }
+                            .mapValues { (_, list) -> list.sumOf { it.amountUsd } }
+                            .maxByOrNull { it.value }
+                    }
+                    val availableCategories = remember(uiState.expenses) {
+                        (uiState.expenses.map { it.category } + MoneyOutflowCategories.ALL)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                    }
+                    val filteredExpenses by remember(
+                        uiState.expenses,
+                        expenseSearchQuery,
+                        selectedExpenseCategory,
+                        expenseCurrentMonthOnly,
+                        monthStartMs
+                    ) {
+                        derivedStateOf {
+                            val q = expenseSearchQuery.trim()
+                            uiState.expenses.filter { exp ->
+                                val matchesMonth = !expenseCurrentMonthOnly || exp.expenseDateAt >= monthStartMs
+                                val matchesCategory = selectedExpenseCategory == null || exp.category == selectedExpenseCategory
+                                val matchesQuery = q.isEmpty() ||
+                                    exp.category.contains(q, ignoreCase = true) ||
+                                    exp.note.orEmpty().contains(q, ignoreCase = true) ||
+                                    exp.recordedByName.orEmpty().contains(q, ignoreCase = true)
+                                matchesMonth && matchesCategory && matchesQuery
+                            }
+                        }
+                    }
+                    val filteredTotalUsd = remember(filteredExpenses) {
+                        filteredExpenses.sumOf { it.amountUsd }
+                    }
+
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         item {
                             Button(
                                 onClick = { showExpenseDialog = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("add_expense_btn")
                             ) {
                                 Icon(Icons.Filled.Add, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text("تسجيل مصروف / خسارة")
                             }
                         }
-                        items(uiState.expenses, key = { it.id }) { exp ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Row(modifier = Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Column {
-                                        Text(exp.category, fontWeight = FontWeight.Bold)
-                                        exp.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                                        Text(NumberFormatter.formatDateTime(exp.expenseDateAt, prefs.digitStyle), style = MaterialTheme.typography.labelSmall)
-                                    }
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth().testTag("expenses_monthly_summary_card"),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     Text(
-                                        NumberFormatter.formatCurrency(exp.amountUsd, CurrencyCode.USD, prefs.digitStyle),
-                                        color = ext.loss,
+                                        "ملخص مصروفات هذا الشهر",
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            NumberFormatter.formatCurrency(monthTotalUsd, CurrencyCode.USD, prefs.digitStyle),
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ext.loss
+                                        )
+                                        Text(
+                                            "${currentMonthExpenses.size} عملية",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (topCategoryEntry != null) {
+                                        Text(
+                                            "الأعلى صرفاً: ${topCategoryEntry.key} (${NumberFormatter.formatCurrency(topCategoryEntry.value, CurrencyCode.USD, prefs.digitStyle)})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        Text(
+                                            "لا توجد مصروفات مسجلة لهذا الشهر بعد.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            OutlinedTextField(
+                                value = expenseSearchQuery,
+                                onValueChange = { expenseSearchQuery = it },
+                                modifier = Modifier.fillMaxWidth().testTag("expense_search_input"),
+                                placeholder = { Text("بحث في التصنيف أو الملاحظة أو الموظف...") },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (expenseSearchQuery.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { expenseSearchQuery = "" },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                        }
+                        item {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = expenseCurrentMonthOnly,
+                                        onClick = { expenseCurrentMonthOnly = !expenseCurrentMonthOnly },
+                                        label = { Text("هذا الشهر فقط") },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("expense_cat_chip_current_month")
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = selectedExpenseCategory == null,
+                                        onClick = { selectedExpenseCategory = null },
+                                        label = { Text("الكل") },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("expense_cat_chip_all")
+                                    )
+                                }
+                                items(availableCategories, key = { it }) { cat ->
+                                    FilterChip(
+                                        selected = selectedExpenseCategory == cat,
+                                        onClick = {
+                                            selectedExpenseCategory = if (selectedExpenseCategory == cat) null else cat
+                                        },
+                                        label = { Text(cat, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("expense_cat_chip_$cat")
+                                    )
+                                }
+                            }
+                        }
+                        if (filteredExpenses.isNotEmpty() &&
+                            (expenseSearchQuery.isNotBlank() || selectedExpenseCategory != null || expenseCurrentMonthOnly)
+                        ) {
+                            item {
+                                Text(
+                                    "النتائج: ${filteredExpenses.size} • الإجمالي: ${NumberFormatter.formatCurrency(filteredTotalUsd, CurrencyCode.USD, prefs.digitStyle)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        if (filteredExpenses.isEmpty()) {
+                            item {
+                                EmptyStateView(
+                                    icon = Icons.Filled.Search,
+                                    title = "لا توجد مصروفات مطابقة",
+                                    subtitle = "جرّب تغيير البحث أو إزالة الفلاتر لعرض جميع السجلات."
+                                )
+                            }
+                        } else {
+                            items(filteredExpenses, key = { it.id }) { exp ->
+                                Card(modifier = Modifier.fillMaxWidth().testTag("expense_row_${exp.id}")) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(exp.category, fontWeight = FontWeight.Bold)
+                                            exp.note?.takeIf { it.isNotBlank() }?.let {
+                                                Text(it, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            val meta = buildString {
+                                                append(NumberFormatter.formatDateTime(exp.expenseDateAt, prefs.digitStyle))
+                                                if (!exp.recordedByName.isNullOrBlank()) {
+                                                    append(" • ")
+                                                    append(exp.recordedByName)
+                                                }
+                                            }
+                                            Text(
+                                                meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            NumberFormatter.formatCurrency(exp.amountUsd, CurrencyCode.USD, prefs.digitStyle),
+                                            color = ext.loss,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -457,16 +457,35 @@ fun ComprehensiveReportsScreen(
                         )
                         else -> item(key = "tab_content_$selectedTabIndex") {
                             when (selectedTabIndex) {
-                                0 -> ExecutiveKpiDashboardSection(
-                                    report = report,
-                                    digitStyle = state.preferences.digitStyle,
-                                    canViewProfits = state.canViewProfits || state.isAdmin,
-                                    canViewCostPrice = state.canViewCostPrice || state.isAdmin,
-                                    onKpiClick = { viewModel.openKpiDrillDown(it) },
-                                    salesInvoices = state.periodSalesInvoices,
-                                    onOpenSaleInvoice = { viewModel.openSaleInvoiceDetails(it) },
-                                    onOpenSalesTab = { selectedTabIndex = 1 }
-                                )
+                                0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    ExecutiveKpiDashboardSection(
+                                        report = report,
+                                        digitStyle = state.preferences.digitStyle,
+                                        canViewProfits = state.canViewProfits || state.isAdmin,
+                                        canViewCostPrice = state.canViewCostPrice || state.isAdmin,
+                                        onKpiClick = { viewModel.openKpiDrillDown(it) },
+                                        salesInvoices = state.periodSalesInvoices,
+                                        onOpenSaleInvoice = { viewModel.openSaleInvoiceDetails(it) },
+                                        onOpenSalesTab = { selectedTabIndex = 1 }
+                                    )
+                                    state.monthOverMonth?.let { mom ->
+                                        MonthOverMonthComparisonCard(
+                                            comparison = mom,
+                                            digitStyle = state.preferences.digitStyle,
+                                            canViewProfits = state.canViewProfits || state.isAdmin
+                                        )
+                                    }
+                                    DebtAgingReportCard(
+                                        summary = state.debtAging,
+                                        digitStyle = state.preferences.digitStyle,
+                                        storeName = state.preferences.storeName,
+                                        storePhone = state.preferences.storePhone
+                                    )
+                                    TopSuppliersSummaryCard(
+                                        suppliers = state.topSuppliers,
+                                        digitStyle = state.preferences.digitStyle
+                                    )
+                                }
                                 1 -> SalesReportSection(
                                     report = report,
                                     salesInvoices = state.periodSalesInvoices,

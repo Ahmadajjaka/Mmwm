@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.example.data.backup.BackupManager
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.ProductEntity
@@ -107,11 +108,27 @@ data class StressTestProgress(
  * so the owner can benchmark real SQLite/Room performance without touching real store data.
  */
 @Singleton
-class StressTestManager @Inject constructor(
+class StressTestManager private constructor(
     private val database: MamoDatabase,
     private val dailySummaryRollupEngine: DailySummaryRollupEngine,
-    @ApplicationContext private val context: Context
+    private val context: Context,
+    private val backupManager: BackupManager?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit
 ) {
+    @Inject
+    constructor(
+        database: MamoDatabase,
+        dailySummaryRollupEngine: DailySummaryRollupEngine,
+        @ApplicationContext context: Context,
+        backupManager: BackupManager
+    ) : this(database, dailySummaryRollupEngine, context, backupManager, Unit)
+
+    constructor(
+        database: MamoDatabase,
+        dailySummaryRollupEngine: DailySummaryRollupEngine,
+        context: Context
+    ) : this(database, dailySummaryRollupEngine, context, null, Unit)
+
     private val inventoryDao get() = database.inventoryDao()
     private val partyDao get() = database.partyDao()
     private val invoiceDao get() = database.invoiceDao()
@@ -341,9 +358,14 @@ class StressTestManager @Inject constructor(
     suspend fun clearStressTestData(
         onProgress: ((StressTestProgress) -> Unit)? = null
     ): StressTestCounts = withContext(Dispatchers.IO) {
-        onProgress?.invoke(StressTestProgress("جاري حذف بيانات الاختبار فقط...", 0, 1))
+        val current = getCurrentCounts()
+        if (current.hasStressData && backupManager != null) {
+            onProgress?.invoke(StressTestProgress("جاري أخذ نسخة أمان تلقائية قبل الحذف...", 0, 2))
+            backupManager.createSafetySnapshot("MAMO_SAFETY_PRE_CLEAR_STRESS").getOrThrow()
+        }
+        onProgress?.invoke(StressTestProgress("جاري حذف بيانات الاختبار فقط...", 1, 2))
         clearStressDataInternal()
-        onProgress?.invoke(StressTestProgress("تم الحذف بنجاح", 1, 1))
+        onProgress?.invoke(StressTestProgress("تم الحذف بنجاح", 2, 2))
         getCurrentCounts()
     }
 

@@ -26,10 +26,17 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -439,3 +446,88 @@ internal fun QuickSaleWhiteBgThumb(
         }
     }
 }
+
+@Composable
+internal fun QuickSaleBottomActionBar(
+    isSubmitting: Boolean,
+    onDismiss: () -> Unit,
+    onThermalPrint: () -> Unit,
+    onSharePdf: () -> Unit,
+    onConfirmSale: () -> Unit
+) {
+    Surface(
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            HorizontalDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .minimumInteractiveComponentSize()
+                ) { Text("إلغاء", maxLines = 1) }
+
+                OutlinedButton(
+                    enabled = !isSubmitting,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    onClick = onThermalPrint,
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("quick_sale_thermal_print_btn")
+                ) {
+                    Icon(Icons.Filled.Print, contentDescription = "طباعة حرارية", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("حراري", maxLines = 1)
+                }
+
+                OutlinedButton(
+                    enabled = !isSubmitting,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    onClick = onSharePdf,
+                    modifier = Modifier
+                        .height(50.dp)
+                        .testTag("quick_sale_pdf_btn")
+                ) {
+                    Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("PDF", maxLines = 1)
+                }
+
+                Button(
+                    enabled = !isSubmitting,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    onClick = onConfirmSale,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .testTag("quick_sale_confirm_btn")
+                ) {
+                    Text(
+                        "إتمام الفاتورة",
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+

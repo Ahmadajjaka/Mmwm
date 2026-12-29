@@ -8,6 +8,7 @@ import com.example.core.printing.EscPosPrinterManager
 import com.example.core.printing.PdfInvoiceGenerator
 import com.example.core.printing.QrCodeGenerator
 import com.example.core.printing.QrLabelPrintItem
+import com.example.data.backup.BackupManager
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.StockMovementEntity
@@ -46,6 +47,14 @@ import javax.inject.Inject
 
 private const val INVENTORY_PAGE_SIZE = 50
 private const val INVENTORY_CATEGORY_PAGE_SIZE = 60
+private const val MOVEMENTS_PAGE_SIZE = 50
+
+enum class StockMovementDateRange(val labelAr: String) {
+    ALL("كل الأوقات"),
+    TODAY("اليوم"),
+    WEEK("آخر 7 أيام"),
+    MONTH("آخر 30 يوماً")
+}
 
 enum class StockMovementFilter(val labelAr: String) {
     ALL("الكل"),
@@ -60,6 +69,10 @@ enum class StockMovementFilter(val labelAr: String) {
 
 data class StockMovementsUiState(
     val movements: List<StockMovementEntity> = emptyList(),
+    val movementsFilteredCount: Int = 0,
+    val hasMoreMovements: Boolean = false,
+    val movementPageSize: Int = MOVEMENTS_PAGE_SIZE,
+    val dateRange: StockMovementDateRange = StockMovementDateRange.ALL,
     val lowStockProducts: List<ProductEntity> = emptyList(),
     val outOfStockProducts: List<ProductEntity> = emptyList(),
     val stagnantProducts: List<ProductEntity> = emptyList(),
@@ -95,15 +108,59 @@ data class InventoryUiState(
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class InventoryViewModel @Inject constructor(
+class InventoryViewModel private constructor(
     private val inventoryRepository: InventoryRepository,
     private val transactionRepository: TransactionRepository,
     private val authRepository: AuthRepository,
     private val preferencesRepository: PreferencesRepository,
     private val csvHandler: CsvExcelHandler,
     private val pdfGenerator: PdfInvoiceGenerator,
-    private val printerManager: EscPosPrinterManager
+    private val printerManager: EscPosPrinterManager,
+    private val backupManager: BackupManager?,
+    @Suppress("UNUSED_PARAMETER") marker: Unit
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        inventoryRepository: InventoryRepository,
+        transactionRepository: TransactionRepository,
+        authRepository: AuthRepository,
+        preferencesRepository: PreferencesRepository,
+        csvHandler: CsvExcelHandler,
+        pdfGenerator: PdfInvoiceGenerator,
+        printerManager: EscPosPrinterManager,
+        backupManager: BackupManager
+    ) : this(
+        inventoryRepository,
+        transactionRepository,
+        authRepository,
+        preferencesRepository,
+        csvHandler,
+        pdfGenerator,
+        printerManager,
+        backupManager,
+        Unit
+    )
+
+    constructor(
+        inventoryRepository: InventoryRepository,
+        transactionRepository: TransactionRepository,
+        authRepository: AuthRepository,
+        preferencesRepository: PreferencesRepository,
+        csvHandler: CsvExcelHandler,
+        pdfGenerator: PdfInvoiceGenerator,
+        printerManager: EscPosPrinterManager
+    ) : this(
+        inventoryRepository,
+        transactionRepository,
+        authRepository,
+        preferencesRepository,
+        csvHandler,
+        pdfGenerator,
+        printerManager,
+        null,
+        Unit
+    )
 
     private val _searchQuery = MutableStateFlow("")
     private val _selectedCategoryId = MutableStateFlow<String?>(null)
@@ -113,6 +170,8 @@ class InventoryViewModel @Inject constructor(
     private val _categoryLimit = MutableStateFlow(INVENTORY_CATEGORY_PAGE_SIZE)
     private val _movementSearchQuery = MutableStateFlow("")
     private val _movementFilter = MutableStateFlow(StockMovementFilter.ALL)
+    private val _movementDateRange = MutableStateFlow(StockMovementDateRange.ALL)
+    private val _movementLimit = MutableStateFlow(MOVEMENTS_PAGE_SIZE)
     private val _repricePreview = MutableStateFlow<List<RepricePreviewItem>>(emptyList())
     val repricePreview: StateFlow<List<RepricePreviewItem>> = _repricePreview.asStateFlow()
 
@@ -255,6 +314,24 @@ class InventoryViewModel @Inject constructor(
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InventoryUiState())
 
+    private fun resolveMovementDateBounds(range: StockMovementDateRange): Pair<Long, Long> {
+        if (range == StockMovementDateRange.ALL) return 0L to 0L
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val endMs = System.currentTimeMillis()
+        val startMs = when (range) {
+            StockMovementDateRange.TODAY -> cal.timeInMillis
+            StockMovementDateRange.WEEK -> cal.timeInMillis - 6L * 86_400_000L
+            StockMovementDateRange.MONTH -> cal.timeInMillis - 29L * 86_400_000L
+            StockMovementDateRange.ALL -> 0L
+        }
+        return startMs to endMs
+    }
+
     private val movementSummaryBundleFlow = combine(
         inventoryRepository.latestRate,
         thresholdPrefFlow
@@ -264,25 +341,60 @@ class InventoryViewModel @Inject constructor(
         val (useGlobal, globalThreshold) = thresh
         val thirtyDaysMs = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L
         combine(
-            inventoryRepository.allMovements,
             inventoryRepository.observeInventorySummaryStats(rateVal, thirtyDaysMs, useGlobal, globalThreshold),
             inventoryRepository.observeLowStockPreview(60, useGlobal, globalThreshold),
             inventoryRepository.observeOutOfStockPreview(60),
             inventoryRepository.observeStagnantPreview(thirtyDaysMs, 60)
-        ) { movements, stats, lowPrev, outPrev, stagPrev ->
-            arrayOf<Any?>(movements, stats, lowPrev, outPrev, stagPrev)
+        ) { stats, lowPrev, outPrev, stagPrev ->
+            arrayOf<Any?>(stats, lowPrev, outPrev, stagPrev)
         }
     }
 
     private val debouncedMovementQueryFlow = _movementSearchQuery
-        .debounce { if (it.isBlank()) 0L else 120L }
+        .debounce { if (it.isBlank()) 0L else 150L }
+        .distinctUntilChanged()
 
-    private val movementQueryFilterSnapshotFlow = combine(
+    private val movementPagingQueryFlow = combine(
+        debouncedMovementQueryFlow,
+        _movementFilter,
+        _movementDateRange,
+        _movementLimit
+    ) { debouncedQ, filter, dateRange, lim ->
+        val sqlGroup = when (filter) {
+            StockMovementFilter.SALE -> "SALE"
+            StockMovementFilter.PURCHASE -> "PURCHASE"
+            StockMovementFilter.STOCKTAKE -> "STOCKTAKE"
+            StockMovementFilter.RETURN -> "RETURN"
+            else -> "ALL"
+        }
+        val skipMovements = filter == StockMovementFilter.LOW_STOCK ||
+            filter == StockMovementFilter.OUT_OF_STOCK ||
+            filter == StockMovementFilter.STAGNANT
+        arrayOf<Any?>(debouncedQ.trim(), sqlGroup, dateRange, lim, skipMovements)
+    }.flatMapLatest { arr ->
+        val q = arr[0] as String
+        val group = arr[1] as String
+        val dateRange = arr[2] as StockMovementDateRange
+        val lim = arr[3] as Int
+        val skipMovements = arr[4] as Boolean
+        if (skipMovements) {
+            kotlinx.coroutines.flow.flowOf(Triple(emptyList<StockMovementEntity>(), 0, dateRange))
+        } else {
+            val (startMs, endMs) = resolveMovementDateBounds(dateRange)
+            combine(
+                inventoryRepository.observeMovementsPaged(q, group, startMs, endMs, lim),
+                inventoryRepository.observeMovementsFilteredCount(q, group, startMs, endMs)
+            ) { rows, count -> Triple(rows, count, dateRange) }
+        }
+    }
+
+    private val movementRawSnapshotFlow = combine(
         _movementSearchQuery,
         debouncedMovementQueryFlow,
-        _movementFilter
-    ) { rawQuery, debouncedQuery, filter ->
-        Triple(rawQuery, debouncedQuery, filter)
+        _movementFilter,
+        _movementDateRange
+    ) { rawQ, debouncedQ, filter, dateRange ->
+        arrayOf<Any?>(rawQ, debouncedQ, filter, dateRange)
     }
 
     private val pickerProductsFlow = inventoryRepository.observeProductsPaged(
@@ -294,27 +406,31 @@ class InventoryViewModel @Inject constructor(
 
     val stockMovementsState: StateFlow<StockMovementsUiState> = combine(
         movementSummaryBundleFlow,
+        movementPagingQueryFlow,
         inventoryRepository.observeCategoriesPaged("", 100),
         pickerProductsFlow,
-        movementQueryFilterSnapshotFlow
-    ) { bundle, cats, pickerProducts, queryFilter ->
+        movementRawSnapshotFlow
+    ) { bundle, pagedMovements, cats, pickerProducts, snap ->
+        val stats = bundle[0] as com.example.data.local.dao.InventorySummaryStatsRow
         @Suppress("UNCHECKED_CAST")
-        val allMovements = bundle[0] as List<StockMovementEntity>
-        val stats = bundle[1] as com.example.data.local.dao.InventorySummaryStatsRow
+        val lowList = bundle[1] as List<ProductEntity>
         @Suppress("UNCHECKED_CAST")
-        val lowList = bundle[2] as List<ProductEntity>
+        val outList = bundle[2] as List<ProductEntity>
         @Suppress("UNCHECKED_CAST")
-        val outList = bundle[3] as List<ProductEntity>
-        @Suppress("UNCHECKED_CAST")
-        val stagList = bundle[4] as List<ProductEntity>
+        val stagList = bundle[3] as List<ProductEntity>
 
-        val (rawQuery, debouncedQuery, filter) = queryFilter
+        val (movementsPage, movementsFilteredTotal, _) = pagedMovements
+        val rawQuery = snap[0] as String
+        val debouncedQuery = snap[1] as String
+        val filter = snap[2] as StockMovementFilter
+        val dateRange = snap[3] as StockMovementDateRange
+
         val activeSearch = if (rawQuery.isBlank()) "" else debouncedQuery
         val q = activeSearch.trim().lowercase()
         val productsById = (outList + lowList + stagList + pickerProducts)
             .associateBy { it.id }
             .toMutableMap()
-        val missingIds = allMovements.asSequence()
+        val missingIds = movementsPage.asSequence()
             .take(100)
             .map { it.productId }
             .filter { it !in productsById }
@@ -334,32 +450,6 @@ class InventoryViewModel @Inject constructor(
                 (barcode?.lowercase()?.contains(q) == true)
         }
 
-        val filteredMovements = allMovements.filter { m ->
-            val typeOk = when (filter) {
-                StockMovementFilter.ALL -> true
-                StockMovementFilter.LOW_STOCK,
-                StockMovementFilter.OUT_OF_STOCK,
-                StockMovementFilter.STAGNANT -> false
-                StockMovementFilter.SALE -> m.movementType.equals("SALE", ignoreCase = true)
-                StockMovementFilter.PURCHASE -> m.movementType.equals("PURCHASE", ignoreCase = true)
-                StockMovementFilter.STOCKTAKE -> m.movementType.contains("STOCKTAKE", ignoreCase = true) ||
-                    m.movementType.contains("ADJUST", ignoreCase = true) ||
-                    m.movementType.contains("MANUAL", ignoreCase = true) ||
-                    m.movementType.equals("INITIAL", ignoreCase = true) ||
-                    m.movementType.contains("MERGE", ignoreCase = true)
-                StockMovementFilter.RETURN -> m.movementType.contains("RETURN", ignoreCase = true) ||
-                    m.movementType.contains("CANCEL", ignoreCase = true)
-            }
-            val linkedProduct = productsById[m.productId]
-            val queryOk = q.isEmpty() ||
-                m.productName.lowercase().contains(q) ||
-                m.userName.lowercase().contains(q) ||
-                (m.note?.lowercase()?.contains(q) == true) ||
-                (m.referenceInvoiceId?.lowercase()?.contains(q) == true) ||
-                (linkedProduct != null && linkedProduct.matchesQuery())
-            typeOk && queryOk
-        }
-
         val combinedLow = (outList + lowList)
             .distinctBy { it.id }
             .filter { it.matchesQuery() }
@@ -367,7 +457,11 @@ class InventoryViewModel @Inject constructor(
         val filteredStagnant = stagList.filter { it.matchesQuery() }
 
         StockMovementsUiState(
-            movements = filteredMovements,
+            movements = movementsPage,
+            movementsFilteredCount = movementsFilteredTotal,
+            hasMoreMovements = movementsPage.size < movementsFilteredTotal,
+            movementPageSize = MOVEMENTS_PAGE_SIZE,
+            dateRange = dateRange,
             lowStockProducts = combinedLow,
             outOfStockProducts = filteredOut,
             stagnantProducts = filteredStagnant,
@@ -384,6 +478,7 @@ class InventoryViewModel @Inject constructor(
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StockMovementsUiState())
 
     fun setMovementSearchQuery(q: String) {
+        _movementLimit.value = MOVEMENTS_PAGE_SIZE
         _movementSearchQuery.value = if (q.trim().startsWith(QrCodeGenerator.PAYLOAD_PREFIX, ignoreCase = true)) {
             QrCodeGenerator.extractLookupCode(q)
         } else {
@@ -392,7 +487,20 @@ class InventoryViewModel @Inject constructor(
     }
 
     fun setMovementFilter(filter: StockMovementFilter) {
+        _movementLimit.value = MOVEMENTS_PAGE_SIZE
         _movementFilter.value = filter
+    }
+
+    fun setMovementDateRange(range: StockMovementDateRange) {
+        _movementLimit.value = MOVEMENTS_PAGE_SIZE
+        _movementDateRange.value = range
+    }
+
+    fun loadMoreMovements() {
+        val current = stockMovementsState.value
+        if (current.hasMoreMovements || _movementLimit.value <= current.movements.size) {
+            _movementLimit.update { it + MOVEMENTS_PAGE_SIZE }
+        }
     }
 
     fun clearMessage() {
@@ -550,8 +658,12 @@ class InventoryViewModel @Inject constructor(
             val cats = inventoryRepository.categories.first()
             csvHandler.parseProductsCsv(uri, cats, user.id)
                 .onSuccess { parsed ->
+                    val backupNote = if (parsed.isNotEmpty() && backupManager != null) {
+                        val snap = backupManager.createSafetySnapshot("MAMO_SAFETY_PRE_CSV_IMPORT")
+                        if (snap.isSuccess) " (تم حفظ نسخة أمان تلقائية)" else ""
+                    } else ""
                     inventoryRepository.insertBulkProducts(parsed, user.id, user.name)
-                        .onSuccess { c -> _statusMessage.value = "تم استيراد $c صنف من الملف بنجاح" }
+                        .onSuccess { c -> _statusMessage.value = "تم استيراد $c صنف من الملف بنجاح$backupNote" }
                         .onFailure { _statusMessage.value = it.localizedMessage }
                 }
                 .onFailure { _statusMessage.value = it.localizedMessage }

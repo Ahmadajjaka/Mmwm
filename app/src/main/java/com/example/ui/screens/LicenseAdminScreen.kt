@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -383,6 +384,40 @@ fun LicenseAdminScreen(
                                     onRetryLockGate = onRetryLockGate,
                                     onRecheckGate = onRecheckGate
                                 )
+                            }
+
+                            if (uiState.clockRollbackDetected) {
+                                item(key = "clock_rollback_banner") {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = HeroOrangeCta.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, HeroOrangeCta.copy(alpha = 0.5f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("license_admin_clock_rollback_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Warning,
+                                                contentDescription = "تنبيه إرجاع تاريخ الجهاز",
+                                                tint = HeroOrangeCta,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "تم اكتشاف إرجاع تاريخ الجهاز وتم تثبيت عداد الأيام المتبقية لمنع زيادتها. يرجى ضبط التاريخ الصحيح.",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             item(key = "stats_row") {

@@ -518,6 +518,7 @@ class JsonDatabasePortabilityManager @Inject constructor(
         compressed: Boolean = false
     ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
+            backupManager.createSafetySnapshot("MAMO_SAFETY_PRE_STREAM_IMPORT").getOrThrow()
             val rawStream = if (compressed) GZIPInputStream(inputStream.buffered(STREAM_BUFFER_BYTES)) else inputStream.buffered(STREAM_BUFFER_BYTES)
             var imported = 0L
             android.util.JsonReader(rawStream.reader(Charsets.UTF_8)).use { reader ->

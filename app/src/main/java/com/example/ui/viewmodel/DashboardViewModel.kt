@@ -935,18 +935,48 @@ class DashboardViewModel @Inject constructor(
         if (requireAdminSession("تنظيف النسخ القديمة") == null) return
         viewModelScope.launch {
             _isBusy.value = true
-            runCatching { backupManager.pruneOldBackups() }
-                .onSuccess { summary ->
-                    val kbFreed = (summary.freedBytes / 1024L).coerceAtLeast(0L)
-                    _statusMessage.value = if (summary.totalDeletedFiles > 0) {
-                        "تم حذف ${summary.totalDeletedFiles} نسخة قديمة أو أقدم من شهر (توفير $kbFreed KB) ✓"
+            runCatching {
+                val summary = backupManager.pruneOldBackups()
+                val audit = backupManager.auditAndCleanupSafetyBackups()
+                summary to audit
+            }
+                .onSuccess { (summary, audit) ->
+                    val totalDeleted = summary.totalDeletedFiles + audit.totalDeletedCount
+                    val kbFreed = ((summary.freedBytes + audit.freedBytes) / 1024L).coerceAtLeast(0L)
+                    _statusMessage.value = if (totalDeleted > 0) {
+                        val corruptedPart = if (audit.corruptedDeletedCount > 0) " (منها ${audit.corruptedDeletedCount} تالفة)" else ""
+                        "تم حذف $totalDeleted نسخة قديمة/زائدة$corruptedPart وتوفير $kbFreed KB ✓"
                     } else {
-                        "لا توجد نسخ قديمة أو أقدم من شهر حالياً ✓"
+                        "لا توجد نسخ قديمة أو تالفة حالياً (تم فحص ${audit.checkedCount} نسخة أمان) ✓"
                     }
                     refreshSqliteHealthAndBackups()
                 }
                 .onFailure {
                     _statusMessage.value = "تعذر تنظيف النسخ القديمة: ${it.localizedMessage}"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun auditSafetyBackupsNow() {
+        if (requireAdminSession("فحص سلامة نسخ الأمان") == null) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            runCatching { backupManager.auditAndCleanupSafetyBackups() }
+                .onSuccess { audit ->
+                    val kbFreed = (audit.freedBytes / 1024L).coerceAtLeast(0L)
+                    _statusMessage.value = when {
+                        audit.checkedCount == 0 ->
+                            "لا توجد نسخ أمان تلقائية للفحص حالياً ✓"
+                        audit.totalDeletedCount > 0 ->
+                            "تم فحص ${audit.checkedCount} نسخة أمان: السليمة ${audit.validCount}، حذف ${audit.corruptedDeletedCount} تالفة و${audit.oldPrunedCount} قديمة (توفير $kbFreed KB) ✓"
+                        else ->
+                            "جميع نسخ الأمان (${audit.validCount}/${audit.checkedCount}) سليمة وجاهزة للاسترجاع ✓"
+                    }
+                    refreshSqliteHealthAndBackups()
+                }
+                .onFailure {
+                    _statusMessage.value = "تعذر فحص سلامة نسخ الأمان: ${it.localizedMessage}"
                 }
             _isBusy.value = false
         }

@@ -43,7 +43,9 @@ import com.example.domain.model.CurrencyCode
 import com.example.domain.model.PaymentMethodType
 import com.example.domain.model.SaleCartItem
 import com.example.domain.model.SalePriceMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -164,6 +166,19 @@ class TransactionRepository @Inject constructor(
 
     fun observeRecentSalesInvoiceItemsSince(startMillis: Long, limit: Int = 3000): Flow<List<SalesInvoiceItemEntity>> =
         invoiceDao.observeRecentSalesInvoiceItemsSince(startMillis, limit)
+
+    suspend fun getSalesRangeSummaryOnce(startMillis: Long, endMillis: Long): com.example.data.local.dao.SalesRangeSummaryRow =
+        withContext(Dispatchers.IO) {
+            invoiceDao.getSalesRangeSummaryOnce(startMillis, endMillis)
+        }
+
+    suspend fun getTopSuppliersSummaryOnce(limit: Int = 10): List<com.example.data.local.dao.SupplierPurchaseSummaryRow> =
+        withContext(Dispatchers.IO) {
+            invoiceDao.getTopSuppliersSummaryOnce(limit.coerceIn(1, 100))
+        }
+
+    fun observeTopSuppliersSummary(limit: Int = 10): Flow<List<com.example.data.local.dao.SupplierPurchaseSummaryRow>> =
+        invoiceDao.observeTopSuppliersSummary(limit.coerceIn(1, 100))
 
     fun observeSalesInvoicesPaged(
         query: String,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,8 +39,10 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -137,6 +142,9 @@ fun PosScreen(
     onLoadMoreProducts: () -> Unit = {},
     onDebtDueDateChange: (Long?) -> Unit = {},
     onClearCart: () -> Unit = {},
+    onParkCart: () -> Unit = {},
+    onResumeParkedCart: (String) -> Unit = {},
+    onRemoveParkedCart: (String) -> Unit = {},
     onOpenCategories: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -146,6 +154,7 @@ fun PosScreen(
     var showScanner by remember { mutableStateOf(false) }
     var showNotesOcr by remember { mutableStateOf(false) }
     var showCartSheet by remember { mutableStateOf(false) }
+    var showParkedCartsDialog by remember { mutableStateOf(false) }
     var showCustomerPicker by remember { mutableStateOf(false) }
     var showQuickAddCustomer by remember { mutableStateOf(false) }
     var editingCartItem by remember { mutableStateOf<SaleCartItem?>(null) }
@@ -435,7 +444,47 @@ fun PosScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     )
                 }
+                if (uiState.parkedCarts.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = HeroOrangeCta.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, HeroOrangeCta.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showParkedCartsDialog = true }
+                            .testTag("pos_parked_carts_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = "الفواتير المعلّقة", tint = HeroOrangeCta, modifier = Modifier.size(16.dp))
+                            Text("المعلّقة (${uiState.parkedCarts.size})", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 if (uiState.cart.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.darkElevated,
+                        border = BorderStroke(1.dp, VibrantEmerald.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onParkCart() }
+                            .testTag("pos_park_cart_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Filled.Pause, contentDescription = "تعليق الفاتورة", tint = VibrantEmerald, modifier = Modifier.size(16.dp))
+                            Text("تعليق", color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = DeepEmeraldAction,
@@ -1006,6 +1055,26 @@ fun PosScreen(
             }
         }
 
+        val invoiceDiscValue = remember(uiState.invoiceDiscountText) {
+            uiState.invoiceDiscountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+        }
+        val posMarginGuard = remember(uiState.cart, invoiceDiscValue, uiState.displayCurrency, uiState.currentExchangeRate) {
+            evaluateInvoiceMarginGuard(
+                cart = uiState.cart,
+                invoiceDiscountInCurrency = invoiceDiscValue,
+                displayCurrency = uiState.displayCurrency,
+                exchangeRate = uiState.currentExchangeRate
+            )
+        }
+        AnimatedVisibility(visible = posMarginGuard.shouldWarn) {
+            InvoiceProfitGuardBanner(
+                evaluation = posMarginGuard,
+                prefs = prefs,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                testTag = "pos_profit_guard_banner"
+            )
+        }
+
         val posSelectedCustomer = remember(uiState.customers, uiState.selectedCustomerId) {
             uiState.customers.firstOrNull { it.id == uiState.selectedCustomerId }
         }
@@ -1139,9 +1208,9 @@ fun PosScreen(
                                 containerColor = HeroOrangeCta,
                                 contentColor = Color.White
                             ),
-                            modifier = Modifier.weight(1.4f).height(48.dp).testTag("pos_complete_btn")
+                            modifier = Modifier.weight(1.4f).height(52.dp).testTag("pos_complete_btn")
                         ) {
-                            Icon(Icons.Filled.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.ShoppingCart, contentDescription = null, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("إتمام الشراء", fontWeight = FontWeight.ExtraBold)
                         }
@@ -1152,9 +1221,9 @@ fun PosScreen(
                             border = BorderStroke(1.dp, ext.darkBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                             contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("pos_complete_print_btn")
+                            modifier = Modifier.weight(1f).height(52.dp).testTag("pos_complete_print_btn")
                         ) {
-                            Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("طباعة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                         }
@@ -1165,9 +1234,9 @@ fun PosScreen(
                             border = BorderStroke(1.dp, ext.darkBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = VibrantEmerald),
                             contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.widthIn(min = 48.dp).height(48.dp).testTag("pos_save_pdf_btn")
+                            modifier = Modifier.widthIn(min = 50.dp).height(52.dp).testTag("pos_save_pdf_btn")
                         ) {
-                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(19.dp))
                         }
                     }
                 }
@@ -1182,6 +1251,78 @@ fun PosScreen(
                 showScanner = false
             },
             onDismiss = { showScanner = false }
+        )
+    }
+
+    if (showParkedCartsDialog) {
+        AlertDialog(
+            onDismissRequest = { showParkedCartsDialog = false },
+            title = { Text("الفواتير المعلّقة (${uiState.parkedCarts.size})", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                if (uiState.parkedCarts.isEmpty()) {
+                    Text("لا توجد فواتير معلّقة حالياً.")
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        uiState.parkedCarts.forEach { parked ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(parked.label, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${parked.items.size} بند • ${NumberFormatter.formatCurrency(parked.totalInDisplayCurrency, parked.displayCurrency, prefs.digitStyle)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            NumberFormatter.formatDateTime(parked.parkedAt, prefs.digitStyle),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { onRemoveParkedCart(parked.id) },
+                                            modifier = Modifier.size(48.dp).testTag("pos_remove_parked_${parked.id}")
+                                        ) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "حذف الفاتورة المعلّقة", tint = MaterialTheme.colorScheme.error)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                onResumeParkedCart(parked.id)
+                                                showParkedCartsDialog = false
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("pos_resume_parked_${parked.id}")
+                                        ) {
+                                            Text("استعادة")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showParkedCartsDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("إغلاق") }
+            }
         )
     }
 

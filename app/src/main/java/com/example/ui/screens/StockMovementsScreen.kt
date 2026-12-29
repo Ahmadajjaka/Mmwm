@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,12 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -39,13 +39,9 @@ import androidx.compose.material.icons.filled.ProductionQuantityLimits
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,16 +53,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.printing.QrCodeGenerator
 import com.example.core.printing.QrLabelPrintItem
@@ -78,10 +75,12 @@ import com.example.ui.components.AdminPinVerificationDialog
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.QrLabelPrintDialog
-import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalMamoColors
+import com.example.ui.viewmodel.StockMovementDateRange
 import com.example.ui.viewmodel.StockMovementFilter
 import com.example.ui.viewmodel.StockMovementsUiState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,6 +91,8 @@ fun StockMovementsScreen(
     onBack: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectFilter: (StockMovementFilter) -> Unit,
+    onSelectDateRange: (StockMovementDateRange) -> Unit = {},
+    onLoadMoreMovements: () -> Unit = {},
     onOpenInventory: () -> Unit,
     onOpenLowStockInInventory: () -> Unit = onOpenInventory,
     onOpenOutOfStockInInventory: () -> Unit = onOpenInventory,
@@ -165,6 +166,19 @@ fun StockMovementsScreen(
         }
     }
 
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState, uiState.hasMoreMovements, uiState.movements.size) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = layout.totalItemsCount
+            uiState.hasMoreMovements && total > 0 && lastVisible >= total - 4
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { onLoadMoreMovements() }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -181,6 +195,7 @@ fun StockMovementsScreen(
                         modifier = Modifier
                             .padding(end = 8.dp)
                             .minimumInteractiveComponentSize()
+                            .heightIn(min = 48.dp)
                             .testTag("stock_movements_open_inventory_btn")
                     ) {
                         Icon(Icons.Filled.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -192,6 +207,7 @@ fun StockMovementsScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -424,8 +440,31 @@ fun StockMovementsScreen(
                                 label = { Text(filter.labelAr) },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
+                                    .heightIn(min = 48.dp)
                                     .testTag("stock_filter_${filter.name.lowercase()}")
                             )
+                        }
+                    }
+
+                    val showDateChips = uiState.filter != StockMovementFilter.LOW_STOCK &&
+                        uiState.filter != StockMovementFilter.OUT_OF_STOCK &&
+                        uiState.filter != StockMovementFilter.STAGNANT
+                    if (showDateChips) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("stock_movements_date_range_row")
+                        ) {
+                            items(StockMovementDateRange.entries) { range ->
+                                FilterChip(
+                                    selected = uiState.dateRange == range,
+                                    onClick = { onSelectDateRange(range) },
+                                    label = { Text(range.labelAr, style = MaterialTheme.typography.labelMedium) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("stock_date_range_${range.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -553,29 +592,47 @@ fun StockMovementsScreen(
                 uiState.filter != StockMovementFilter.STAGNANT
 
             if (showMovementsSection) {
+                val totalFiltered = if (uiState.movementsFilteredCount > 0) uiState.movementsFilteredCount else uiState.movements.size
                 item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "سجل حركات المخزون (${uiState.movements.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "سجل حركات المخزون (${NumberFormatter.formatNumber(totalFiltered.toDouble(), 0, prefs.digitStyle)})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        if (uiState.hasMoreMovements) {
+                            Text(
+                                text = "معروض ${NumberFormatter.formatNumber(uiState.movements.size.toDouble(), 0, prefs.digitStyle)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
                 if (uiState.movements.isEmpty()) {
                     item {
+                        val hasFilters = uiState.searchQuery.isNotEmpty() ||
+                            uiState.filter != StockMovementFilter.ALL ||
+                            uiState.dateRange != StockMovementDateRange.ALL
                         EmptyStateView(
                             icon = Icons.Filled.SwapVert,
                             title = "لا توجد حركات مطابقة",
                             subtitle = "ستظهر هنا كل عمليات البيع والشراء والجرد والمرتجعات تلقائياً.",
-                            actionLabel = if (uiState.searchQuery.isNotEmpty() || uiState.filter != StockMovementFilter.ALL) "إعادة ضبط الفلتر" else null,
-                            onAction = if (uiState.searchQuery.isNotEmpty() || uiState.filter != StockMovementFilter.ALL) {
+                            actionLabel = if (hasFilters) "إعادة ضبط الفلتر" else null,
+                            onAction = if (hasFilters) {
                                 {
                                     onSearchChange("")
                                     onSelectFilter(StockMovementFilter.ALL)
+                                    onSelectDateRange(StockMovementDateRange.ALL)
                                 }
                             } else null,
                             modifier = Modifier.testTag("stock_movements_empty_movements")
@@ -588,6 +645,17 @@ fun StockMovementsScreen(
                             prefs = prefs,
                             onClick = { selectedMovementForDetail = movement }
                         )
+                    }
+                    if (uiState.hasMoreMovements) {
+                        item(key = "movements_load_more_footer") {
+                            StockMovementLoadMoreFooter(
+                                loadedCount = uiState.movements.size,
+                                totalCount = totalFiltered,
+                                pageSize = uiState.movementPageSize,
+                                digits = prefs.digitStyle,
+                                onLoadMore = onLoadMoreMovements
+                            )
+                        }
                     }
                 }
             }
@@ -737,289 +805,6 @@ fun StockMovementsScreen(
                 },
                 onDismiss = { pendingAdminGate = null }
             )
-        }
-    }
-}
-
-private enum class ProductBadgeMode { LOW_OR_OUT, OUT_ONLY, STAGNANT }
-
-@Composable
-private fun ProductSectionHeader(
-    title: String,
-    actionLabel: String,
-    actionTag: String,
-    accentColor: Color,
-    onActionClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = actionLabel,
-            style = MaterialTheme.typography.labelLarge,
-            color = accentColor,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .clickable(onClick = onActionClick)
-                .padding(horizontal = 6.dp, vertical = 8.dp)
-                .testTag(actionTag)
-        )
-    }
-}
-
-@Composable
-private fun ProductGroupCard(
-    products: List<ProductEntity>,
-    categoryNameById: Map<String, String>,
-    prefs: AppPreferences,
-    rowTagPrefix: String,
-    badgeMode: ProductBadgeMode,
-    onProductClick: (ProductEntity) -> Unit
-) {
-    val ext = LocalMamoColors.current
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.7f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            products.forEachIndexed { idx, product ->
-                LowStockProductRow(
-                    product = product,
-                    categoryName = categoryNameById[product.categoryId] ?: "خردوات وأدوات",
-                    prefs = prefs,
-                    rowTag = "${rowTagPrefix}_${product.id}",
-                    badgeMode = badgeMode,
-                    onClick = { onProductClick(product) }
-                )
-                if (idx < products.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        color = ext.cardBorder.copy(alpha = 0.55f)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StockSummaryChip(
-    label: String,
-    count: Int,
-    containerColor: Color,
-    contentColor: Color,
-    digits: com.example.domain.model.DigitStyle,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-        border = if (selected) BorderStroke(1.8.dp, contentColor) else null,
-        modifier = modifier.minimumInteractiveComponentSize()
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = contentColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                NumberFormatter.formatNumber(count.toDouble(), 0, digits),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = contentColor
-            )
-        }
-    }
-}
-
-@Composable
-private fun LowStockProductRow(
-    product: ProductEntity,
-    categoryName: String,
-    prefs: AppPreferences,
-    rowTag: String,
-    badgeMode: ProductBadgeMode,
-    onClick: () -> Unit
-) {
-    val ext = LocalMamoColors.current
-    val threshold = if (prefs.applyGlobalLowStockThreshold) prefs.lowStockThreshold else product.minAlertQuantity
-    val isOut = product.quantity <= 0.0
-    val isLow = product.quantity <= threshold
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .testTag(rowTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.size(40.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Build, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(product.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val extraInfo = if (badgeMode == ProductBadgeMode.STAGNANT) {
-                    product.lastSoldAt?.let { "آخر بيع: ${NumberFormatter.todayDateKey(it)}" } ?: "لم يُبع بعد"
-                } else {
-                    product.internalCode
-                }
-                Text(
-                    "$categoryName • $extraInfo",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        when {
-            badgeMode == ProductBadgeMode.STAGNANT -> {
-                StatusPill(
-                    label = "راكد",
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 6.dp)
-                )
-            }
-            isLow -> {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = ext.lossContainer,
-                    modifier = Modifier
-                        .padding(horizontal = 6.dp)
-                        .testTag("low_stock_badge_${product.id}")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(Icons.Filled.Warning, contentDescription = null, tint = ext.loss, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (isOut && badgeMode == ProductBadgeMode.OUT_ONLY) "نافد" else "مخزون منخفض",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.loss,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                NumberFormatter.formatNumber(product.quantity, 1, prefs.digitStyle),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = if (isLow && badgeMode != ProductBadgeMode.STAGNANT) ext.loss else MaterialTheme.colorScheme.onSurface
-            )
-            Text(product.retailUnit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun StockMovementItemCard(
-    movement: StockMovementEntity,
-    prefs: AppPreferences,
-    onClick: () -> Unit
-) {
-    val ext = LocalMamoColors.current
-    val isPositive = movement.quantityDelta >= 0
-    val typeLabel = formatMovementTypeLabel(movement.movementType)
-
-    Card(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.5f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .testTag("stock_movement_item_${movement.id}")
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = movement.productName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                StatusPill(
-                    label = typeLabel,
-                    containerColor = if (isPositive) ext.profitContainer else ext.warningContainer,
-                    contentColor = if (isPositive) ext.profit else ext.warning
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                val sign = if (isPositive) "+" else ""
-                Text(
-                    text = "التغيير: $sign${NumberFormatter.formatNumber(movement.quantityDelta, 1, prefs.digitStyle)}  •  من ${NumberFormatter.formatNumber(movement.quantityBefore, 1, prefs.digitStyle)} إلى ${NumberFormatter.formatNumber(movement.quantityAfter, 1, prefs.digitStyle)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isPositive) ext.profit else ext.loss
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "الموظف: ${movement.userName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = NumberFormatter.formatDateTime(movement.createdAt, prefs.digitStyle),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (!movement.note.isNullOrBlank()) {
-                Text(
-                    text = movement.note,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
         }
     }
 }

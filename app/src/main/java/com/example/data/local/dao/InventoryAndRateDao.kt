@@ -460,6 +460,85 @@ interface InventoryDao {
     @Query("SELECT * FROM stock_movements WHERE isDeleted = 0 ORDER BY createdAt DESC LIMIT 400")
     fun observeAllMovements(): Flow<List<StockMovementEntity>>
 
+    @Query(
+        """
+        SELECT sm.* FROM stock_movements sm
+        LEFT JOIN products p ON p.id = sm.productId
+        WHERE sm.isDeleted = 0
+          AND (:movementGroup = 'ALL'
+               OR (:movementGroup = 'SALE' AND UPPER(sm.movementType) = 'SALE')
+               OR (:movementGroup = 'PURCHASE' AND UPPER(sm.movementType) = 'PURCHASE')
+               OR (:movementGroup = 'STOCKTAKE' AND (
+                    UPPER(sm.movementType) LIKE '%STOCKTAKE%' OR
+                    UPPER(sm.movementType) LIKE '%ADJUST%' OR
+                    UPPER(sm.movementType) LIKE '%MANUAL%' OR
+                    UPPER(sm.movementType) = 'INITIAL' OR
+                    UPPER(sm.movementType) LIKE '%MERGE%'
+                  ))
+               OR (:movementGroup = 'RETURN' AND (
+                    UPPER(sm.movementType) LIKE '%RETURN%' OR
+                    UPPER(sm.movementType) LIKE '%CANCEL%'
+                  )))
+          AND (:startMillis <= 0 OR sm.createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR sm.createdAt <= :endMillis)
+          AND (:query = ''
+               OR sm.productName LIKE '%' || :query || '%'
+               OR sm.userName LIKE '%' || :query || '%'
+               OR COALESCE(sm.note, '') LIKE '%' || :query || '%'
+               OR COALESCE(sm.referenceInvoiceId, '') LIKE '%' || :query || '%'
+               OR COALESCE(p.internalCode, '') LIKE '%' || :query || '%'
+               OR COALESCE(p.sku, '') LIKE '%' || :query || '%'
+               OR COALESCE(p.barcode, '') LIKE '%' || :query || '%')
+        ORDER BY sm.createdAt DESC
+        LIMIT :limit
+        """
+    )
+    fun observeMovementsPaged(
+        query: String,
+        movementGroup: String,
+        startMillis: Long,
+        endMillis: Long,
+        limit: Int
+    ): Flow<List<StockMovementEntity>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM stock_movements sm
+        LEFT JOIN products p ON p.id = sm.productId
+        WHERE sm.isDeleted = 0
+          AND (:movementGroup = 'ALL'
+               OR (:movementGroup = 'SALE' AND UPPER(sm.movementType) = 'SALE')
+               OR (:movementGroup = 'PURCHASE' AND UPPER(sm.movementType) = 'PURCHASE')
+               OR (:movementGroup = 'STOCKTAKE' AND (
+                    UPPER(sm.movementType) LIKE '%STOCKTAKE%' OR
+                    UPPER(sm.movementType) LIKE '%ADJUST%' OR
+                    UPPER(sm.movementType) LIKE '%MANUAL%' OR
+                    UPPER(sm.movementType) = 'INITIAL' OR
+                    UPPER(sm.movementType) LIKE '%MERGE%'
+                  ))
+               OR (:movementGroup = 'RETURN' AND (
+                    UPPER(sm.movementType) LIKE '%RETURN%' OR
+                    UPPER(sm.movementType) LIKE '%CANCEL%'
+                  )))
+          AND (:startMillis <= 0 OR sm.createdAt >= :startMillis)
+          AND (:endMillis <= 0 OR sm.createdAt <= :endMillis)
+          AND (:query = ''
+               OR sm.productName LIKE '%' || :query || '%'
+               OR sm.userName LIKE '%' || :query || '%'
+               OR COALESCE(sm.note, '') LIKE '%' || :query || '%'
+               OR COALESCE(sm.referenceInvoiceId, '') LIKE '%' || :query || '%'
+               OR COALESCE(p.internalCode, '') LIKE '%' || :query || '%'
+               OR COALESCE(p.sku, '') LIKE '%' || :query || '%'
+               OR COALESCE(p.barcode, '') LIKE '%' || :query || '%')
+        """
+    )
+    fun observeMovementsFilteredCount(
+        query: String,
+        movementGroup: String,
+        startMillis: Long,
+        endMillis: Long
+    ): Flow<Int>
+
     @Upsert
     suspend fun insertMovement(movement: StockMovementEntity)
 

@@ -119,6 +119,32 @@ class InventoryRepository @Inject constructor(
     val allPriceHistory: Flow<List<ProductPriceEntity>> = inventoryDao.observeAllPriceHistory()
     val allMovements: Flow<List<StockMovementEntity>> = inventoryDao.observeAllMovements()
 
+    fun observeMovementsPaged(
+        query: String,
+        movementGroup: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L,
+        limit: Int = 50
+    ): Flow<List<StockMovementEntity>> = inventoryDao.observeMovementsPaged(
+        query = query.trim(),
+        movementGroup = movementGroup,
+        startMillis = startMillis,
+        endMillis = endMillis,
+        limit = limit.coerceAtLeast(10)
+    )
+
+    fun observeMovementsFilteredCount(
+        query: String,
+        movementGroup: String = "ALL",
+        startMillis: Long = 0L,
+        endMillis: Long = 0L
+    ): Flow<Int> = inventoryDao.observeMovementsFilteredCount(
+        query = query.trim(),
+        movementGroup = movementGroup,
+        startMillis = startMillis,
+        endMillis = endMillis
+    )
+
     fun observeCategoriesPaged(query: String, limit: Int = 60): Flow<List<CategoryEntity>> =
         inventoryDao.observeCategoriesPaged(query.trim(), limit.coerceAtLeast(10))
 

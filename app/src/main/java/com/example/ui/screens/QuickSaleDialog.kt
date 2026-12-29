@@ -1203,6 +1203,21 @@ fun QuickSaleDialog(
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    val qsMarginGuard = remember(cartItems.toList(), discountVal, currency, uiState.currentExchangeRate) {
+                                        evaluateInvoiceMarginGuard(
+                                            cart = cartItems.toList(),
+                                            invoiceDiscountInCurrency = discountVal,
+                                            displayCurrency = currency,
+                                            exchangeRate = uiState.currentExchangeRate
+                                        )
+                                    }
+                                    AnimatedVisibility(visible = qsMarginGuard.shouldWarn) {
+                                        InvoiceProfitGuardBanner(
+                                            evaluation = qsMarginGuard,
+                                            prefs = prefs,
+                                            testTag = "quick_sale_profit_guard_banner"
+                                        )
+                                    }
                                     OutlinedTextField(
                                         value = noteText,
                                         onValueChange = { noteText = it },
@@ -1252,142 +1267,38 @@ fun QuickSaleDialog(
 
                         // Sticky Safe Bottom Action Bar
                         if (hasAnyStock) {
-                            Surface(
-                                tonalElevation = 6.dp,
-                                shadowElevation = 8.dp,
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .navigationBarsPadding()
-                                        .imePadding()
-                                ) {
-                                    HorizontalDivider()
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        TextButton(
-                                            onClick = onDismiss,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            modifier = Modifier.heightIn(min = 48.dp).minimumInteractiveComponentSize()
-                                        ) { Text("إلغاء", maxLines = 1) }
-                                        OutlinedButton(
-                                            enabled = !isSubmitting,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            onClick = {
-                                                if (cartItems.isEmpty()) {
-                                                    validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
-                                                    return@OutlinedButton
-                                                }
-                                                if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
-                                                    validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
-                                                    return@OutlinedButton
-                                                }
-                                                onSubmitCartSale(
-                                                    cartItems.toList(),
-                                                    saleMode,
-                                                    currency,
-                                                    selectedCustomerId,
-                                                    customerNameInput.trim().ifBlank { "زبون نقدي" },
-                                                    customerPhoneInput.trim().takeIf { it.isNotBlank() },
-                                                    customerAddressInput.trim().takeIf { it.isNotBlank() },
-                                                    paymentMethod,
-                                                    paidAmountText.toDoubleOrNull() ?: 0.0,
-                                                    discountVal,
-                                                    noteText,
-                                                    PosCompletionAction.SAVE_AND_PRINT,
-                                                    context
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("quick_sale_thermal_print_btn")
-                                        ) {
-                                            Icon(Icons.Filled.Print, contentDescription = "طباعة حرارية", modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("حراري", maxLines = 1)
-                                        }
-                                        OutlinedButton(
-                                            enabled = !isSubmitting,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            onClick = {
-                                                if (cartItems.isEmpty()) {
-                                                    validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
-                                                    return@OutlinedButton
-                                                }
-                                                if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
-                                                    validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
-                                                    return@OutlinedButton
-                                                }
-                                                onSubmitCartSale(
-                                                    cartItems.toList(),
-                                                    saleMode,
-                                                    currency,
-                                                    selectedCustomerId,
-                                                    customerNameInput.trim().ifBlank { "زبون نقدي" },
-                                                    customerPhoneInput.trim().takeIf { it.isNotBlank() },
-                                                    customerAddressInput.trim().takeIf { it.isNotBlank() },
-                                                    paymentMethod,
-                                                    paidAmountText.toDoubleOrNull() ?: 0.0,
-                                                    discountVal,
-                                                    noteText,
-                                                    PosCompletionAction.SAVE_AND_PDF,
-                                                    context
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .height(48.dp)
-                                                .testTag("quick_sale_pdf_btn")
-                                        ) {
-                                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDF", modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("PDF", maxLines = 1)
-                                        }
-                                        Button(
-                                            enabled = !isSubmitting,
-                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            onClick = {
-                                                if (cartItems.isEmpty()) {
-                                                    validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
-                                                    return@Button
-                                                }
-                                                if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
-                                                    validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
-                                                    return@Button
-                                                }
-                                                onSubmitCartSale(
-                                                    cartItems.toList(),
-                                                    saleMode,
-                                                    currency,
-                                                    selectedCustomerId,
-                                                    customerNameInput.trim().ifBlank { "زبون نقدي" },
-                                                    customerPhoneInput.trim().takeIf { it.isNotBlank() },
-                                                    customerAddressInput.trim().takeIf { it.isNotBlank() },
-                                                    paymentMethod,
-                                                    paidAmountText.toDoubleOrNull() ?: 0.0,
-                                                    discountVal,
-                                                    noteText,
-                                                    PosCompletionAction.SAVE_ONLY,
-                                                    context
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("quick_sale_confirm_btn")
-                                        ) {
-                                            Text("إتمام الفاتورة", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
+                            fun submitWithAction(action: PosCompletionAction) {
+                                if (cartItems.isEmpty()) {
+                                    validationError = "أدرج أداة واحدة على الأقل من التصنيفات"
+                                    return
                                 }
+                                if (paymentMethod != PaymentMethodType.CASH && selectedCustomerId == null) {
+                                    validationError = "اختر زبوناً مسجلاً للدفع الآجل أو الجزئي"
+                                    return
+                                }
+                                onSubmitCartSale(
+                                    cartItems.toList(),
+                                    saleMode,
+                                    currency,
+                                    selectedCustomerId,
+                                    customerNameInput.trim().ifBlank { "زبون نقدي" },
+                                    customerPhoneInput.trim().takeIf { it.isNotBlank() },
+                                    customerAddressInput.trim().takeIf { it.isNotBlank() },
+                                    paymentMethod,
+                                    paidAmountText.toDoubleOrNull() ?: 0.0,
+                                    discountVal,
+                                    noteText,
+                                    action,
+                                    context
+                                )
                             }
+                            QuickSaleBottomActionBar(
+                                isSubmitting = isSubmitting,
+                                onDismiss = onDismiss,
+                                onThermalPrint = { submitWithAction(PosCompletionAction.SAVE_AND_PRINT) },
+                                onSharePdf = { submitWithAction(PosCompletionAction.SAVE_AND_PDF) },
+                                onConfirmSale = { submitWithAction(PosCompletionAction.SAVE_ONLY) }
+                            )
                         } else {
                             Row(
                                 modifier = Modifier

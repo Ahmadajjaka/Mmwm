@@ -16,6 +16,7 @@ import com.example.data.backup.JsonDatabasePortabilityManager
 import com.example.data.backup.JsonPortableDatabaseBundle
 import com.example.data.backup.JsonRestoreMode
 import com.example.data.local.dao.InventorySummaryStatsRow
+import com.example.data.local.dao.SupplierPurchaseSummaryRow
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.CapitalEntity
 import com.example.data.local.entity.CashClosingEntity
@@ -45,10 +46,13 @@ import com.example.data.repository.StocktakeLineInput
 import com.example.data.repository.TransactionRepository
 import com.example.domain.engine.AdvisorInventoryAlertItem
 import com.example.domain.engine.AdvisorInventorySnapshot
+import com.example.domain.engine.AnalyticsInsightsCalculator
 import com.example.domain.engine.ComprehensiveFinancialEngine
 import com.example.domain.engine.CurrencyConverter
+import com.example.domain.engine.DebtAgingSummary
 import com.example.domain.engine.FinancialDatasetInput
 import com.example.domain.engine.MamoLocalAdvisorEngine
+import com.example.domain.engine.MonthOverMonthComparison
 import com.example.domain.engine.PeriodWindow
 import com.example.domain.model.ComprehensiveFinancialReport
 import com.example.domain.model.CurrencyCode
@@ -169,6 +173,7 @@ private data class ReportComputationBundle(
     val periodSales: List<SalesInvoiceEntity>,
     val periodPurchases: List<PurchaseInvoiceEntity>,
     val otherAssets: List<OtherAssetEntity>,
+    val debtAging: DebtAgingSummary,
     val prefs: AppPreferences,
     val session: ActiveSession?
 )
@@ -198,6 +203,9 @@ data class ComprehensiveReportsUiState(
     val stocktakeFilter: StocktakeFilter = StocktakeFilter.ALL,
     val stocktakeQuery: String = "",
     val archives: List<MonthlyReportArchiveEntity> = emptyList(),
+    val monthOverMonth: MonthOverMonthComparison? = null,
+    val debtAging: DebtAgingSummary = DebtAgingSummary(),
+    val topSuppliers: List<SupplierPurchaseSummaryRow> = emptyList(),
     val preferences: AppPreferences = AppPreferences(),
     val canViewReports: Boolean = false,
     val canViewProfits: Boolean = false,
@@ -441,12 +449,19 @@ class ComprehensiveReportsViewModel @Inject constructor(
             .filter { !it.isDeleted && !it.isCancelled && it.createdAt in window.startMillis..window.endMillis }
             .sortedByDescending { it.createdAt }
 
+        val debtAging = AnalyticsInsightsCalculator.calculateDebtAging(
+            debts = data.debts,
+            nowMillis = System.currentTimeMillis(),
+            partyTypeFilter = "CUSTOMER"
+        )
+
         ReportComputationBundle(
             period = period,
             report = report,
             periodSales = periodSales,
             periodPurchases = periodPurchases,
             otherAssets = data.otherAssets.filter { !it.isDeleted },
+            debtAging = debtAging,
             prefs = prefs,
             session = session
         )
@@ -580,11 +595,42 @@ class ComprehensiveReportsViewModel @Inject constructor(
         Triple(sessions, archives, busy)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val monthOverMonthFlow = periodSelection
+        .map { it.year to it.monthZeroBased }
+        .distinctUntilChanged()
+        .flatMapLatest { (year, monthZero) ->
+            flow {
+                val (currentBounds, prevBounds) = AnalyticsInsightsCalculator.monthAndPreviousMonthBounds(year, monthZero)
+                val currentSummary = transactionRepository.getSalesRangeSummaryOnce(currentBounds.first, currentBounds.second)
+                val prevSummary = transactionRepository.getSalesRangeSummaryOnce(prevBounds.first, prevBounds.second)
+                val prevCal = Calendar.getInstance().apply {
+                    set(year, monthZero, 1)
+                    add(Calendar.MONTH, -1)
+                }
+                emit(
+                    AnalyticsInsightsCalculator.calculateMonthOverMonth(
+                        current = currentSummary,
+                        previous = prevSummary,
+                        currentMonthLabel = "${ComprehensiveFinancialEngine.arabicMonthName(monthZero)} $year",
+                        previousMonthLabel = "${ComprehensiveFinancialEngine.arabicMonthName(prevCal.get(Calendar.MONTH))} ${prevCal.get(Calendar.YEAR)}"
+                    )
+                )
+            }
+        }
+        .flowOn(Dispatchers.IO)
+
+    private val insightsMetaFlow = combine(
+        monthOverMonthFlow,
+        transactionRepository.observeTopSuppliersSummary(8)
+    ) { mom, topSuppliers -> mom to topSuppliers }
+
     val uiState: StateFlow<ComprehensiveReportsUiState> = combine(
         reportBundleFlow,
         stocktakeBundleFlow,
-        archiveAndSessionMetaFlow
-    ) { repBundle, stBundle, meta ->
+        archiveAndSessionMetaFlow,
+        insightsMetaFlow
+    ) { repBundle, stBundle, meta, insights ->
         val perms = repBundle.session?.permissions
         ComprehensiveReportsUiState(
             periodMode = repBundle.period.mode,
@@ -603,6 +649,9 @@ class ComprehensiveReportsViewModel @Inject constructor(
             stocktakeFilter = stBundle.filter,
             stocktakeQuery = stBundle.query,
             archives = meta.second,
+            monthOverMonth = insights.first,
+            debtAging = repBundle.debtAging,
+            topSuppliers = insights.second,
             preferences = repBundle.prefs,
             canViewReports = perms?.canViewReports ?: false,
             canViewProfits = perms?.canViewProfits ?: false,

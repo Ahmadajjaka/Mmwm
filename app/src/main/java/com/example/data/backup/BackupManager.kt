@@ -59,6 +59,16 @@ import java.util.zip.GZIPOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class SafetyBackupAuditResult(
+    val checkedCount: Int,
+    val validCount: Int,
+    val corruptedDeletedCount: Int,
+    val oldPrunedCount: Int,
+    val freedBytes: Long
+) {
+    val totalDeletedCount: Int get() = corruptedDeletedCount + oldPrunedCount
+}
+
 @Singleton
 class BackupManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -245,6 +255,7 @@ class BackupManager @Inject constructor(
                             }
                         }
                     }
+                    runCatching { pruneSafetySnapshotsInternal(maxSafetyKeep = MAX_SAFETY_BACKUPS_TO_KEEP) }
                     safetyFile
                 }
             }
@@ -868,6 +879,96 @@ class BackupManager @Inject constructor(
                 nowMs = nowMs,
                 maxAgeMs = maxAgeMs,
                 keepCount = keepCount
+            )
+        }
+    }
+
+    private fun isAnySafetySnapshotFile(file: File): Boolean {
+        if (!file.isFile) return false
+        val lower = file.name.lowercase(Locale.US)
+        return (isSafetyBackupFileName(file.name) || lower.startsWith("mamo_safety_")) &&
+            isSqliteOrCompressedBackupExt(lower)
+    }
+
+    private fun pruneSafetySnapshotsInternal(maxSafetyKeep: Int = MAX_SAFETY_BACKUPS_TO_KEEP): Pair<Int, Long> {
+        val safeKeep = maxSafetyKeep.coerceAtLeast(1)
+        val safetyFiles = backupDirectory()
+            .listFiles { f -> isAnySafetySnapshotFile(f) }
+            ?.sortedByDescending { it.lastModified() }
+            .orEmpty()
+        var deleted = 0
+        var freed = 0L
+        safetyFiles.drop(safeKeep).forEach { file ->
+            val len = file.length()
+            if (runCatching { file.delete() }.getOrDefault(false)) {
+                deleted++
+                freed += len
+            }
+        }
+        return deleted to freed
+    }
+
+    suspend fun auditAndCleanupSafetyBackups(
+        maxSafetyKeep: Int = MAX_SAFETY_BACKUPS_TO_KEEP
+    ): SafetyBackupAuditResult = withContext(Dispatchers.IO) {
+        backupMutex.withLock {
+            val safetyFiles = backupDirectory()
+                .listFiles { f -> isAnySafetySnapshotFile(f) }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+
+            var checked = 0
+            var corruptedDeleted = 0
+            var freedBytes = 0L
+            val validFiles = mutableListOf<File>()
+
+            safetyFiles.forEach { file ->
+                checked++
+                val isOk = if (file.name.lowercase(Locale.US).endsWith(".db.gz")) {
+                    runCatching {
+                        if (file.length() <= 0L) false
+                        else {
+                            val buf = ByteArray(4096)
+                            GZIPInputStream(file.inputStream()).use { gis ->
+                                while (gis.read(buf) != -1) {
+                                    // Stream-verify entire gzip payload
+                                }
+                            }
+                            true
+                        }
+                    }.getOrDefault(false)
+                } else {
+                    val inspection = inspectSqliteFileInternal(file, file.name, file.absolutePath)
+                    inspection.integrityOk && inspection.schemaCompatible
+                }
+
+                if (isOk) {
+                    validFiles.add(file)
+                } else {
+                    val len = file.length()
+                    if (runCatching { file.delete() }.getOrDefault(false)) {
+                        corruptedDeleted++
+                        freedBytes += len
+                    }
+                }
+            }
+
+            val safeKeep = maxSafetyKeep.coerceAtLeast(1)
+            var oldPruned = 0
+            validFiles.sortedByDescending { it.lastModified() }.drop(safeKeep).forEach { file ->
+                val len = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    oldPruned++
+                    freedBytes += len
+                }
+            }
+
+            SafetyBackupAuditResult(
+                checkedCount = checked,
+                validCount = (validFiles.size - oldPruned).coerceAtLeast(0),
+                corruptedDeletedCount = corruptedDeleted,
+                oldPrunedCount = oldPruned,
+                freedBytes = freedBytes
             )
         }
     }
@@ -1818,7 +1919,7 @@ class BackupManager @Inject constructor(
         const val MAX_BACKUP_AGE_MS = MAX_BACKUP_AGE_DAYS * 24L * 60L * 60L * 1000L
         const val MAX_BACKUP_STREAM_BYTES = 128L * 1024L * 1024L
         const val MAX_BACKUP_DECOMPRESSED_BYTES = 128L * 1024L * 1024L
-        const val MAX_SAFETY_BACKUPS_TO_KEEP = 3
+        const val MAX_SAFETY_BACKUPS_TO_KEEP = 5
         const val STATUS_SKIPPED_UNCHANGED = "SKIPPED_UNCHANGED"
 
         fun sha256Hex(bytes: ByteArray): String {

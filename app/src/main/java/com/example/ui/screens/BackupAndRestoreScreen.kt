@@ -155,6 +155,7 @@ fun BackupAndRestoreScreen(
     onSaveCloudPassphrase: (String) -> Unit = {},
     onDeleteLocalStorePreservingAuth: () -> Unit = {},
     onPruneOldBackups: () -> Unit = {},
+    onAuditSafetyBackups: () -> Unit = {},
     onWipeAllDeviceFiles: () -> Unit = {},
     onVerifyAdminPin: (suspend (String, String) -> Boolean)? = null
 ) {
@@ -671,11 +672,20 @@ fun BackupAndRestoreScreen(
                     OutlinedButton(
                         onClick = onPruneOldBackups,
                         enabled = !isBusy,
-                        modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("prune_old_backups_btn")
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).minimumInteractiveComponentSize().testTag("prune_old_backups_btn")
                     ) {
                         Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("حذف النسخ القديمة والأقدم من شهر الآن")
+                    }
+                    OutlinedButton(
+                        onClick = onAuditSafetyBackups,
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).minimumInteractiveComponentSize().testTag("backup_audit_safety_btn")
+                    ) {
+                        Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("فحص سلامة نسخ الأمان وتنظيفها")
                     }
                 }
             }

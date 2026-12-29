@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.core.security.LicenseProofEnvelope
 import com.example.core.security.LicenseSecurityVault
+import com.example.core.security.MonotonicClockEvaluation
 import com.example.core.security.OperationType
 import com.example.core.security.handleFirestoreError
 import com.google.firebase.Firebase
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -69,7 +72,9 @@ data class CloudLicenseRecord(
     val createdBy: String? = null,
     val transferCount: Int = 0,
     val transferredAtMillis: Long? = null,
-    val renewedAtMillis: Long? = null
+    val renewedAtMillis: Long? = null,
+    val referenceNowMillis: Long = 0L,
+    val clockRollbackDetected: Boolean = false
 ) {
     val expiresAtMillis: Long?
         get() = if (used && durationDays > 0 && activatedAtMillis != null) {
@@ -78,16 +83,29 @@ data class CloudLicenseRecord(
             null
         }
 
+    val effectiveNowMillis: Long
+        get() = maxOf(
+            System.currentTimeMillis(),
+            referenceNowMillis,
+            lastSeenAtMillis ?: 0L,
+            activatedAtMillis ?: 0L,
+            renewedAtMillis ?: 0L
+        )
+
+    val effectiveClockRollback: Boolean
+        get() = clockRollbackDetected ||
+            System.currentTimeMillis() < (effectiveNowMillis - LicenseSecurityVault.CLOCK_ROLLBACK_TOLERANCE_MS)
+
     val daysRemaining: Int?
         get() {
             val exp = expiresAtMillis ?: return null
-            val rem = exp - System.currentTimeMillis()
+            val rem = exp - effectiveNowMillis
             if (rem <= 0L) return 0
             return ((rem + LicenseSecurityVault.MS_PER_DAY - 1L) / LicenseSecurityVault.MS_PER_DAY).toInt()
         }
 
     val isExpiredNow: Boolean
-        get() = expiresAtMillis?.let { System.currentTimeMillis() > it } == true
+        get() = expiresAtMillis?.let { effectiveNowMillis > it } == true
 
     val isExpiringSoon: Boolean
         get() = used && !revoked && (daysRemaining?.let { it in 0..LicenseSecurityVault.EXPIRY_WARNING_THRESHOLD_DAYS } == true)
@@ -148,6 +166,24 @@ open class LicenseRepository @Inject constructor(
             LicenseStatus.Required
         }
         return verified != null
+    }
+
+    open fun evaluateGlobalClock(
+        serverWallMs: Long = 0L,
+        extraFloorMs: Long = 0L
+    ): MonotonicClockEvaluation = vault.evaluateAndAdvanceGlobalClock(
+        serverWallMs = serverWallMs,
+        extraFloorMs = extraFloorMs
+    )
+
+    open suspend fun refreshGlobalClockFromServer(
+        extraFloorMs: Long = 0L
+    ): MonotonicClockEvaluation = withContext(Dispatchers.IO) {
+        val serverNow = fetchServerTimeMillis()
+        vault.evaluateAndAdvanceGlobalClock(
+            serverWallMs = serverNow,
+            extraFloorMs = extraFloorMs
+        )
     }
 
     suspend fun verifyLocalLicense(): Boolean = withContext(Dispatchers.IO) {
@@ -238,10 +274,25 @@ open class LicenseRepository @Inject constructor(
             )
 
             val (redeemedKey, licType, durDays) = redeemedInfo
+            var serverNowMs = fetchServerTimeMillis()
+            if (serverNowMs <= 0L) {
+                serverNowMs = runCatching {
+                    withTimeoutOrNull(SERVER_TIME_TIMEOUT_MS) {
+                        val docSnap = db.collection(COLLECTION_LICENSES)
+                            .document(redeemedKey)
+                            .get(Source.SERVER)
+                            .await()
+                        docSnap.getTimestamp("activatedAt")?.toDate()?.time
+                            ?: docSnap.getTimestamp("lastSeenAt")?.toDate()?.time
+                            ?: 0L
+                    } ?: 0L
+                }.getOrDefault(0L)
+            }
             val envelope = vault.sealActivation(
                 normalizedKey = redeemedKey,
                 licenseType = licType,
-                durationDays = durDays
+                durationDays = durDays,
+                serverNowMillis = serverNowMs
             )
             _status.value = LicenseStatus.Verified(envelope)
             Result.success(envelope)
@@ -290,21 +341,46 @@ open class LicenseRepository @Inject constructor(
 
     fun hasRecoverableExpiredLicense(): Boolean {
         val env = vault.readEnvelopeForRenewalSync() ?: return false
-        return env.expiresAtMillis > 0L &&
-            System.currentTimeMillis() > env.expiresAtMillis &&
+        return vault.isEnvelopeExpired(env) &&
             isValidLicenseFormat(env.licenseKeyPlaintext)
     }
 
     /**
+     * Fetches authoritative UTC epoch millis from a lightweight HTTPS HEAD Date header.
+     * Fails gracefully with 0L when offline or timed out so offline operation is never blocked.
+     */
+    private suspend fun fetchServerTimeMillis(): Long = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(SERVER_TIME_TIMEOUT_MS) {
+            runCatching {
+                val conn = (URL(SERVER_TIME_ENDPOINT).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    connectTimeout = 3_000
+                    readTimeout = 3_000
+                    useCaches = false
+                    instanceFollowRedirects = false
+                }
+                try {
+                    conn.connect()
+                    val serverDate = conn.date
+                    if (serverDate > 1_700_000_000_000L) serverDate else 0L
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(0L)
+        } ?: 0L
+    }
+
+    /**
      * Non-blocking online telemetry heartbeat + zero-PII renewal/revocation sync via `/license_sync/{key}`.
-     * Safely supports already-expired local proofs so remote renewals unlock the app automatically.
+     * Anchors the local monotonic clock to authoritative server time when reachable and safely supports
+     * already-expired local proofs so remote renewals unlock the app automatically.
      * Returns `true` if a valid license proof is active after sync.
      */
     open suspend fun syncLicensedDeviceWithServerIfOnline(): Boolean = withContext(Dispatchers.IO) {
         val envelope = vault.readEnvelopeForRenewalSync() ?: return@withContext false
         val key = envelope.licenseKeyPlaintext.takeIf { isValidLicenseFormat(it) }
             ?: return@withContext (vault.verifyLocalProof() != null)
-        val wasExpired = envelope.expiresAtMillis > 0L && System.currentTimeMillis() > envelope.expiresAtMillis
+        val wasExpired = vault.isEnvelopeExpired(envelope)
 
         if (!wasExpired) {
             runCatching {
@@ -322,6 +398,8 @@ open class LicenseRepository @Inject constructor(
             }
         }
 
+        var bestServerNowMs = fetchServerTimeMillis()
+
         runCatching {
             val syncSnap = withTimeoutOrNull(HEARTBEAT_TIMEOUT_MS) {
                 db.collection(COLLECTION_LICENSE_SYNC)
@@ -330,6 +408,10 @@ open class LicenseRepository @Inject constructor(
                     .await()
             }
             if (syncSnap != null && syncSnap.exists()) {
+                val syncUpdatedAtMs = syncSnap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                if (syncUpdatedAtMs > bestServerNowMs) {
+                    bestServerNowMs = syncUpdatedAtMs
+                }
                 val remoteRevoked = syncSnap.getBoolean("revoked") ?: false
                 if (remoteRevoked) {
                     vault.revokeLocalProof()
@@ -347,11 +429,11 @@ open class LicenseRepository @Inject constructor(
                     val updated = vault.updateProofTerm(
                         licenseType = remoteType.name,
                         durationDays = remoteDays,
-                        serverExpiresAtMillis = remoteExpiresAt
+                        serverExpiresAtMillis = remoteExpiresAt,
+                        serverNowMillis = bestServerNowMs
                     )
                     if (updated != null) {
-                        val validNow = updated.expiresAtMillis <= 0L ||
-                            System.currentTimeMillis() <= updated.expiresAtMillis
+                        val validNow = !vault.isEnvelopeExpired(updated, bestServerNowMs)
                         _status.value = if (validNow) LicenseStatus.Verified(updated) else LicenseStatus.Required
                         return@withContext validNow
                     }
@@ -359,7 +441,28 @@ open class LicenseRepository @Inject constructor(
             }
         }
 
-        val currentValid = vault.verifyLocalProof()
+        if (bestServerNowMs <= 0L) {
+            runCatching {
+                val licSnap = withTimeoutOrNull(HEARTBEAT_TIMEOUT_MS) {
+                    db.collection(COLLECTION_LICENSES)
+                        .document(key)
+                        .get(Source.SERVER)
+                        .await()
+                }
+                if (licSnap != null && licSnap.exists()) {
+                    val serverDocMs = maxOf(
+                        licSnap.getTimestamp("lastSeenAt")?.toDate()?.time ?: 0L,
+                        licSnap.getTimestamp("activatedAt")?.toDate()?.time ?: 0L,
+                        licSnap.getTimestamp("renewedAt")?.toDate()?.time ?: 0L
+                    )
+                    if (serverDocMs > bestServerNowMs) {
+                        bestServerNowMs = serverDocMs
+                    }
+                }
+            }
+        }
+
+        val currentValid = vault.verifyLocalProof(serverNowMillis = bestServerNowMs)
         _status.value = if (currentValid != null) LicenseStatus.Verified(currentValid) else LicenseStatus.Required
         currentValid != null
     }
@@ -624,7 +727,7 @@ open class LicenseRepository @Inject constructor(
                     return@addSnapshotListener
                 }
 
-                val records = snapshot?.documents.orEmpty().mapNotNull { doc ->
+                val rawRecords = snapshot?.documents.orEmpty().mapNotNull { doc ->
                     val keyId = doc.id
                     if (!isValidLicenseFormat(keyId)) return@mapNotNull null
                     val parsedType = LicenseTypeOption.fromRaw(doc.getString("licenseType"))
@@ -647,6 +750,21 @@ open class LicenseRepository @Inject constructor(
                         transferCount = (doc.getLong("transferCount")?.toInt() ?: 0).coerceAtLeast(0),
                         transferredAtMillis = doc.getTimestamp("transferredAt")?.toDate()?.time,
                         renewedAtMillis = doc.getTimestamp("renewedAt")?.toDate()?.time
+                    )
+                }
+                val serverFloor = rawRecords.maxOfOrNull { rec ->
+                    maxOf(
+                        rec.lastSeenAtMillis ?: 0L,
+                        rec.activatedAtMillis ?: 0L,
+                        rec.renewedAtMillis ?: 0L,
+                        rec.createdAtMillis ?: 0L
+                    )
+                } ?: 0L
+                val clockEval = vault.evaluateAndAdvanceGlobalClock(extraFloorMs = serverFloor)
+                val records = rawRecords.map { rec ->
+                    rec.copy(
+                        referenceNowMillis = clockEval.effectiveNowMs,
+                        clockRollbackDetected = clockEval.rollbackDetected
                     )
                 }.sortedWith(
                     compareBy<CloudLicenseRecord> { it.revoked }
@@ -990,7 +1108,14 @@ open class LicenseRepository @Inject constructor(
             return@withContext Result.failure(LicenseActivationException(GENERIC_UNAUTHORIZED_MESSAGE))
         }
 
-        val now = System.currentTimeMillis()
+        val now = vault.evaluateAndAdvanceGlobalClock(
+            serverWallMs = fetchServerTimeMillis(),
+            extraFloorMs = maxOf(
+                record.lastSeenAtMillis ?: 0L,
+                record.activatedAtMillis ?: 0L,
+                record.renewedAtMillis ?: 0L
+            )
+        ).effectiveNowMs
         val newType: LicenseTypeOption
         val newDurationDays: Int
         val newExpiresAtMillis: Long
@@ -1264,6 +1389,8 @@ open class LicenseRepository @Inject constructor(
     companion object {
         const val COLLECTION_LICENSES = "licenses"
         const val COLLECTION_LICENSE_SYNC = "license_sync"
+        private const val SERVER_TIME_ENDPOINT = "https://clients3.google.com/generate_204"
+        private const val SERVER_TIME_TIMEOUT_MS = 3_500L
         const val COLLECTION_APP_CONFIG = "app_config"
         const val DOC_OWNER_REGISTRY = "owner_registry"
         const val DOC_OWNER_GATE = "owner_gate"

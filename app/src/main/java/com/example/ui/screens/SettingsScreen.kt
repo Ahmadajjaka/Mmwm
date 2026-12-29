@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
@@ -160,6 +162,7 @@ import com.google.firebase.auth.FirebaseUser
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Verified
+import com.example.data.preferences.WinterSnowEffectMode
 
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -203,7 +206,9 @@ fun SettingsScreen(
     onSaveAiConfig: (LocalAiGenerationConfig) -> Unit = {},
     onResetAiConfig: () -> Unit = {},
     onToggleSecurityCapture: (Boolean) -> Unit = {},
-    isVerifiedOwner: Boolean = false
+    isVerifiedOwner: Boolean = false,
+    onWinterSnowModeChange: (WinterSnowEffectMode) -> Unit = {},
+    onPreviewWinterSnow: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -592,6 +597,54 @@ fun SettingsScreen(
                             onClick = { onProfitModeChange(ProfitFormulaMode.MARGIN_ON_SALE) },
                             label = { Text("هامش على المبيع") }
                         )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AcUnit,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text("أجواء الشتاء والثلج (عند الخمول)", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "عند ترك التطبيق دون لمس لمدة 15 ثانية يتساقط الثلج وتظهر مشاهد شتوية صغيرة متحركة (تراشق بالثلج، متزلج، رجل ثلج)، وتختفي فوراً عند لمس الشاشة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        WinterSnowEffectMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.winterSnowEffectMode == mode,
+                                onClick = { onWinterSnowModeChange(mode) },
+                                label = { Text(mode.labelAr) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_winter_mode_${mode.name}")
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onPreviewWinterSnow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_winter_preview_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AcUnit,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("معاينة أجواء الشتاء الآن")
                     }
                 }
             }

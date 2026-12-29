@@ -24,6 +24,17 @@ import javax.inject.Singleton
 
 private val Context.mamoDataStore by preferencesDataStore(name = "mamo_preferences")
 
+enum class WinterSnowEffectMode(val labelAr: String) {
+    WINTER_AUTO("تلقائي في الشتاء"),
+    ALWAYS_ON("مفعّل دائماً"),
+    OFF("إيقاف");
+
+    companion object {
+        fun fromName(name: String?): WinterSnowEffectMode =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: WINTER_AUTO
+    }
+}
+
 data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.LIGHT,
     val digitStyle: DigitStyle = DigitStyle.ENGLISH,
@@ -82,7 +93,8 @@ data class AppPreferences(
     val lastCompactionAt: Long = 0L,
     val lastCompactionSavedBytes: Long = 0L,
     val lastLocalBackupSignature: String = "",
-    val lastUploadedContentSha256: String = ""
+    val lastUploadedContentSha256: String = "",
+    val winterSnowEffectMode: WinterSnowEffectMode = WinterSnowEffectMode.WINTER_AUTO
 )
 
 @Singleton
@@ -147,6 +159,7 @@ class PreferencesRepository @Inject constructor(
         val LAST_COMPACTION_SAVED_BYTES = longPreferencesKey("last_compaction_saved_bytes")
         val LAST_LOCAL_BACKUP_SIGNATURE = stringPreferencesKey("last_local_backup_signature")
         val LAST_UPLOADED_CONTENT_SHA256 = stringPreferencesKey("last_uploaded_content_sha256")
+        val WINTER_SNOW_EFFECT_MODE = stringPreferencesKey("winter_snow_effect_mode")
     }
 
     val preferences: Flow<AppPreferences> = context.mamoDataStore.data.map { prefs ->
@@ -220,12 +233,17 @@ class PreferencesRepository @Inject constructor(
             lastCompactionAt = prefs[Keys.LAST_COMPACTION_AT] ?: 0L,
             lastCompactionSavedBytes = prefs[Keys.LAST_COMPACTION_SAVED_BYTES] ?: 0L,
             lastLocalBackupSignature = prefs[Keys.LAST_LOCAL_BACKUP_SIGNATURE] ?: "",
-            lastUploadedContentSha256 = prefs[Keys.LAST_UPLOADED_CONTENT_SHA256] ?: ""
+            lastUploadedContentSha256 = prefs[Keys.LAST_UPLOADED_CONTENT_SHA256] ?: "",
+            winterSnowEffectMode = WinterSnowEffectMode.fromName(prefs[Keys.WINTER_SNOW_EFFECT_MODE])
         )
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.mamoDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setWinterSnowEffectMode(mode: WinterSnowEffectMode) {
+        context.mamoDataStore.edit { it[Keys.WINTER_SNOW_EFFECT_MODE] = mode.name }
     }
 
     suspend fun setDigitStyle(style: DigitStyle) {

@@ -192,4 +192,30 @@ object WhatsAppShareHelper {
             false
         }
     }
+
+    fun buildOverdueDebtReminderText(
+        debtorName: String,
+        overdueAmountUsd: Double,
+        oldestDays: Int,
+        openCount: Int,
+        storeName: String,
+        storePhone: String = "",
+        digitStyle: com.example.domain.model.DigitStyle = com.example.domain.model.DigitStyle.ENGLISH
+    ): String {
+        val cleanStore = storeName.ifBlank { "خردوات المامو" }
+        val amountText = NumberFormatter.formatCurrency(overdueAmountUsd, CurrencyCode.USD, digitStyle)
+        val daysText = NumberFormatter.formatNumber(oldestDays.toDouble(), 0, digitStyle)
+        val countText = NumberFormatter.formatNumber(openCount.toDouble(), 0, digitStyle)
+        return buildString {
+            appendLine("السلام عليكم أستاذ ${debtorName.ifBlank { "الكريم" }}،")
+            appendLine("تحية طيبة من *$cleanStore*.")
+            appendLine("نود تذكيركم بلطف بوجود رصيد مستحق متأخر منذ *$daysText يوماً*:")
+            appendLine("• المبلغ المتبقي: *$amountText* ($countText دفعة/فاتورة مفتوحة)")
+            appendLine("نرجو التكرم بمراجعة الحساب أو التواصل لتنسيق السداد في الوقت المناسب لكم.")
+            if (storePhone.isNotBlank()) {
+                appendLine("للاستفسار: $storePhone")
+            }
+            append("شاكرين تعاونكم الدائم")
+        }
+    }
 }

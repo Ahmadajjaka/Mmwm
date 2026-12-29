@@ -84,7 +84,25 @@ data class PosUiState(
     val categorySearchQuery: String = "",
     val totalCategoriesCount: Int = 0,
     val filteredCategoriesCount: Int = 0,
-    val hasMoreCategories: Boolean = false
+    val hasMoreCategories: Boolean = false,
+    val parkedCarts: List<ParkedSaleCart> = emptyList()
+)
+
+data class ParkedSaleCart(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val items: List<SaleCartItem>,
+    val saleMode: SalePriceMode,
+    val displayCurrency: CurrencyCode,
+    val customerId: String?,
+    val customerName: String,
+    val paymentMethod: PaymentMethodType,
+    val paidAmountText: String,
+    val discountText: String,
+    val notes: String,
+    val debtDueDateAt: Long?,
+    val totalInDisplayCurrency: Double,
+    val parkedAt: Long = System.currentTimeMillis()
 )
 
 enum class PosCompletionAction {
@@ -121,6 +139,7 @@ class PosViewModel @Inject constructor(
     private val _discount = MutableStateFlow("")
     private val _notes = MutableStateFlow("")
     private val _debtDueDateAt = MutableStateFlow<Long?>(null)
+    private val _parkedCarts = MutableStateFlow<List<ParkedSaleCart>>(emptyList())
     private var currentTxUuid: String = UUID.randomUUID().toString()
 
     private val _isSubmitting = MutableStateFlow(false)
@@ -273,6 +292,8 @@ class PosViewModel @Inject constructor(
         PosPaymentMeta(a, b, c, d, due)
     }
 
+    private val cartAndParkedFlow = combine(_cart, _parkedCarts) { c, p -> c to p }
+
     val uiState: StateFlow<PosUiState> = combine(
         combine(
             pagedCategoriesFlow,
@@ -286,8 +307,10 @@ class PosViewModel @Inject constructor(
         pagedBundleFlow,
         metaFlow,
         paymentMetaFlow,
-        _cart
-    ) { dbBundle, paged, meta, pay, cart ->
+        cartAndParkedFlow
+    ) { dbBundle, paged, meta, pay, cartPair ->
+        val cart = cartPair.first
+        val parkedCarts = cartPair.second
         @Suppress("UNCHECKED_CAST")
         val catTriple = dbBundle[0] as Triple<List<CategoryEntity>, Int, Int>
         val cats = catTriple.first
@@ -351,7 +374,8 @@ class PosViewModel @Inject constructor(
             categorySearchQuery = catQuery,
             totalCategoriesCount = totalCatCount,
             filteredCategoriesCount = filteredCatCount,
-            hasMoreCategories = cats.size < filteredCatCount
+            hasMoreCategories = cats.size < filteredCatCount,
+            parkedCarts = parkedCarts
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PosUiState())
 
@@ -585,6 +609,75 @@ class PosViewModel @Inject constructor(
         _customer.value = null to "زبون نقدي"
         _debtDueDateAt.value = null
         currentTxUuid = UUID.randomUUID().toString()
+    }
+
+    fun parkCurrentCart() {
+        val currentCart = _cart.value
+        if (currentCart.isEmpty()) {
+            _statusMessage.value = "السلة فارغة — لا يوجد ما يتم تعليقه"
+            return
+        }
+        val state = uiState.value
+        val customerLabel = state.selectedCustomerName.ifBlank { "زبون نقدي" }
+        val parked = ParkedSaleCart(
+            label = customerLabel,
+            items = currentCart,
+            saleMode = _saleMode.value,
+            displayCurrency = _displayCurrency.value,
+            customerId = _customer.value.first,
+            customerName = customerLabel,
+            paymentMethod = _paymentMethod.value,
+            paidAmountText = _paidAmount.value,
+            discountText = _discount.value,
+            notes = _notes.value,
+            debtDueDateAt = _debtDueDateAt.value,
+            totalInDisplayCurrency = state.totalInDisplayCurrency
+        )
+        _parkedCarts.update { listOf(parked) + it }
+        clearCart()
+        _statusMessage.value = "تم تعليق فاتورة «$customerLabel» (${parked.items.size} بند) ✓"
+    }
+
+    fun resumeParkedCart(parkedId: String) {
+        val target = _parkedCarts.value.firstOrNull { it.id == parkedId } ?: return
+        val currentCart = _cart.value
+        val remaining = _parkedCarts.value.filterNot { it.id == parkedId }
+        val updatedParked = if (currentCart.isNotEmpty()) {
+            val st = uiState.value
+            val swapBack = ParkedSaleCart(
+                label = st.selectedCustomerName.ifBlank { "زبون نقدي" },
+                items = currentCart,
+                saleMode = _saleMode.value,
+                displayCurrency = _displayCurrency.value,
+                customerId = _customer.value.first,
+                customerName = st.selectedCustomerName.ifBlank { "زبون نقدي" },
+                paymentMethod = _paymentMethod.value,
+                paidAmountText = _paidAmount.value,
+                discountText = _discount.value,
+                notes = _notes.value,
+                debtDueDateAt = _debtDueDateAt.value,
+                totalInDisplayCurrency = st.totalInDisplayCurrency
+            )
+            listOf(swapBack) + remaining
+        } else {
+            remaining
+        }
+        _parkedCarts.value = updatedParked
+        _cart.value = target.items
+        _saleMode.value = target.saleMode
+        _displayCurrency.value = target.displayCurrency
+        _customer.value = target.customerId to target.customerName
+        _paymentMethod.value = target.paymentMethod
+        _paidAmount.value = target.paidAmountText
+        _discount.value = target.discountText
+        _notes.value = target.notes
+        _debtDueDateAt.value = target.debtDueDateAt
+        currentTxUuid = UUID.randomUUID().toString()
+        _statusMessage.value = "تمت استعادة فاتورة «${target.label}» ✓"
+    }
+
+    fun removeParkedCart(parkedId: String) {
+        _parkedCarts.update { list -> list.filterNot { it.id == parkedId } }
     }
 
     fun loadInvoiceForRepeat(

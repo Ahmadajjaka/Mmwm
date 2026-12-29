@@ -42,7 +42,18 @@ data class LicenseProofEnvelope(
     val licenseType: String = "PERMANENT",
     val durationDays: Int = 0,
     val expiresAtMillis: Long = 0L,
-    val licenseKeyPlaintext: String = ""
+    val licenseKeyPlaintext: String = "",
+    val maxSeenWallMs: Long = 0L,
+    val lastSeenElapsedMs: Long = 0L,
+    val lastSeenBootCount: Int = -1,
+    val clockRollbackDetected: Boolean = false
+)
+
+data class MonotonicClockEvaluation(
+    val effectiveNowMs: Long,
+    val nextMaxSeenWallMs: Long,
+    val rollbackDetected: Boolean,
+    val shouldPersist: Boolean
 )
 
 @Serializable
@@ -50,6 +61,15 @@ private data class ThrottleRecord(
     val failedAttempts: Int = 0,
     val lockedUntilWallMs: Long = 0L,
     val lockedUntilElapsedMs: Long = 0L
+)
+
+@Serializable
+private data class GlobalClockState(
+    val version: Int = 1,
+    val maxSeenWallMs: Long = 0L,
+    val lastSeenElapsedMs: Long = 0L,
+    val lastSeenBootCount: Int = -1,
+    val clockRollbackDetected: Boolean = false
 )
 
 interface KeystoreAeadCipher {
@@ -122,12 +142,28 @@ class LicenseSecurityVault @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private var cipherOverride: KeystoreAeadCipher? = null
+    private var wallClockProvider: () -> Long = { System.currentTimeMillis() }
+    private var elapsedClockProvider: () -> Long = { SystemClock.elapsedRealtime() }
+    private var bootCountProvider: () -> Int = { readBootCount(context) }
 
     internal constructor(
         context: Context,
         cipherOverride: KeystoreAeadCipher
     ) : this(context) {
         this.cipherOverride = cipherOverride
+    }
+
+    internal constructor(
+        context: Context,
+        cipherOverride: KeystoreAeadCipher,
+        wallClockProvider: () -> Long,
+        elapsedClockProvider: () -> Long,
+        bootCountProvider: () -> Int
+    ) : this(context) {
+        this.cipherOverride = cipherOverride
+        this.wallClockProvider = wallClockProvider
+        this.elapsedClockProvider = elapsedClockProvider
+        this.bootCountProvider = bootCountProvider
     }
 
     private val json = Json {
@@ -148,6 +184,100 @@ class LicenseSecurityVault @Inject constructor(
     private fun throttleFile(): File {
         val dir = context.noBackupFilesDir ?: context.filesDir
         return File(dir, THROTTLE_FILE_NAME)
+    }
+
+    private fun globalClockFile(): File {
+        val dir = context.noBackupFilesDir ?: context.filesDir
+        return File(dir, GLOBAL_CLOCK_FILE_NAME)
+    }
+
+    fun currentWallClockMillis(): Long = wallClockProvider()
+
+    /**
+     * Evaluates and persists a device-wide encrypted monotonic clock anchor shared between
+     * customer license verification and the owner license monitoring screen.
+     */
+    fun evaluateAndAdvanceGlobalClock(
+        serverWallMs: Long = 0L,
+        extraFloorMs: Long = 0L
+    ): MonotonicClockEvaluation {
+        synchronized(lock) {
+            val prev = readGlobalClockState()
+            val wallNow = wallClockProvider()
+            val elapsedNow = elapsedClockProvider().coerceAtLeast(0L)
+            val bootNow = bootCountProvider()
+            val proofFloor = readEnvelopeForRenewalSync()?.let {
+                maxOf(it.activatedAtMillis, it.maxSeenWallMs)
+            } ?: 0L
+            val previousMax = maxOf(
+                prev?.maxSeenWallMs ?: 0L,
+                proofFloor,
+                extraFloorMs.coerceAtLeast(0L)
+            )
+            val sameBootSession = prev != null &&
+                bootNow >= 0 &&
+                prev.lastSeenBootCount == bootNow &&
+                prev.lastSeenElapsedMs > 0L &&
+                elapsedNow >= prev.lastSeenElapsedMs
+            val uptimeProjectedMs = if (sameBootSession) {
+                previousMax + (elapsedNow - prev.lastSeenElapsedMs)
+            } else {
+                previousMax
+            }
+            val safeServerMs = serverWallMs.coerceAtLeast(0L)
+            val nextMaxSeenWallMs = maxOf(previousMax, uptimeProjectedMs, safeServerMs, wallNow)
+            val rollbackDetected = wallNow < (nextMaxSeenWallMs - CLOCK_ROLLBACK_TOLERANCE_MS)
+            val elapsedResetDetected = prev != null && elapsedNow < prev.lastSeenElapsedMs
+            val bootCountChanged = prev != null && bootNow >= 0 && bootNow != prev.lastSeenBootCount
+            val shouldPersist = prev == null ||
+                rollbackDetected != prev.clockRollbackDetected ||
+                bootCountChanged ||
+                elapsedResetDetected ||
+                safeServerMs > prev.maxSeenWallMs ||
+                extraFloorMs > prev.maxSeenWallMs ||
+                (nextMaxSeenWallMs - prev.maxSeenWallMs) >= PERSIST_ADVANCE_THRESHOLD_MS
+
+            if (shouldPersist) {
+                writeGlobalClockState(
+                    GlobalClockState(
+                        version = 1,
+                        maxSeenWallMs = nextMaxSeenWallMs,
+                        lastSeenElapsedMs = elapsedNow,
+                        lastSeenBootCount = if (bootNow >= 0) bootNow else (prev?.lastSeenBootCount ?: -1),
+                        clockRollbackDetected = rollbackDetected
+                    )
+                )
+            }
+            return MonotonicClockEvaluation(
+                effectiveNowMs = nextMaxSeenWallMs,
+                nextMaxSeenWallMs = nextMaxSeenWallMs,
+                rollbackDetected = rollbackDetected,
+                shouldPersist = shouldPersist
+            )
+        }
+    }
+
+    private fun readGlobalClockState(): GlobalClockState? {
+        val file = globalClockFile()
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            val bytes = aeadCipher.decrypt(file.readBytes())
+            json.decodeFromString<GlobalClockState>(bytes.toString(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    private fun writeGlobalClockState(state: GlobalClockState) {
+        runCatching {
+            val file = globalClockFile()
+            file.parentFile?.mkdirs()
+            val sealed = aeadCipher.encrypt(json.encodeToString(state).toByteArray(Charsets.UTF_8))
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            temp.writeBytes(sealed)
+            if (!temp.renameTo(file)) {
+                file.writeBytes(sealed)
+                temp.delete()
+            }
+        }
     }
 
     @SuppressLint("HardwareIds")
@@ -193,14 +323,21 @@ class LicenseSecurityVault @Inject constructor(
     fun sealActivation(
         normalizedKey: String,
         licenseType: String = "PERMANENT",
-        durationDays: Int = 0
+        durationDays: Int = 0,
+        serverNowMillis: Long = 0L
     ): LicenseProofEnvelope {
         synchronized(lock) {
             val identity = readDeviceIdentity()
             val nonceBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            val now = System.currentTimeMillis()
+            val wallNow = wallClockProvider()
+            val elapsedNow = elapsedClockProvider().coerceAtLeast(0L)
+            val bootNow = bootCountProvider()
+            val globalBefore = readGlobalClockState()
+            val anchorNow = if (serverNowMillis > 0L) serverNowMillis else wallNow
+            val highWaterNow = maxOf(anchorNow, globalBefore?.maxSeenWallMs ?: 0L)
+            val rollbackAtActivation = wallNow < (highWaterNow - CLOCK_ROLLBACK_TOLERANCE_MS)
             val expiresAt = if (durationDays > 0) {
-                now + durationDays.toLong() * 86_400_000L
+                anchorNow + durationDays.toLong() * MS_PER_DAY
             } else {
                 0L
             }
@@ -210,14 +347,27 @@ class LicenseSecurityVault @Inject constructor(
                 deviceFingerprint = identity.fingerprintHash,
                 appPackage = identity.appPackage,
                 appSignatureSha256 = identity.appSignatureSha256,
-                activatedAtMillis = now,
+                activatedAtMillis = anchorNow,
                 nonce = nonceBytes.joinToString("") { "%02x".format(it) },
                 licenseType = licenseType,
                 durationDays = durationDays.coerceAtLeast(0),
                 expiresAtMillis = expiresAt,
-                licenseKeyPlaintext = normalizedKey
+                licenseKeyPlaintext = normalizedKey,
+                maxSeenWallMs = highWaterNow,
+                lastSeenElapsedMs = elapsedNow,
+                lastSeenBootCount = bootNow,
+                clockRollbackDetected = rollbackAtActivation
             )
             writeSealedEnvelope(envelope)
+            writeGlobalClockState(
+                GlobalClockState(
+                    version = 1,
+                    maxSeenWallMs = highWaterNow,
+                    lastSeenElapsedMs = elapsedNow,
+                    lastSeenBootCount = if (bootNow >= 0) bootNow else (globalBefore?.lastSeenBootCount ?: -1),
+                    clockRollbackDetected = rollbackAtActivation
+                )
+            )
             clearFailedAttempts()
             return envelope
         }
@@ -225,14 +375,67 @@ class LicenseSecurityVault @Inject constructor(
 
     /**
      * Strictly verifies the hardware-encrypted license proof against live device fingerprint,
-     * package name, APK signing certificate, and optional expiration window.
-     * Fails closed on ANY mismatch or tampering.
+     * package name, APK signing certificate, monotonic clock baseline, and optional expiration window.
+     * Fails closed on ANY mismatch, tampering, or actual expiration.
      */
-    fun verifyLocalProof(): LicenseProofEnvelope? {
-        val envelope = readEnvelopeForRenewalSync() ?: return null
-        val notExpired = envelope.expiresAtMillis <= 0L ||
-            System.currentTimeMillis() <= envelope.expiresAtMillis
-        return if (notExpired) envelope else null
+    fun verifyLocalProof(serverNowMillis: Long = 0L): LicenseProofEnvelope? {
+        synchronized(lock) {
+            val envelope = readEnvelopeForRenewalSync() ?: return null
+            val wallNow = wallClockProvider()
+            val elapsedNow = elapsedClockProvider().coerceAtLeast(0L)
+            val bootNow = bootCountProvider()
+            val globalState = readGlobalClockState()
+            val floorMax = maxOf(envelope.maxSeenWallMs, globalState?.maxSeenWallMs ?: 0L)
+            val eval = evaluateMonotonicClock(
+                envelope = envelope.copy(maxSeenWallMs = floorMax),
+                systemWallMs = wallNow,
+                elapsedMs = elapsedNow,
+                bootCount = bootNow,
+                serverWallMs = serverNowMillis
+            )
+            val updated = envelope.copy(
+                maxSeenWallMs = eval.nextMaxSeenWallMs,
+                lastSeenElapsedMs = elapsedNow,
+                lastSeenBootCount = if (bootNow >= 0) bootNow else envelope.lastSeenBootCount,
+                clockRollbackDetected = eval.rollbackDetected
+            )
+            if (eval.shouldPersist || floorMax > envelope.maxSeenWallMs) {
+                writeSealedEnvelope(updated)
+            }
+            if (globalState == null ||
+                eval.nextMaxSeenWallMs > globalState.maxSeenWallMs ||
+                eval.rollbackDetected != globalState.clockRollbackDetected
+            ) {
+                writeGlobalClockState(
+                    GlobalClockState(
+                        version = 1,
+                        maxSeenWallMs = eval.nextMaxSeenWallMs,
+                        lastSeenElapsedMs = elapsedNow,
+                        lastSeenBootCount = if (bootNow >= 0) bootNow else (globalState?.lastSeenBootCount ?: -1),
+                        clockRollbackDetected = eval.rollbackDetected
+                    )
+                )
+            }
+            val notExpired = updated.expiresAtMillis <= 0L ||
+                eval.effectiveNowMs <= updated.expiresAtMillis
+            return if (notExpired) updated else null
+        }
+    }
+
+    fun isEnvelopeExpired(
+        envelope: LicenseProofEnvelope,
+        serverNowMillis: Long = 0L
+    ): Boolean {
+        if (envelope.expiresAtMillis <= 0L) return false
+        val globalFloor = readGlobalClockState()?.maxSeenWallMs ?: 0L
+        val eval = evaluateMonotonicClock(
+            envelope = envelope.copy(maxSeenWallMs = maxOf(envelope.maxSeenWallMs, globalFloor)),
+            systemWallMs = wallClockProvider(),
+            elapsedMs = elapsedClockProvider().coerceAtLeast(0L),
+            bootCount = bootCountProvider(),
+            serverWallMs = serverNowMillis
+        )
+        return eval.effectiveNowMs > envelope.expiresAtMillis
     }
 
     /**
@@ -283,10 +486,23 @@ class LicenseSecurityVault @Inject constructor(
     fun updateProofTerm(
         licenseType: String,
         durationDays: Int,
-        serverExpiresAtMillis: Long
+        serverExpiresAtMillis: Long,
+        serverNowMillis: Long = 0L
     ): LicenseProofEnvelope? {
         synchronized(lock) {
             val current = readEnvelopeForRenewalSync() ?: return null
+            val wallNow = wallClockProvider()
+            val elapsedNow = elapsedClockProvider().coerceAtLeast(0L)
+            val bootNow = bootCountProvider()
+            val globalState = readGlobalClockState()
+            val floorMax = maxOf(current.maxSeenWallMs, globalState?.maxSeenWallMs ?: 0L)
+            val eval = evaluateMonotonicClock(
+                envelope = current.copy(maxSeenWallMs = floorMax),
+                systemWallMs = wallNow,
+                elapsedMs = elapsedNow,
+                bootCount = bootNow,
+                serverWallMs = serverNowMillis
+            )
             val resolvedDuration = durationDays.coerceAtLeast(0)
             val resolvedExpiry = when {
                 resolvedDuration == 0 || licenseType == "PERMANENT" -> 0L
@@ -296,9 +512,22 @@ class LicenseSecurityVault @Inject constructor(
             val updated = current.copy(
                 licenseType = licenseType,
                 durationDays = resolvedDuration,
-                expiresAtMillis = resolvedExpiry
+                expiresAtMillis = resolvedExpiry,
+                maxSeenWallMs = eval.nextMaxSeenWallMs,
+                lastSeenElapsedMs = elapsedNow,
+                lastSeenBootCount = if (bootNow >= 0) bootNow else current.lastSeenBootCount,
+                clockRollbackDetected = eval.rollbackDetected
             )
             writeSealedEnvelope(updated)
+            writeGlobalClockState(
+                GlobalClockState(
+                    version = 1,
+                    maxSeenWallMs = eval.nextMaxSeenWallMs,
+                    lastSeenElapsedMs = elapsedNow,
+                    lastSeenBootCount = if (bootNow >= 0) bootNow else (globalState?.lastSeenBootCount ?: -1),
+                    clockRollbackDetected = eval.rollbackDetected
+                )
+            )
             return updated
         }
     }
@@ -326,6 +555,7 @@ class LicenseSecurityVault @Inject constructor(
         synchronized(lock) {
             licenseProofFile().delete()
             throttleFile().delete()
+            globalClockFile().delete()
         }
     }
 
@@ -390,12 +620,80 @@ class LicenseSecurityVault @Inject constructor(
     companion object {
         private const val LICENSE_FILE_NAME = ".mamo_lic_v1.bin"
         private const val THROTTLE_FILE_NAME = ".mamo_lic_throttle.bin"
+        private const val GLOBAL_CLOCK_FILE_NAME = ".mamo_clock_v1.bin"
         const val MS_PER_DAY = 86_400_000L
         const val EXPIRY_WARNING_THRESHOLD_DAYS = 7
+        const val CLOCK_ROLLBACK_TOLERANCE_MS = 15L * 60L * 1000L
+        private const val PERSIST_ADVANCE_THRESHOLD_MS = 60L * 1000L
+
+        fun readBootCount(context: Context): Int {
+            return runCatching {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            }.getOrDefault(-1)
+        }
+
+        /**
+         * Evaluates the tamper-resistant monotonic clock baseline using:
+         * 1) Encrypted max seen wall-clock timestamp (persists across reboots)
+         * 2) Elapsed uptime delta within the same boot session (advances offline even if clock is rolled back)
+         * 3) Authoritative server timestamp when online
+         * Allows a 15-minute backward tolerance to prevent false positives from DST/NTP shifts.
+         */
+        fun evaluateMonotonicClock(
+            envelope: LicenseProofEnvelope,
+            systemWallMs: Long = System.currentTimeMillis(),
+            elapsedMs: Long = 0L,
+            bootCount: Int = -1,
+            serverWallMs: Long = 0L,
+            toleranceMs: Long = CLOCK_ROLLBACK_TOLERANCE_MS
+        ): MonotonicClockEvaluation {
+            val previousMaxWall = maxOf(envelope.activatedAtMillis, envelope.maxSeenWallMs)
+            val sameBootSession = bootCount >= 0 &&
+                envelope.lastSeenBootCount == bootCount &&
+                envelope.lastSeenElapsedMs > 0L &&
+                elapsedMs >= envelope.lastSeenElapsedMs
+            val uptimeProjectedMs = if (sameBootSession) {
+                previousMaxWall + (elapsedMs - envelope.lastSeenElapsedMs)
+            } else {
+                previousMaxWall
+            }
+            val safeServerMs = serverWallMs.coerceAtLeast(0L)
+            val nextMaxSeenWallMs = maxOf(previousMaxWall, uptimeProjectedMs, safeServerMs, systemWallMs)
+            val rollbackDetected = systemWallMs < (nextMaxSeenWallMs - toleranceMs)
+            val elapsedResetDetected = elapsedMs < envelope.lastSeenElapsedMs
+            val bootCountChanged = bootCount >= 0 && bootCount != envelope.lastSeenBootCount
+            val shouldPersist = envelope.maxSeenWallMs <= 0L ||
+                rollbackDetected != envelope.clockRollbackDetected ||
+                bootCountChanged ||
+                elapsedResetDetected ||
+                safeServerMs > envelope.maxSeenWallMs ||
+                (nextMaxSeenWallMs - envelope.maxSeenWallMs) >= PERSIST_ADVANCE_THRESHOLD_MS
+
+            return MonotonicClockEvaluation(
+                effectiveNowMs = nextMaxSeenWallMs,
+                nextMaxSeenWallMs = nextMaxSeenWallMs,
+                rollbackDetected = rollbackDetected,
+                shouldPersist = shouldPersist
+            )
+        }
+
+        fun effectiveNowMillis(
+            envelope: LicenseProofEnvelope,
+            systemWallMs: Long = System.currentTimeMillis(),
+            elapsedMs: Long = 0L,
+            bootCount: Int = -1,
+            serverWallMs: Long = 0L
+        ): Long = evaluateMonotonicClock(
+            envelope = envelope,
+            systemWallMs = systemWallMs,
+            elapsedMs = elapsedMs,
+            bootCount = bootCount,
+            serverWallMs = serverWallMs
+        ).effectiveNowMs
 
         fun daysUntilExpiry(
             envelope: LicenseProofEnvelope,
-            nowMillis: Long = System.currentTimeMillis()
+            nowMillis: Long = effectiveNowMillis(envelope)
         ): Int? {
             if (envelope.expiresAtMillis <= 0L) return null
             val remainingMs = envelope.expiresAtMillis - nowMillis
@@ -405,7 +703,7 @@ class LicenseSecurityVault @Inject constructor(
 
         fun shouldWarnExpiry(
             envelope: LicenseProofEnvelope,
-            nowMillis: Long = System.currentTimeMillis()
+            nowMillis: Long = effectiveNowMillis(envelope)
         ): Boolean {
             val days = daysUntilExpiry(envelope, nowMillis) ?: return false
             return days in 0..EXPIRY_WARNING_THRESHOLD_DAYS

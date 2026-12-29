@@ -59,6 +59,17 @@ data class ReturnSumRow(
     val totalSyp: Double
 )
 
+data class SupplierPurchaseSummaryRow(
+    val supplierKey: String,
+    val supplierId: String?,
+    val supplierName: String,
+    val invoiceCount: Int,
+    val totalPurchasedUsd: Double,
+    val totalPaidUsd: Double,
+    val totalRemainingUsd: Double,
+    val lastPurchaseAt: Long
+)
+
 @Dao
 interface PartyDao {
     @Query("SELECT * FROM customers WHERE isDeleted = 0 ORDER BY name ASC")
@@ -498,6 +509,46 @@ interface InvoiceDao {
         """
     )
     suspend fun getSalesDailyRollupRangeOnce(startMillis: Long, endMillis: Long): List<SalesDailyRollupRow>
+
+    @Query(
+        """
+        SELECT
+            COALESCE(NULLIF(supplierId, ''), supplierName) AS supplierKey,
+            NULLIF(supplierId, '') AS supplierId,
+            MAX(COALESCE(NULLIF(supplierName, ''), 'مورد عام')) AS supplierName,
+            COUNT(*) AS invoiceCount,
+            COALESCE(SUM(totalUsd), 0.0) AS totalPurchasedUsd,
+            COALESCE(SUM(paidUsd), 0.0) AS totalPaidUsd,
+            COALESCE(SUM(remainingUsd), 0.0) AS totalRemainingUsd,
+            MAX(createdAt) AS lastPurchaseAt
+        FROM purchase_invoices
+        WHERE isDeleted = 0 AND isCancelled = 0
+        GROUP BY COALESCE(NULLIF(supplierId, ''), supplierName)
+        ORDER BY totalPurchasedUsd DESC, invoiceCount DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getTopSuppliersSummaryOnce(limit: Int = 10): List<SupplierPurchaseSummaryRow>
+
+    @Query(
+        """
+        SELECT
+            COALESCE(NULLIF(supplierId, ''), supplierName) AS supplierKey,
+            NULLIF(supplierId, '') AS supplierId,
+            MAX(COALESCE(NULLIF(supplierName, ''), 'مورد عام')) AS supplierName,
+            COUNT(*) AS invoiceCount,
+            COALESCE(SUM(totalUsd), 0.0) AS totalPurchasedUsd,
+            COALESCE(SUM(paidUsd), 0.0) AS totalPaidUsd,
+            COALESCE(SUM(remainingUsd), 0.0) AS totalRemainingUsd,
+            MAX(createdAt) AS lastPurchaseAt
+        FROM purchase_invoices
+        WHERE isDeleted = 0 AND isCancelled = 0
+        GROUP BY COALESCE(NULLIF(supplierId, ''), supplierName)
+        ORDER BY totalPurchasedUsd DESC, invoiceCount DESC
+        LIMIT :limit
+        """
+    )
+    fun observeTopSuppliersSummary(limit: Int = 10): Flow<List<SupplierPurchaseSummaryRow>>
 
     // Streaming backup chunk queries
     @Query("SELECT * FROM sales_invoices ORDER BY createdAt DESC LIMIT :limit OFFSET :offset")

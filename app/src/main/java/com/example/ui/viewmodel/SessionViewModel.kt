@@ -344,6 +344,9 @@ class SessionViewModel @Inject constructor(
     }
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    fun setWinterSnowEffectMode(mode: com.example.data.preferences.WinterSnowEffectMode) = viewModelScope.launch {
+        preferencesRepository.setWinterSnowEffectMode(mode)
+    }
     fun setDigitStyle(style: DigitStyle) = viewModelScope.launch { preferencesRepository.setDigitStyle(style) }
     fun setProfitFormulaMode(mode: ProfitFormulaMode) = viewModelScope.launch { preferencesRepository.setProfitFormulaMode(mode) }
     fun setDisplayCurrency(currency: CurrencyCode) = viewModelScope.launch { preferencesRepository.setDisplayCurrency(currency) }

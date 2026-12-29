@@ -1,7 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -66,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -102,6 +106,7 @@ import com.example.ui.components.FormattedSalesInvoiceDialog
 import com.example.ui.components.MamoBrandLogo
 import com.example.ui.components.SeasonalGreetingRibbon
 import com.example.ui.components.SeasonalOrnamentIcon
+import com.example.ui.components.WinterSnowHost
 import com.example.ui.components.seasonalTopBarContainerColor
 import com.example.ui.components.seasonalTopBarIconBadgeColor
 import com.example.ui.components.seasonalTopBarStoreTitleColor
@@ -215,15 +220,35 @@ class MainActivity : FragmentActivity() {
             val lifecycleOwner = LocalLifecycleOwner.current
 
             DisposableEffect(lifecycleOwner) {
+                val timeChangeReceiver = object : BroadcastReceiver() {
+                    override fun onReceive(context: Context?, intent: Intent?) {
+                        seasonalSpec = SeasonalThemeResolver.resolveCurrent()
+                        sessionViewModel.recheckLicenseIntegrity()
+                        licenseAdminVm.refreshClockBaseline()
+                    }
+                }
+                val timeFilter = IntentFilter().apply {
+                    addAction(Intent.ACTION_TIME_CHANGED)
+                    addAction(Intent.ACTION_DATE_CHANGED)
+                    addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                }
+                ContextCompat.registerReceiver(
+                    this@MainActivity,
+                    timeChangeReceiver,
+                    timeFilter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
                         seasonalSpec = SeasonalThemeResolver.resolveCurrent()
                         sessionViewModel.recheckLicenseIntegrity()
+                        licenseAdminVm.refreshClockBaseline()
                         licenseAdminVm.refreshOwnerSession(forceTokenRefresh = true)
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose {
+                    runCatching { unregisterReceiver(timeChangeReceiver) }
                     lifecycleOwner.lifecycle.removeObserver(observer)
                 }
             }
@@ -284,16 +309,21 @@ class MainActivity : FragmentActivity() {
                 seasonalThemeSpec = seasonalSpec
             ) {
                 val context = LocalContext.current
+                var winterPreviewTrigger by remember { mutableIntStateOf(0) }
                 val gateTarget = when (gateState) {
                     AuthGateState.Splash,
                     AuthGateState.PinLogin -> GateCrossfadeTarget.ConnectedEntrance
                     else -> GateCrossfadeTarget.Other(gateState)
                 }
-                Crossfade(
-                    targetState = gateTarget,
-                    animationSpec = tween(500),
-                    label = "auth_gate_crossfade"
-                ) { target ->
+                WinterSnowHost(
+                    mode = prefs.winterSnowEffectMode,
+                    previewTrigger = winterPreviewTrigger
+                ) {
+                    Crossfade(
+                        targetState = gateTarget,
+                        animationSpec = tween(500),
+                        label = "auth_gate_crossfade"
+                    ) { target ->
                     when (target) {
                         GateCrossfadeTarget.ConnectedEntrance -> {
                             val startSettled = remember { gateState != AuthGateState.Splash }
@@ -453,12 +483,14 @@ class MainActivity : FragmentActivity() {
                                         pdfGenerator = pdfGenerator,
                                         backupManager = backupManager,
                                         sessionViewModel = sessionViewModel,
-                                        licenseAdminVm = licenseAdminVm
+                                        licenseAdminVm = licenseAdminVm,
+                                        onPreviewWinterSnow = { winterPreviewTrigger++ }
                                     )
                                 }
                             }
                         }
                     }
+                }
 
                     if (!licenseAdminState.isOwnerVerified && licenseAdminState.showSecretAuthDialog) {
                         SecretOwnerAuthDialog(
@@ -492,7 +524,8 @@ private fun MainAppShell(
     pdfGenerator: PdfInvoiceGenerator,
     backupManager: BackupManager,
     sessionViewModel: SessionViewModel,
-    licenseAdminVm: LicenseAdminViewModel
+    licenseAdminVm: LicenseAdminViewModel,
+    onPreviewWinterSnow: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -806,6 +839,8 @@ private fun MainAppShell(
                         },
                         onSearchChange = { invVm.setMovementSearchQuery(it) },
                         onSelectFilter = { invVm.setMovementFilter(it) },
+                        onSelectDateRange = { invVm.setMovementDateRange(it) },
+                        onLoadMoreMovements = { invVm.loadMoreMovements() },
                         onOpenInventory = {
                             invVm.setStatusFilter(null)
                             invVm.setSearchQuery("")
@@ -1074,6 +1109,7 @@ private fun MainAppShell(
                         onClearInvoicesInspection = { portabilityVm.clearInspectedInvoicesBundle() },
                         onDeleteLocalStorePreservingAuth = { dashVm.deleteLocalStoreDataPreservingAuth() },
                         onPruneOldBackups = { dashVm.pruneOldBackupsNow() },
+                        onAuditSafetyBackups = { dashVm.auditSafetyBackupsNow() },
                         onWipeAllDeviceFiles = {
                             dashVm.wipeAllDataFromDevice {
                                 sessionViewModel.handleLocalDatabaseReset()
@@ -1121,6 +1157,8 @@ private fun MainAppShell(
                             moreSubScreen = MoreSubScreen.MENU
                         },
                         onThemeChange = { sessionViewModel.setThemeMode(it) },
+                        onWinterSnowModeChange = { sessionViewModel.setWinterSnowEffectMode(it) },
+                        onPreviewWinterSnow = onPreviewWinterSnow,
                         onDigitStyleChange = { sessionViewModel.setDigitStyle(it) },
                         onProfitModeChange = { sessionViewModel.setProfitFormulaMode(it) },
                         onSaveStoreProfile = { n, sub, ph, addr, f ->
@@ -1722,6 +1760,9 @@ private fun MainAppShell(
                             onLoadMoreProducts = { posVm.loadMorePosProducts() },
                             onDebtDueDateChange = { posVm.setDebtDueDateAt(it) },
                             onClearCart = { posVm.clearCart() },
+                            onParkCart = { posVm.parkCurrentCart() },
+                            onResumeParkedCart = { posVm.resumeParkedCart(it) },
+                            onRemoveParkedCart = { posVm.removeParkedCart(it) },
                             onOpenCategories = {
                                 selectedStoreCategoryId = null
                                 posVm.selectCategory(null)

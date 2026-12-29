@@ -489,3 +489,142 @@ fun BelowCostWarningBanner(
     }
 }
 
+enum class InvoiceMarginGuardLevel {
+    SAFE,
+    LOW_MARGIN,
+    LOSS
+}
+
+data class InvoiceMarginGuardEvaluation(
+    val level: InvoiceMarginGuardLevel,
+    val netTotalUsd: Double,
+    val totalCostUsd: Double,
+    val discountUsd: Double,
+    val estimatedProfitUsd: Double,
+    val marginPercent: Double
+) {
+    val shouldWarn: Boolean get() = level != InvoiceMarginGuardLevel.SAFE
+}
+
+fun evaluateInvoiceMarginGuard(
+    cart: List<SaleCartItem>,
+    invoiceDiscountInCurrency: Double,
+    displayCurrency: CurrencyCode,
+    exchangeRate: Double,
+    warningMarginPercent: Double = 5.0
+): InvoiceMarginGuardEvaluation {
+    val safeRate = if (exchangeRate > 0.0) exchangeRate else 13500.0
+    val safeDiscount = invoiceDiscountInCurrency.coerceAtLeast(0.0)
+    if (cart.isEmpty() || safeDiscount <= 0.0001) {
+        return InvoiceMarginGuardEvaluation(
+            level = InvoiceMarginGuardLevel.SAFE,
+            netTotalUsd = 0.0,
+            totalCostUsd = 0.0,
+            discountUsd = 0.0,
+            estimatedProfitUsd = 0.0,
+            marginPercent = 0.0
+        )
+    }
+
+    val subtotalUsd = cart.sumOf { item ->
+        val lineOrig = (item.unitPrice * item.quantity - item.discountAmount).coerceAtLeast(0.0)
+        CurrencyConverter.toUsd(lineOrig, item.priceCurrency, safeRate)
+    }
+    val totalCostUsd = cart.sumOf { item ->
+        if (item.costPriceInUsd > 0.0 && item.quantity > 0.0) item.costPriceInUsd * item.quantity else 0.0
+    }
+    if (totalCostUsd <= 0.0001) {
+        return InvoiceMarginGuardEvaluation(
+            level = InvoiceMarginGuardLevel.SAFE,
+            netTotalUsd = subtotalUsd,
+            totalCostUsd = 0.0,
+            discountUsd = CurrencyConverter.toUsd(safeDiscount, displayCurrency, safeRate),
+            estimatedProfitUsd = 0.0,
+            marginPercent = 0.0
+        )
+    }
+
+    val discountUsd = CurrencyConverter.toUsd(safeDiscount, displayCurrency, safeRate)
+    val netTotalUsd = (subtotalUsd - discountUsd).coerceAtLeast(0.0)
+    val estimatedProfitUsd = netTotalUsd - totalCostUsd
+    val marginPercent = if (netTotalUsd > 0.0001) (estimatedProfitUsd / netTotalUsd) * 100.0 else -100.0
+    val level = when {
+        estimatedProfitUsd < -0.005 -> InvoiceMarginGuardLevel.LOSS
+        marginPercent < warningMarginPercent -> InvoiceMarginGuardLevel.LOW_MARGIN
+        else -> InvoiceMarginGuardLevel.SAFE
+    }
+    return InvoiceMarginGuardEvaluation(
+        level = level,
+        netTotalUsd = netTotalUsd,
+        totalCostUsd = totalCostUsd,
+        discountUsd = discountUsd,
+        estimatedProfitUsd = estimatedProfitUsd,
+        marginPercent = marginPercent
+    )
+}
+
+@Composable
+fun InvoiceProfitGuardBanner(
+    evaluation: InvoiceMarginGuardEvaluation,
+    prefs: AppPreferences,
+    modifier: Modifier = Modifier,
+    testTag: String = "invoice_profit_guard_banner"
+) {
+    if (!evaluation.shouldWarn) return
+    val ext = LocalMamoColors.current
+    val isLoss = evaluation.level == InvoiceMarginGuardLevel.LOSS
+    val containerColor = if (isLoss) ext.lossContainer else ext.warningContainer
+    val contentColor = if (isLoss) ext.loss else ext.warning
+    val profitText = NumberFormatter.formatCurrency(
+        kotlin.math.abs(evaluation.estimatedProfitUsd),
+        CurrencyCode.USD,
+        prefs.digitStyle
+    )
+    val marginText = NumberFormatter.formatNumber(evaluation.marginPercent, 1, prefs.digitStyle)
+    val discText = NumberFormatter.formatCurrency(evaluation.discountUsd, CurrencyCode.USD, prefs.digitStyle)
+    val headline = if (isLoss) {
+        "حماية الربح: الخصم ($discText) يسبب خسارة صافية تقديرية $profitText"
+    } else {
+        "حماية الربح: الخصم ($discText) خفّض هامش الفاتورة إلى $marginText%"
+    }
+    val subline = "صافي البيع: ${NumberFormatter.formatCurrency(evaluation.netTotalUsd, CurrencyCode.USD, prefs.digitStyle)} • التكلفة: ${NumberFormatter.formatCurrency(evaluation.totalCostUsd, CurrencyCode.USD, prefs.digitStyle)}"
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.6f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = "تنبيه حماية الربح",
+                tint = contentColor,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = contentColor
+                )
+                Text(
+                    text = subline,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.9f)
+                )
+            }
+        }
+    }
+}
+
+

@@ -76,7 +76,7 @@ internal fun LicenseMonitorCard(
         record.revoked -> LicenseStatusBadge("موقوف ⛔", errorColor.copy(alpha = 0.14f), errorColor)
         record.used && record.isExpiredNow -> LicenseStatusBadge("منتهي ⌛", errorColor.copy(alpha = 0.14f), errorColor)
         record.isExpiringSoon -> LicenseStatusBadge(
-            "باقي ${record.daysRemaining ?: 0} يوم",
+            if (record.effectiveClockRollback) "مثبّت: ${record.daysRemaining ?: 0} يوم" else "باقي ${record.daysRemaining ?: 0} يوم",
             HeroOrangeCta.copy(alpha = 0.18f),
             HeroOrangeCta
         )
@@ -191,13 +191,17 @@ internal fun LicenseMonitorCard(
                 }
                 record.expiresAtMillis?.let { expires ->
                     val remainingLabel = record.daysRemaining?.let { d ->
-                        if (d <= 0) " (منتهي)" else " (متبقي $d يوم)"
+                        when {
+                            d <= 0 -> " (منتهي)"
+                            record.effectiveClockRollback -> " (المتبقي المثبّت $d يوم)"
+                            else -> " (متبقي $d يوم)"
+                        }
                     }.orEmpty()
                     Text(
                         text = "تاريخ الانتهاء: ${dateFormatter.format(Date(expires))}$remainingLabel",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (record.isExpiredNow || record.isExpiringSoon) errorColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (record.isExpiredNow || record.isExpiringSoon) FontWeight.Bold else FontWeight.Normal
+                        color = if (record.isExpiredNow || record.isExpiringSoon || record.effectiveClockRollback) errorColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (record.isExpiredNow || record.isExpiringSoon || record.effectiveClockRollback) FontWeight.Bold else FontWeight.Normal
                     )
                 }
                 if (!record.deviceFingerprint.isNullOrBlank()) {

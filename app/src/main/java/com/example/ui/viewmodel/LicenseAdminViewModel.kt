@@ -50,7 +50,9 @@ data class LicenseAdminUiState(
     val lastGeneratedBatch: List<CloudLicenseRecord> = emptyList(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val unauthorizedAlertMessage: String? = null
+    val unauthorizedAlertMessage: String? = null,
+    val referenceNowMillis: Long = 0L,
+    val clockRollbackDetected: Boolean = false
 )
 
 @HiltViewModel
@@ -72,6 +74,46 @@ class LicenseAdminViewModel @Inject constructor(
 
     init {
         refreshOwnerSession(forceTokenRefresh = false)
+    }
+
+    fun refreshClockBaseline() {
+        val currentList = _uiState.value.licenses
+        val serverFloor = currentList.maxOfOrNull { rec ->
+            maxOf(
+                rec.lastSeenAtMillis ?: 0L,
+                rec.activatedAtMillis ?: 0L,
+                rec.renewedAtMillis ?: 0L,
+                rec.createdAtMillis ?: 0L
+            )
+        } ?: 0L
+        val localEval = licenseRepository.evaluateGlobalClock(extraFloorMs = serverFloor)
+        _uiState.update { state ->
+            state.copy(
+                referenceNowMillis = localEval.effectiveNowMs,
+                clockRollbackDetected = localEval.rollbackDetected,
+                licenses = state.licenses.map { rec ->
+                    rec.copy(
+                        referenceNowMillis = localEval.effectiveNowMs,
+                        clockRollbackDetected = localEval.rollbackDetected
+                    )
+                }
+            )
+        }
+        viewModelScope.launch {
+            val serverEval = licenseRepository.refreshGlobalClockFromServer(extraFloorMs = serverFloor)
+            _uiState.update { state ->
+                state.copy(
+                    referenceNowMillis = serverEval.effectiveNowMs,
+                    clockRollbackDetected = serverEval.rollbackDetected,
+                    licenses = state.licenses.map { rec ->
+                        rec.copy(
+                            referenceNowMillis = serverEval.effectiveNowMs,
+                            clockRollbackDetected = serverEval.rollbackDetected
+                        )
+                    }
+                )
+            }
+        }
     }
 
     fun refreshOwnerSession(forceTokenRefresh: Boolean = false) {
@@ -686,10 +728,26 @@ class LicenseAdminViewModel @Inject constructor(
             licenseListenerJob = viewModelScope.launch {
                 licenseRepository.observeAllCloudLicenses().collect { result ->
                     result.onSuccess { list ->
+                        val serverFloor = list.maxOfOrNull { rec ->
+                            maxOf(
+                                rec.lastSeenAtMillis ?: 0L,
+                                rec.activatedAtMillis ?: 0L,
+                                rec.renewedAtMillis ?: 0L,
+                                rec.createdAtMillis ?: 0L
+                            )
+                        } ?: 0L
+                        val clockEval = licenseRepository.evaluateGlobalClock(extraFloorMs = serverFloor)
                         _uiState.update {
                             it.copy(
                                 isLoadingList = false,
-                                licenses = list,
+                                referenceNowMillis = clockEval.effectiveNowMs,
+                                clockRollbackDetected = clockEval.rollbackDetected,
+                                licenses = list.map { rec ->
+                                    rec.copy(
+                                        referenceNowMillis = maxOf(rec.referenceNowMillis, clockEval.effectiveNowMs),
+                                        clockRollbackDetected = rec.clockRollbackDetected || clockEval.rollbackDetected
+                                    )
+                                },
                                 errorMessage = null
                             )
                         }
